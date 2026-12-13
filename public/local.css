@@ -1,0 +1,48 @@
+@font-face {
+    font-family: Inter;
+    src: url("Inter-Regular.ttf") format("truetype");
+    font-weight: 400;
+    font-display: swap;
+}
+@font-face {
+    font-family: Inter;
+    src: url("Inter-Bold.ttf") format("truetype");
+    font-weight: 700;
+    font-display: swap;
+}
+:root {
+    color-scheme: light dark;
+    --bg: light-dark(#fbf8f2, #050506);
+    --fg: light-dark(#141515, #f6f2ea);
+    --muted: light-dark(#626963, #aaa39a);
+    --line: light-dark(rgb(22 28 30 / .12), rgb(255 255 255 / .12));
+    --line-strong: light-dark(rgb(22 28 30 / .24), rgb(255 255 255 / .24));
+    --studio-rule: color-mix(in oklab, var(--fg), transparent 82%);
+    --hot: light-dark(#d94a36, #ff735f);
+    --violet: light-dark(#6650c8, #b7a4ff);
+    --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    font-family: Inter, system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+}
+*, *::before, *::after { box-sizing: border-box }
+body { margin: 0 }
+body > [data-status], .codex-usage:not(:has(dialog[open])) {
+    max-width: 46rem;
+    margin: 18dvh auto;
+    padding: 1.5rem;
+    line-height: 1.55;
+}
+[data-status] h1 { font-size: 2rem; letter-spacing: -.05em }
+[data-status] p { color: var(--muted) }
+[data-status] code { font-family: var(--font-mono); overflow-wrap: anywhere; color: var(--violet) }
+a, .usage-line button { color: var(--violet) }
+input, button { font: inherit }
+.usage-line button { background: none; border: 0; cursor: pointer }
+.codex-usage[data-standalone] dialog { border: 0; width: 100%; height: 100dvh }
+.codex-usage[data-standalone] dialog::backdrop { background: var(--bg); backdrop-filter: none }
+[data-standalone] .usage-overview { grid-template-columns: minmax(0, 1fr) }
+[data-standalone] .usage-overview section + section { padding-inline-start: 0; border: 0 }
+@media (max-width: 410px) {
+    .codex-usage[data-standalone] dialog h2 { font-size: clamp(1rem, 5vw, 1.28rem) }
+}

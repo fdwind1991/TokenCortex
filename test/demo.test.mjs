@@ -1,0 +1,68 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { demoUsage } from '../lib/demo.mjs';
+
+const sum = numbers => numbers.reduce((a,b) => a+b,0);
+
+function addVector(total, vector) {
+    assert.equal(vector.length,6);
+    vector.forEach((value,i) => {
+        assert.ok(Number.isSafeInteger(value) && value>=0);
+        total[i] += value;
+    });
+    return total;
+}
+
+test('demo has a reproducible year, useful peaks, gaps and observed zero days', () => {
+    const data = demoUsage();
+    assert.deepEqual(demoUsage(),data);
+    assert.ok(!Object.hasOwn(data,'profile'));
+    assert.equal(data.date,'2026-12-31');
+    const days = Object.entries(data.days);
+    assert.equal(days.length,365);
+    for (const [i,[date]] of days.entries()) {
+        assert.equal(date,new Date(Date.UTC(2026,0,i+1)).toISOString().slice(0,10));
+    }
+    const rows = days.map(([,row]) => row);
+    assert.ok(rows.some(row => row.tokens===null && row.turns===null && row.hours===null));
+    assert.ok(rows.some(row => row.tokens===0 && row.turns===0 && row.hours===0));
+    assert.ok(rows.filter(row => row.tokens>0).length>170);
+    assert.ok(data.days[data.date].tokens>1e9);
+    assert.ok(JSON.stringify(data).length<512*1024);
+    assert.ok(data.partial);
+});
+
+test('project vectors, model vectors, roles and totals reconcile exactly', () => {
+    const data = demoUsage(), projects = new Set(), seenModels = new Set(), seenRoles = new Set();
+    assert.equal(Object.keys(data.projectContext).length,5);
+    for (const row of Object.values(data.days)) {
+        const models = {};
+        for (const [project,entries] of Object.entries(row.projects)) {
+            assert.match(project,/^p0[1-5]$/);
+            assert.ok(project in data.projectContext);
+            projects.add(project);
+            for (const [model,parts] of Object.entries(entries)) {
+                seenModels.add(model);
+                const byRole = row.agents[project][model];
+                assert.ok(Object.keys(byRole).length);
+                let combined = [0,0,0,0,0,0];
+                for (const [role,vector] of Object.entries(byRole)) {
+                    seenRoles.add(role);
+                    if (model==='guardian_unreported') assert.equal(role,'guardian');
+                    assert.ok(data.roles[role]>0);
+                    addVector(combined,vector);
+                }
+                assert.deepEqual(combined,parts);
+                addVector(models[model] ??= [0,0,0,0,0,0],parts);
+            }
+        }
+        assert.deepEqual(models,row.models);
+        assert.equal(sum(Object.values(models).flat()),row.tokens ?? 0);
+    }
+    assert.equal(projects.size,5);
+    assert.equal(seenModels.size,5);
+    assert.deepEqual([...seenRoles].sort(),Object.keys(data.roles).sort());
+    assert.equal(data.tokens,sum(Object.values(data.days).map(row => row.tokens ?? 0)));
+    const roundedDayHours = sum(Object.values(data.days).map(row => row.hours ?? 0));
+    assert.ok(Math.abs(data.hours-roundedDayHours)<.2);
+});

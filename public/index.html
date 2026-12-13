@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>TokenCortex</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="local.css">
+    <link rel="stylesheet" href="codex-usage.css">
+    <script defer src="progress.js"></script>
+    <script defer src="codex-pricing.js"></script>
+    <script defer src="codex-usage.js"></script>
+</head>
+<body>
+<main data-status role="status">
+    <h1>TokenCortex</h1>
+    <p data-pending>Reading local activity…</p>
+    <div data-empty hidden>
+        <h2>No usable activity found</h2>
+        <p>Check that your Codex home contains session logs in <code>sessions/</code> or <code>archived_sessions/</code>. Reload after your first recorded task.</p>
+        <p>To choose a different directory, stop the server with Ctrl+C and run</p>
+        <code>npx -y github:fdwind1991/TokenCortex --data /path/to/codex-home</code>
+        <p>To explore a synthetic example instead, start with <code>--demo</code>.</p>
+    </div>
+    <p data-failed hidden>Could not load activity. Check local file permissions and that the server is running, then reload.</p>
+    <noscript>Enable JavaScript to view the interactive network.</noscript>
+</main>
+<div class="codex-usage" data-usage data-standalone lang="en" hidden>
+    <div class="usage-line">
+        <strong><span>TokenCortex</span></strong>
+        <span><b data-total="tokens"></b> <span>Tokens</span></span>
+        <span><b data-total="hours"></b> <span>Agent hours</span></span>
+        <button type="button" class="public-text-link" aria-haspopup="dialog" data-open><span>Open network</span> ↗</button>
+    </div>
+    <dialog aria-labelledby="usage-title">
+        <header class="usage-masthead">
+            <div><h2 id="usage-title" tabindex="-1" autofocus><span>TokenCortex</span></h2>
+                <button data-panel="lens" aria-label="View and compare">
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m2 6 8-4 8 4-8 4zM2 10l8 4 8-4M2 14l8 4 8-4"/></svg>
+                    <span data-location></span><i aria-hidden="true"></i>
+                </button>
+            </div>
+            <div class="usage-actions">
+                <button data-panel="profile" aria-label="Overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-1a8 6 0 0 1 16 0v1"/></svg><span>Overview</span></button>
+                <button data-share aria-label="Copy date"><span>Copy date</span>                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8H5v13h14V8h-4M12 15V2m-5 5 5-5 5 5"/></svg>
+                </button>
+                <span data-share-result role="status" aria-atomic="true"></span>
+                <form method="dialog"><button class="usage-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form>
+            </div>
+        </header>
+        <section data-handoff aria-labelledby="usage-link-date" aria-describedby="usage-link-note" role="dialog" aria-modal="true" hidden>
+            <h3 id="usage-link-date" data-shared-date></h3>
+            <p id="usage-link-note" data-share-note></p>
+            <button type="button" data-share-cancel></button>
+            <button type="button" data-share-confirm></button>
+        </section>
+        <div class="usage-deck">
+            <div class="usage-context">
+                <div class="usage-step">
+                    <button data-day-step="-1" aria-label="Previous day"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+                    <button data-panel="year" aria-label="Activity calendar"><strong data-date></strong>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5H21V21H3ZM3 10H21M8 3V7M16 3V7M7 15H9M12 15H17"/></svg>
+                    </button>
+                    <button data-day-step="1" aria-label="Next day"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+                </div>
+                <div class="usage-scope">
+                    <div data-crumbs></div>
+                    <button data-panel="filters" aria-controls="usage-filters" aria-label="Filters"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18l-7 9v7l-4-2v-5Z"/></svg><span>Filters</span><b data-filter-count aria-hidden="true" hidden></b></button>
+                    <button data-clear hidden aria-label="Reset filters and brain rotation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-.8 5"/></svg></button>
+                </div>
+            </div>
+            <div class="usage-universe">
+                <div data-analysis hidden>
+                    <button data-baseline></button>
+                    <span data-result></span>
+                    <button data-end-compare aria-label="End comparison">×</button>
+                </div>
+                <div class="usage-space">
+                    <svg data-wires aria-hidden="true"></svg>
+                                            <section class="usage-orbit" data-orbit="0">
+                                                            <button data-expand="0"><span>Projects</span> ↗</button>
+                                <div class="usage-nodes"></div>
+                                                    </section>
+                                            <section class="usage-orbit" data-orbit="1">
+                                                            <button data-expand="1"><span>Models</span> ↗</button>
+                                <div class="usage-nodes"></div>
+                                                    </section>
+                                            <section class="usage-orbit" data-orbit="2">
+                                                            <button data-expand="2"><span>Token mix</span> ↗</button>
+                                <div class="usage-nodes"></div>
+                                                    </section>
+                                            <section class="usage-orbit" data-orbit="3">
+                                                            <span data-role-heading><span>Agent roles</span></span>
+                                <div class="usage-nodes"></div>
+                                <button data-expand="3"><span>All roles</span> <b data-role-count></b>
+                                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg>
+                                </button>
+                                                    </section>
+                                        <div class="usage-core">
+                        <canvas data-cortex tabindex="0" aria-label="Brain" aria-describedby="usage-tap"></canvas>
+                        <div data-fallback hidden></div>
+                        <div class="usage-recovery" hidden>
+                            <span data-notice></span>
+                            <button data-last-active hidden></button>
+                        </div>
+                        <div data-ranks aria-hidden="true"></div>
+                        <div class="usage-canvas-tools">
+                            <button data-zoom="-1" aria-label="Zoom out">−</button>
+                            <button data-zoom="1" aria-label="Explore">+</button>
+                            <button data-spin><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7.2 7.2 0 0 1 13-3l1 2m0-5v5h-5M4 14l2 3a7.2 7.2 0 0 0 13-3M4 19v-5h5"/><path/></svg></button>
+                        </div>
+                        <p id="usage-tap"><span>Tap to focus · drag to rotate</span></p>
+                    </div>
+                    <div class="usage-inspect" hidden>
+                        <div class="usage-bar usage-nav">
+                            <button data-return>← <span>Brain</span></button>
+                            <button data-layer-step="-1" aria-label="Previous breakdown"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+                            <strong data-list-title aria-live="polite"></strong>
+                            <button data-layer-step="1" aria-label="Next breakdown"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+                        </div>
+                    <div class="usage-table" data-table tabindex="0" aria-label="Breakdown">
+                        <div data-list></div>
+                        <p data-none hidden></p>
+                    </div>
+                        <div class="usage-summary-line"><small data-observation></small><button data-last-active hidden></button></div>
+                    </div>
+                </div>
+                <div class="usage-sheet" hidden>
+                    <div class="usage-bar">
+                        <button data-return>← <span>Back</span></button>
+                        <strong data-caption></strong>
+                    </div>
+                    <div data-pane="lens" class="usage-lens" hidden>
+                        <div class="usage-modes">
+                                                            <button data-mode="tokens"><span><span>Tokens</span></span><strong></strong></button>
+                                                            <button data-mode="cache"><span><span>Cache share</span></span><strong></strong></button>
+                                                            <button data-mode="cost"><span><span>API equivalent</span></span><strong></strong></button>
+                                                            <button data-mode="hours"><span><span>Agent hours</span></span><strong></strong></button>
+                                                            <button data-mode="turns"><span><span>Tasks</span></span><strong></strong></button>
+                                                            <button data-mode="efficiency"><span><span>Tokens per task</span></span><strong></strong></button>
+                                                    </div>
+                        <p data-mode-caption></p>
+                        <h3><span>Compare</span></h3>
+                        <div class="usage-actions-row">
+                            <button data-pin><span>Pin this reading</span></button>
+                            <button data-previous><span>Previous period</span></button>
+                        </div>
+                        <form data-compare-form>
+                            <label><span>From</span><input type="date" name="start" required></label>
+                            <label><span>To</span><input type="date" name="finish" required></label>
+                            <button><span>Set reference</span> ↗</button>
+                        </form>
+                        <p data-compare-error role="status"></p>
+                        <p><span>Set the reference, then move the timeline or choose a range. Both readings use the same filters.</span></p>
+                        <button data-stop-compare hidden><span>End comparison</span> ×</button>
+                    </div>
+                    <div id="usage-filters" data-pane="filters" hidden>
+                        <div class="usage-facets">
+                                                            <section><h3><span>Projects</span></h3><div data-options="0"></div></section>
+                                                            <section><h3><span>Models</span></h3><div data-options="1"></div></section>
+                                                            <section><h3><span>Agent roles</span></h3><div data-options="3"></div></section>
+                                                            <section><h3><span>Token mix</span></h3><div data-options="2"></div></section>
+                                                    </div>
+                        <button data-return><span>View selection</span> →</button>
+                    </div>
+                    <div class="usage-year" data-pane="year" hidden>
+                        <div class="usage-bar">
+                            <div class="usage-options">
+                                <button data-calendar-mode="flat"><span>2D</span></button>
+                                <button data-calendar-mode="depth"><span>3D</span></button>
+                                <button data-reset-view aria-label="Reset view">↺</button>
+                            </div>
+                            <small data-coverage></small>
+                        </div>
+                        <div class="usage-calendar-frame" data-calendar-frame><div class="usage-calendar" data-calendar></div></div>
+                        <div data-scene hidden><canvas tabindex="0" aria-label="Activity calendar"></canvas></div>
+                        <p data-year-hint></p>
+                    </div>
+                    <div class="usage-about" data-pane="profile" tabindex="0" hidden>
+            <p><span data-account-date hidden><span>Account measured on</span></span><span>Activity through</span> <time></time></p>
+            <div class="usage-overview">
+                <section aria-labelledby="usage-account" data-profile hidden>
+                    <h3 id="usage-account"><span>Account</span></h3>
+                    <dl class="usage-kpis">
+                        <div class="usage-featured"><dt><span>Tokens</span></dt><dd data-stat="billions"></dd></div>
+                                                    <div><dt><span>Peak tokens</span></dt><dd data-stat="peakBillions"></dd></div>
+                                                    <div><dt><span>Longest task</span></dt><dd data-stat="taskHours"></dd></div>
+                                                    <div><dt><span>Current streak</span></dt><dd data-stat="currentDays"></dd></div>
+                                                    <div><dt><span>Longest streak</span></dt><dd data-stat="longestDays"></dd></div>
+                                            </dl>
+                </section>
+                <section aria-labelledby="usage-mac">
+                    <h3 id="usage-mac"><span>Codex activity</span></h3>
+                    <dl class="usage-kpis">
+                        <div class="usage-featured"><dt><span>Agent hours</span></dt><dd data-hours></dd></div>
+                                                    <div data-overview="localTokens"><dt><span>Local tokens</span></dt><dd></dd></div>
+                                                    <div data-overview="sessions"><dt><span>Sessions · all time</span></dt><dd></dd></div>
+                                                    <div data-overview="activeDays"><dt><span>Active days · 1 year</span></dt><dd></dd></div>
+                                                    <div data-overview="modelCount"><dt><span>Models · 1 year</span></dt><dd></dd></div>
+                                            </dl>
+                </section>
+            </div>
+            <div class="usage-analytics">
+                                                    <section class="usage-group">
+                        <h3><span>Agent sessions</span></h3>
+                        <p><span>Counts are based on distinct recorded sessions. Unidentified roles are listed separately.</span></p>
+                        <p><span>Select a role to see its share.</span></p>
+                        <output class="usage-role-focus" hidden></output>
+                        <dl class="usage-breakdown usage-roles">
+                                                    <div data-role="main" hidden>
+                                <dt><span>Main agents</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="subs" hidden>
+                                <dt><span>Subagents</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="guardian" hidden>
+                                <dt><span>Guardian</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="other" hidden>
+                                <dt><span>Unknown role</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                </dl>
+                    </section>
+                                    <section class="usage-group">
+                        <h3><span>Subagents by role</span></h3>
+                        <p><span>Only recorded agent roles appear here.</span></p>
+                        <p><span>Select a role to see its share.</span></p>
+                        <output class="usage-role-focus" hidden></output>
+                        <dl class="usage-breakdown usage-roles">
+                                                    <div data-role="default" hidden>
+                                <dt><span>General</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="worker" hidden>
+                                <dt><span>Worker</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="architect" hidden>
+                                <dt><span>Architect</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="developer" hidden>
+                                <dt><span>Developer</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="explorer" hidden>
+                                <dt><span>Explorer</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="security_specialist" hidden>
+                                <dt><span>Security</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="test_executor" hidden>
+                                <dt><span>Testing</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="independent_reviewer" hidden>
+                                <dt><span>Independent review</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="orchestrator" hidden>
+                                <dt><span>Coordination</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="frontend_specialist" hidden>
+                                <dt><span>Frontend</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="engine_specialist" hidden>
+                                <dt><span>Engine</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="catalog_specialist" hidden>
+                                <dt><span>Catalogue</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                    <div data-role="content_manager" hidden>
+                                <dt><span>Content</span></dt>
+                                <dd><i aria-hidden="true"></i><b></b><small></small></dd>
+                            </div>
+                                                </dl>
+                    </section>
+                            </div>
+            <footer class="usage-footer">
+                <h3><span>Sources and measurement</span></h3>
+                <p><span>Only recorded days count towards averages. Agent hours sum task time, including parallel work.</span></p>
+                <p><span>This view uses only local Codex sessions. Refresh the page to rescan. Empty dates have no usable reading.</span></p>
+                <p><span>Project letters distinguish workspaces without showing folder paths. Demo projects and their sizes are fictional.</span></p>
+                <p><span>Auto-review and gpt-reserve are recorded routes. They contribute to token totals and are excluded from model counts and pricing. Select a group and open Details for its source.</span></p>
+                <p><span>Source sizes are unavailable for local workspaces.</span></p>
+                <p><span>Brain model by Anderson Winkler, adapted for this visualisation. Light patterns represent token usage, not brain function.</span> <a rel="noreferrer" target="_blank" href="https://brainder.org/research/brain-for-blender/">Brainder</a> · <a rel="noreferrer" target="_blank" href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a></p>
+                <p data-partial hidden><span>Some records or measurements are incomplete. Totals may be lower than actual use.</span></p>
+                <p><span>Area reflects token share. Tap a heading to see the top five groups and a full breakdown.</span></p>
+            </footer>
+            </div>
+                    <div class="usage-details" data-details data-pane="details" hidden tabindex="0">
+
+                        <div data-inspection>
+                            <div data-comparison hidden>
+                                <div class="usage-difference-heading">
+                                    <h3 data-detail-delta-title></h3>
+                                    <strong data-detail-delta></strong>
+                                </div>
+                                <p data-intervals></p>
+                            </div>
+                            <strong data-selection-title></strong>
+                            <div data-comparison hidden>
+                                <div class="usage-actions-row">
+                                    <button data-difference="absolute"><span>Absolute</span></button>
+                                    <button data-difference="relative"><span>Relative</span></button>
+                                </div>
+                                <h3><span>Largest shifts</span></h3>
+                                <p class="usage-delta-key" aria-label="Teal indicates growth, pink a decrease and violet new activity. Density reflects absolute change.">
+                                    <span><span>Growth</span></span>
+                                    <span><span>Decline</span></span>
+                                    <span><span>New</span></span>
+                                </p>
+                                <div data-shifts></div>
+                                <p data-no-shifts hidden></p>
+                                <button data-detail-toggle type="button" aria-controls="usage-more-differences" aria-expanded="false">
+                                    <span data-detail-expand><span>All changes</span></span>
+                                    <span data-detail-collapse hidden><span>Fewer changes</span></span>
+                                </button>
+                                <div id="usage-more-differences" data-more-differences hidden>
+                                    <div data-shifts-more></div>
+                                    <div data-deltas></div>
+                                    <p><span>A missing reading is not zero. Changes require full coverage on both sides.</span></p>
+                                </div>
+                            </div>
+                            <p data-classification hidden></p>
+                            <h3><span>Recorded connections</span></h3>
+                            <div data-paths></div>
+                            <p data-no-paths hidden><span>No recorded connections for this selection.</span></p>
+                            <div class="usage-route-preview" data-route-preview hidden>
+                                <p data-route-name></p>
+                                <button data-route-apply type="button"><span>Follow connection</span> ↗</button>
+                                <button data-route-cancel type="button"><span>Cancel</span></button>
+                            </div>
+                            <dl class="usage-summary">
+                                                                    <div><dt><span>Cache share</span></dt><dd data-extra="cache"></dd></div>
+                                                                    <div><dt><span>Tokens per task</span></dt><dd data-extra="efficiency"></dd></div>
+                                                                    <div><dt><span>Agent hours per task</span></dt><dd data-extra="hoursPerTask"></dd></div>
+                                                                    <div><dt><span>API equivalent per task</span></dt><dd data-extra="costPerTask"></dd></div>
+                                                            </dl>
+                            <p><span>Per-task values divide observed totals by tasks completed in the same period. Tasks can span multiple days.</span></p>
+                            <p data-no-ratio><span>Per-task values require all projects and complete readings on days with tasks.</span></p>
+                            <p><span>The source groups activity by day. Sessions, tasks and time are unavailable for individual agents.</span></p>
+                        </div>
+                        <div class="usage-secondary">
+                                                            <button data-metric="cost"><span><span>API equivalent</span></span><strong></strong></button>
+                                                    </div>
+                        <div class="usage-bar"><h3 data-detail-metric></h3><button data-series></button></div>
+                        <dl class="usage-summary">
+                                                            <div data-summary="rangeTotal"><dt><span>Period total</span></dt><dd></dd><small></small></div>
+                                                            <div data-summary="mean"><dt><span>Daily avg.</span></dt><dd></dd><small></small></div>
+                                                            <div data-summary="peak"><dt><span>Peak day</span></dt><dd></dd><small></small></div>
+                                                            <div data-summary="measured"><dt><span>Days recorded</span></dt><dd></dd><small></small></div>
+                                                    </dl>
+                        <p id="usage-timeline-help"><span>Dots mark recorded days. Larger dots indicate higher usage.</span></p>
+                        <p data-gap-key hidden><span>Dotted line · no reading</span></p>
+                        <p data-hours-scope hidden><span>Hours and tasks cover all projects and roles.</span></p>
+                        <div class="usage-bar"><h3><span>Selection</span></h3><span data-detail-date></span></div>
+                        <dl class="usage-summary">
+                                                            <div><dt><span>Tokens</span></dt><dd data-detail="tokens"></dd></div>
+                                                            <div><dt><span>API equivalent</span></dt><dd data-detail="cost"></dd></div>
+                                                            <div><dt><span>Estimate coverage</span></dt><dd data-detail="costCoverage"></dd></div>
+                                                    </dl>
+                        <p data-size-note hidden></p>
+                        <h3><span>All projects</span></h3>
+                        <dl class="usage-summary">
+                                                            <div><dt><span>Tokens</span></dt><dd data-global="tokens"></dd></div>
+                                                            <div><dt><span>Agent hours</span></dt><dd data-global="hours"></dd></div>
+                                                            <div><dt><span>Tasks</span></dt><dd data-global="turns"></dd></div>
+                                                    </dl>
+                        <p><span>Hours and tasks cover all projects and roles.</span></p>
+                        <p><span>Estimate in USD using the bundled short-context rates per million tokens, including 30-minute cache writes where priced. Unpriced usage is excluded. Your actual bill can differ.</span></p>
+                        <h3><span>Reading the network</span></h3>
+                        <p data-scale></p>
+                        <p><span>Colour follows the group. More connections mean more volume. Brightness follows the reading relative to the peak day in the range. In token mix, input travels inward and output travels outward. Motion shows direction, not live events.</span></p>
+                    </div>
+                </div>
+            </div>
+            <section class="usage-transport" aria-label="Period">
+                <form data-custom hidden>
+                    <div class="usage-bar">
+                        <button type="button" data-entire><span>Show period total</span></button>
+                    </div>
+                    <div class="usage-bar">
+                                                    <button type="button" data-range="7"><span>7 days</span></button>
+                                                    <button type="button" data-range="14"><span>14 days</span></button>
+                                                    <button type="button" data-range="30"><span>30 days</span></button>
+                                                    <button type="button" data-range="all"><span>1 year</span></button>
+                                            </div>
+                    <div class="usage-bar">
+                        <button type="button" data-range="month"><span>This month</span></button>
+                        <button type="button" data-range="prev"><span>Last month</span></button>
+                    </div>
+                    <div class="usage-bar">
+                        <label><span>From</span> <input name="from" type="date" required></label>
+                        <label><span>To</span> <input name="to" type="date" required></label>
+                    </div>
+                    <p data-range-error role="status" hidden><span>Choose a start and end date within the available history.</span></p>
+                    <div class="usage-bar"><button type="button" data-cancel><span>Cancel</span></button><button><span>Apply</span></button></div>
+                </form>
+                <div class="usage-track">
+                    <div class="usage-runner">
+                        <button data-play aria-label="Play measured days"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L19 12 8 19Z"/></svg></button>
+                        <button data-speed type="button" aria-label="Playback speed"></button>
+                    </div>
+                    <div class="usage-trend" data-trend>
+                        <div class="usage-trend-y" data-y-labels aria-hidden="true"></div>
+                        <div class="usage-trend-body">
+                            <svg viewBox="0 0 640 180" preserveAspectRatio="none" aria-hidden="true">
+                                <defs><linearGradient id="usage-fade" x2="0" y2="1">
+                                    <stop stop-color="currentColor" stop-opacity=".38"/>
+                                    <stop offset="1" stop-color="currentColor" stop-opacity=".015"/>
+                                </linearGradient></defs>
+                                <g data-orbit-time>
+                                    <path d="M0 113 Q320 197 640 113" data-arc vector-effect="non-scaling-stroke"></path>
+                                    <g data-samples></g>
+                                </g>
+                                <g data-trace>
+                                    <path fill="url(#usage-fade)" data-area></path>
+                                    <path class="usage-trend-line" vector-effect="non-scaling-stroke" data-bridge></path>
+                                    <path class="usage-trend-line" vector-effect="non-scaling-stroke" data-line></path>
+                                    <path class="usage-trend-point" vector-effect="non-scaling-stroke" data-points></path>
+                                </g>
+                                <path class="usage-trend-rule" vector-effect="non-scaling-stroke" data-trend-rule></path>
+                            </svg>
+                            <i data-beacon hidden></i>
+                            <span data-day-tag aria-hidden="true"></span>
+                            <input type="range" min="0" max="0" step="1" value="0" data-trend-scrubber aria-label="Select a day in the chart">
+                        </div>
+                        <div class="usage-trend-dates" data-x-labels aria-hidden="true"></div>
+                    </div>
+                    <button data-graph aria-label="Trend" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5m0 14h18M6 14l4-5 4 3 6-7"/></svg></button>
+                </div>
+                <div class="usage-timebar">
+                    <button data-dates aria-expanded="false"></button>
+                    <span data-token-days></span>
+                    <button data-peak aria-label="Peak day"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 19 10 5l5 8 2-3 5 9H2ZM7 10l3 2 2-3"/></svg><span>Peak</span></button>
+                    <button data-panel="details"><span>Details</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></button>
+                    <button data-detail-return type="button" hidden>← <span>Back to details</span></button>
+                </div>
+                <div class="usage-ticks"><output data-read-trend></output></div>
+                <div class="usage-quantities">
+                                            <button data-metric="tokens"><span><span>Tokens</span><em data-selection-label hidden> · <span>Selection</span></em></span><strong></strong></button>
+                                            <button data-metric="hours"><span><span>Agent hours</span></span><strong></strong></button>
+                                            <button data-metric="turns"><span><span>Tasks</span></span><strong></strong></button>
+                                        <small data-global-note aria-hidden="true"><span>All projects</span></small>
+                </div>
+            </section>
+        </div>
+        <div hidden>
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            <span data-project-copy="design3d"><span>3D design</span></span>
+                                                                <span data-project-copy="design3d_tooling"><span>3D tools</span></span>
+                                                                <span data-project-copy="design3d_web"><span>3D web app</span></span>
+                                                                <span data-project-copy="automation"><span>Automation</span></span>
+                                                                <span data-project-copy="automation_tooling"><span>Task scripts</span></span>
+                                                                <span data-project-copy="automation_service"><span>Automated jobs</span></span>
+                                                                <span data-project-copy="publishing"><span>Publishing</span></span>
+                                                                <span data-project-copy="publishing_web"><span>Publishing site</span></span>
+                                                                <span data-project-copy="data_processing"><span>Data processing</span></span>
+                                                                <span data-project-copy="data_processing_tooling"><span>Data tools</span></span>
+                                                                <span data-project-copy="data_processing_service"><span>Data service</span></span>
+                                                                <span data-project-copy="data_processing_web"><span>Data web app</span></span>
+                                                                <span data-project-copy="visualization"><span>Data visualisation</span></span>
+                                                                <span data-project-copy="visualization_web"><span>Web dashboard</span></span>
+                                                                <span data-project-copy="commerce"><span>Online shop</span></span>
+                                                                <span data-project-copy="desktop"><span>Desktop app</span></span>
+                                                                <span data-project-copy="mobile"><span>Mobile app</span></span>
+                                                                <span data-project-copy="web_platform"><span>Web workspace</span></span>
+                                                                <span data-project-copy="developer_tool"><span>Developer tools</span></span>
+                                                                <span data-project-copy="developer_tool_service"><span>Developer service</span></span>
+                                                                <span data-project-copy="service"><span>Background service</span></span>
+                                                                <span data-project-copy="service_mobile"><span>App service</span></span>
+                                                                <span data-project-copy="service_web"><span>Web service</span></span>
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            <span data-copy="projectScratch"><span>Codex tasks</span></span>
+                            <span data-copy="projectRegistered"><span>Project folders</span></span>
+                            <span data-copy="projectWorktree"><span>Worktrees</span></span>
+                            <span data-copy="projectGit"><span>Git sessions</span></span>
+                            <span data-copy="projectFolder"><span>Local tasks</span></span>
+                            <span data-copy="projectStandalone"><span>Standalone</span></span>
+                            <span data-copy="kindRepository"><span>Git project</span></span>
+                            <span data-copy="kindFolder"><span>Workspace</span></span>
+                            <span data-copy="roleNotRecorded"><span>No role</span></span>
+                            <span data-copy="autoReview"><span>Auto-review</span></span>
+                            <span data-copy="reserveRoute"><span>gpt-reserve</span></span>
+                            <span data-copy="turnGap"><span>Turn without model</span></span>
+                            <span data-copy="turnGapShort"><span>No match</span></span>
+                            <span data-copy="privateModel"><span>Private ID</span></span>
+                            <span data-copy="qwenShort"><span>Qwen 2.5 7B</span></span>
+                            <span data-copy="guardianLegacy"><span>Review task</span></span>
+                            <span data-copy="sizeUnavailable"><span>Source size was not measured.</span></span>
+                            <span data-copy="noSourceFiles"><span>No recognised source files in the Git index.</span></span>
+                            <span data-copy="unknownInfo"><span>No reliable working directory was recorded.</span></span>
+                            <span data-copy="restGroupInfo"><span>Additional project groups are combined here.</span></span>
+                            <span data-copy="projectScratchInfo"><span>Tasks in working folders created by Codex for individual requests.</span></span>
+                            <span data-copy="projectRegisteredInfo"><span>These tasks belong to registered project folders without a unique repository match.</span></span>
+                            <span data-copy="projectWorktreeInfo"><span>Codex worktrees without a confirmed link to a single repository.</span></span>
+                            <span data-copy="projectGitInfo"><span>A Git revision was recorded without a confirmed repository.</span></span>
+                            <span data-copy="projectFolderInfo"><span>These local folders have no verified project link.</span></span>
+                            <span data-copy="projectStandaloneInfo"><span>These sessions have no specific working folder on record.</span></span>
+                            <span data-copy="otherModelInfo"><span>The reading has no usable model identifier.</span></span>
+                            <span data-copy="guardianUnreportedInfo"><span>The Guardian role is confirmed. The reading provides no model identifier.</span></span>
+                            <span data-copy="privateModelInfo"><span>This model identifier is outside the public list and stays private.</span></span>
+                            <span data-copy="turnGapInfo"><span>The counter has no matching model record for this turn.</span></span>
+                            <span data-copy="autoReviewInfo"><span>Codex recorded an automatic check via codex-auto-review. The underlying model is unspecified.</span></span>
+                            <span data-copy="reserveRouteInfo"><span>The gpt-reserve identifier describes the reserve route. The underlying model is unspecified.</span></span>
+                            <span data-copy="counterInfo"><span>This part of the total could not be reliably split into input, cache and output.</span></span>
+                            <span data-copy="rolesNote"><span>Only recorded agent roles appear here.</span></span>
+                            <span data-copy="calendarPreview"><span>Calendar preview</span></span>
+                            <span data-copy="calendarOutside"><span>Outside selected range</span></span>
+                            <span data-copy="calendarMoveQuestion"><span>Move the range to include this day?</span></span>
+                            <span data-copy="calendarMove"><span>Move range</span></span>
+                            <span data-copy="calendarStay"><span>Keep range</span></span>
+                            <span data-copy="calendarMoved"><span>Range moved to</span></span>
+                            <span data-copy="calendarClamped"><span>Day moved to</span></span>
+                            <span data-copy="filterActive"><span>Active filters</span></span>
+                            <span data-copy="filterShowAll"><span>Show all active filters</span></span>
+                            <span data-copy="filterRemove"><span>Remove</span></span>
+                            <span data-copy="filterPreviousActive"><span>Previous active day</span></span>
+                            <span data-copy="filterLifetimeSessions"><span>Sessions · all time</span></span>
+                            <span data-copy="filterRoleUnknown"><span>Role attribution unavailable</span></span>
+                            <span data-copy="compareFromTimeline"><span>Compare from this day</span></span>
+                            <span data-copy="timelineReference"><span>Reference</span></span>
+                            <span data-copy="timelinePlay"><span>Play timeline</span></span>
+                            <span data-copy="timelinePause"><span>Pause timeline</span></span>
+                            <span data-copy="timelineSpeed"><span>Timeline playback speed</span></span>
+                            <span data-copy="timelineFine"><span>Drag slowly to move one day at a time</span></span>
+                            <span data-copy="detailShifts"><span>Largest shifts</span></span>
+                            <span data-copy="detailRise"><span>Growth</span></span>
+                            <span data-copy="detailFall"><span>Decline</span></span>
+                            <span data-copy="detailAllChanges"><span>All changes</span></span>
+                            <span data-copy="detailFewerChanges"><span>Fewer changes</span></span>
+                            <span data-copy="detailNoPaths"><span>No recorded connections for this selection.</span></span>
+                            <span data-copy="detailFollow"><span>Follow connection</span></span>
+                            <span data-copy="detailReturn"><span>Back to details</span></span>
+                            <span data-copy="detailCancel"><span>Cancel</span></span>
+                            <span data-copy="macDay"><span>Local · Day</span></span>
+                            <span data-copy="macRange"><span>Local · Total</span></span>
+                            <span data-copy="shareExplain"><span>Copy this date in YYYY-MM-DD format. Your local address stays private.</span></span>
+                            <span data-copy="shareOne"><span>Select a day to copy its date</span></span>
+                            <span data-copy="copyDay"><span>Copy date</span></span>
+                            <span data-copy="outdatedDay"><span>This day is outside the available history.</span></span>
+                            <span data-copy="showRecent"><span>Open the latest recorded day</span></span>
+                            <span data-copy="accountDate"><span>Account measured on</span></span>
+                            <span data-copy="zoomPreview"><span>Highlighted</span></span>
+                            <span data-copy="networkDayRate"><span>per day</span></span>
+                            <span data-copy="networkNormalised"><span>Unequal durations. Volumes are daily averages.</span></span>
+                            <span data-copy="networkDeltaGuide"><span>Teal indicates growth, pink a decrease and violet new activity. Density reflects absolute change.</span></span>
+                            <span data-copy="rangeTotal"><span>Period total</span></span>
+                            <span data-copy="allScope"><span>All projects</span></span>
+                            <span data-copy="currentScope"><span>Selection</span></span>
+                            <span data-copy="cacheMode"><span>Token mix</span></span>
+                            <span data-copy="networkTotal"><span>Network</span></span>
+                            <span data-copy="projectUnit"><span>1 line</span></span>
+                            <span data-copy="volumeKey"><span>Light paths</span></span>
+                            <span data-copy="modeMenu"><span>View and compare</span></span>
+                            <span data-copy="mCache"><span>Cache share</span></span>
+                            <span data-copy="mEfficiency"><span>Tokens per task</span></span>
+                            <span data-copy="mCostPerTask"><span>API equivalent per task</span></span>
+                            <span data-copy="mHoursPerTask"><span>Agent hours per task</span></span>
+                            <span data-copy="networkCompare"><span>Compare</span></span>
+                            <span data-copy="networkPin"><span>Pin this reading</span></span>
+                            <span data-copy="networkBefore"><span>Previous period</span></span>
+                            <span data-copy="networkApply"><span>Set reference</span></span>
+                            <span data-copy="networkEnd"><span>End comparison</span></span>
+                            <span data-copy="networkBase"><span>Reference</span></span>
+                            <span data-copy="networkChange"><span>Change</span></span>
+                            <span data-copy="networkNew"><span>New</span></span>
+                            <span data-copy="networkSame"><span>Unchanged</span></span>
+                            <span data-copy="networkMore"><span>Increase</span></span>
+                            <span data-copy="networkLess"><span>Decrease</span></span>
+                            <span data-copy="networkRelative"><span>Relative</span></span>
+                            <span data-copy="networkAbs"><span>Absolute</span></span>
+                            <span data-copy="networkGap"><span>Missing reading</span></span>
+                            <span data-copy="networkCoverage"><span>Incomplete coverage</span></span>
+                            <span data-copy="networkInvalid"><span>Select a valid reference within the recorded year.</span></span>
+                            <span data-copy="networkCompareHelp"><span>Set the reference, then move the timeline or choose a range. Both readings use the same filters.</span></span>
+                            <span data-copy="networkLegend"><span>Reading the network</span></span>
+                            <span data-copy="networkLegendBody"><span>Colour follows the group. More connections mean more volume. Brightness follows the reading relative to the peak day in the range. In token mix, input travels inward and output travels outward. Motion shows direction, not live events.</span></span>
+                            <span data-copy="networkCoarse"><span>The source groups activity by day. Sessions, tasks and time are unavailable for individual agents.</span></span>
+                            <span data-copy="networkPath"><span>Recorded connections</span></span>
+                            <span data-copy="networkFocus"><span>Explore</span></span>
+                            <span data-copy="networkWider"><span>Zoom out</span></span>
+                            <span data-copy="networkNoRatio"><span>Per-task values require all projects and complete readings on days with tasks.</span></span>
+                            <span data-copy="networkZoom"><span>Zoom level</span></span>
+                            <span data-copy="networkUnit"><span>per line</span></span>
+                            <span data-copy="networkGapHelp"><span>A missing reading is not zero. Changes require full coverage on both sides.</span></span>
+                            <span data-copy="networkSource"><span>Daily, all projects</span></span>
+                            <span data-copy="networkModel"><span>Model</span></span>
+                            <span data-copy="networkRole"><span>Role</span></span>
+                            <span data-copy="networkProject"><span>Project</span></span>
+                            <span data-copy="networkType"><span>Type</span></span>
+                            <span data-copy="networkMix"><span>Non-cache tokens</span></span>
+                            <span data-copy="networkCostHint"><span>Estimate for priced tokens</span></span>
+                            <span data-copy="speed"><span>Playback speed</span></span>
+                            <span data-copy="networkUnmapped"><span>No breakdown available</span></span>
+                            <span data-copy="networkFlow"><span>Explore token mix</span></span>
+                            <span data-copy="largestRole"><span>Largest token share</span></span>
+                            <span data-copy="networkPage"><span>Network</span></span>
+                            <span data-copy="navTrend"><span>Trend</span></span>
+                            <span data-copy="showTimeline"><span>Timeline</span></span>
+                            <span data-copy="unfilter"><span>Remove filter</span></span>
+                            <span data-copy="calendar"><span>Activity calendar</span></span>
+                            <span data-copy="lastActive"><span>Last active</span></span>
+                            <span data-copy="sessionUnit"><span>sessions · all time</span></span>
+                            <span data-copy="shortReview"><span>Review</span></span>
+                            <span data-copy="shortMain"><span>Main agent</span></span>
+                            <span data-copy="roleMix"><span>All-time sessions · tokens and share for your selection</span></span>
+                            <span data-copy="guardianShort"><span>Guardian</span></span>
+                            <span data-copy="guardianUnreported"><span>Guardian · no model ID</span></span>
+                            <span data-copy="daily"><span>Daily</span></span>
+                            <span data-copy="rolling"><span>7-day average</span></span>
+                            <span data-copy="rollingNote"><span>Average of recorded days in the last 7 days.</span></span>
+                            <span data-copy="sizeHint"><span>XS – XL · codebase size</span></span>
+                            <span data-copy="backDay"><span>Back to day</span></span>
+                            <span data-copy="rangeChoice"><span>Show period total</span></span>
+                            <span data-copy="kindWeb"><span>Web app</span></span>
+                            <span data-copy="kindMobile"><span>App code</span></span>
+                            <span data-copy="kindService"><span>Server code</span></span>
+                            <span data-copy="kindTooling"><span>Utility</span></span>
+                            <span data-copy="kindMixed"><span>Mixed code</span></span>
+                            <span data-copy="kindUnknown"><span>Workspace</span></span>
+                            <span data-copy="sizexs"><span>1–24 source files</span></span>
+                            <span data-copy="sizes"><span>25–99 source files</span></span>
+                            <span data-copy="sizem"><span>100–499 source files</span></span>
+                            <span data-copy="sizel"><span>500–1,999 source files</span></span>
+                            <span data-copy="sizexl"><span>2,000+ source files</span></span>
+                            <span data-copy="shareOf"><span>of</span></span>
+                            <span data-copy="readoutLabel"><span>Local tokens</span></span>
+                            <span data-copy="shortReason"><span>Reasoning</span></span>
+                            <span data-copy="shortInput"><span>Input</span></span>
+                            <span data-copy="shortRead"><span>Cache</span></span>
+                            <span data-copy="shortWrite"><span>Write cache</span></span>
+                            <span data-copy="shortUnknown"><span>Difference</span></span>
+                            <span data-copy="unknown"><span>Unknown project</span></span>
+                            <span data-copy="restGroup"><span>Grouped</span></span>
+                            <span data-copy="pause"><span>Pause</span></span>
+                            <span data-copy="replay"><span>Play measured days</span></span>
+                            <span data-copy="empty"><span>No reading</span></span>
+                            <span data-copy="copied"><span>Date copied</span></span>
+                            <span data-copy="copyError"><span>Unable to copy</span></span>
+                            <span data-copy="otherModel"><span>No model ID</span></span>
+                            <span data-copy="freshInput"><span>Fresh input</span></span>
+                            <span data-copy="cacheRead"><span>Cache read</span></span>
+                            <span data-copy="output"><span>Output</span></span>
+                            <span data-copy="reasoning"><span>Reasoning</span></span>
+                            <span data-copy="cacheWrite"><span>Cache write</span></span>
+                            <span data-copy="uncategorized"><span>Counter difference</span></span>
+                            <span data-copy="cost"><span>API equivalent</span></span>
+                            <span data-copy="flowModel"><span>Model</span></span>
+                            <span data-copy="kindLabel"><span>Tokens</span></span>
+                            <span data-copy="projectsLabel"><span>Projects</span></span>
+                            <span data-copy="noTime"><span>No reading for this day</span></span>
+                            <span data-copy="noMatch"><span>No tokens for this selection</span></span>
+                            <span data-copy="calendarNote"><span>Each column is a week. Choose a day to see the breakdown.</span></span>
+                            <span data-copy="rotate"><span>Drag to rotate and tilt. Tap a column for the daily value.</span></span>
+                            <span data-copy="measured"><span>Days recorded</span></span>
+                            <span data-copy="showMotion"><span>Resume motion</span></span>
+                            <span data-copy="stopMotion"><span>Pause motion</span></span>
+                            <span data-copy="tokens"><span>Tokens</span></span>
+                            <span data-copy="networkTip"><span>Select a node or row to trace the flow.</span></span>
+                    </div>
+    </dialog>
+</div>
+</body>
+</html>

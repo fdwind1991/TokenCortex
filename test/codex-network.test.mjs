@@ -1,0 +1,298 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+const source = readFileSync(new URL('../public/codex-usage.js', import.meta.url), 'utf8');
+const analytics = source.match(/^    function networkStats\([\s\S]*?^    \/\/ end network analytics/m)?.[0];
+assert.ok(analytics, 'Network analytics functions must be present in the dashboard');
+
+function existing(name) {
+    const fn = source.match(new RegExp('^    function ' + name + '\\([\\s\\S]*?^    }', 'm'));
+    assert.ok(fn, 'Missing dashboard function ' + name);
+    return fn[0];
+}
+
+function setup(pricing) {
+    const window = {};
+    if (pricing) {
+        window.codexApiEstimate = pricing;
+    } else {
+        runInNewContext(readFileSync(new URL('../public/codex-pricing.js', import.meta.url), 'utf8'), {window});
+    }
+    const factory = new Function('window', `
+        const mixKeys = ['freshInput','cacheRead','output','reasoning','cacheWrite','uncategorized'];
+        const valid = value => Number.isFinite(value) && value >= 0;
+        const epoch = date => Date.parse(date + 'T00:00:00Z');
+        const sum = values => values.reduce((total, value) => total + value, 0);
+        ${existing('estimate')}
+        ${existing('usageIndex')}
+        ${analytics}
+        return {usageIndex, networkStats, networkDelta};
+    `);
+    return factory(window);
+}
+
+function reading(h, t, entries) {
+    const projects = {};
+    const agents = {};
+    const models = {};
+    let tokens = 0;
+    for (const [project, model, role, parts] of entries) {
+        projects[project] ??= {};
+        projects[project][model] = parts;
+        agents[project] ??= {};
+        agents[project][model] = {[role]:parts};
+        models[model] ??= [0,0,0,0,0,0];
+        parts.forEach((value, index) => {
+            tokens += value;
+            models[model][index] += value;
+        });
+    }
+    return {tokens, hours:h, turns:t, projects, models, agents};
+}
+
+const NONE = [null,null,null,null];
+const ZERO = {tokens:0,hours:0,turns:0,projects:{},models:{},agents:{}};
+const MISSING = {tokens:null,hours:null,turns:null,projects:{},models:{},agents:{}};
+const PRICE_FIXTURE = {
+    '2026-12-01':reading(4, 2, [['p01', 'gpt-6.2-sol', 'main', [1e6,1e6,0,0,0,0]]]),
+    '2026-12-02':reading(8, 4, [
+        ['p02', 'gpt-5.4', 'default', [1e6,0,1e5,0,0,0]],
+        ['p03', 'other', 'main', [0,1e6,0,0,0,0]],
+    ]),
+};
+
+test('calendar morph reaches every day in both layouts without reordering cortex vertices', () => {
+    const slots=runInNewContext(existing('calendarSlots')+'\ncalendarSlots');
+    const vertices=Array.from({length:1579},(_,i)=>[i%31,Math.sin(i),i]);
+    const original=vertices.slice();
+    for (let weekday=0;weekday<7;weekday++) {
+        for (const wrap of [27,53]) {
+            const mapping=slots(vertices,wrap,weekday);
+            assert.deepEqual(vertices,original);
+            assert.equal(mapping.size,vertices.length);
+            const counts=Array(365).fill(0);
+            const bands=[[],[]];
+            for (const p of vertices) {
+                const day=mapping.get(p);
+                assert.ok(Number.isInteger(day) && day>=0 && day<365);
+                counts[day]++;
+                bands[Math.floor((day+weekday)/(wrap*7))].push(p[1]);
+            }
+            assert.equal(Math.max(...counts)-Math.min(...counts),1);
+            assert.ok(Math.min(...bands[0])>=Math.max(...bands[1]));
+            assert.deepEqual([...slots(vertices,wrap,weekday).values()],[...mapping.values()]);
+        }
+    }
+});
+
+test('uses measured token volume, cached reads and real catalog prices', () => {
+    const {usageIndex, networkStats} = setup();
+    const {days, aggregate} = usageIndex({days:PRICE_FIXTURE});
+    const result = networkStats(days, aggregate(days, NONE), 0);
+    assert.deepEqual(result.metrics, {
+        tokens:4.1e6, cache:2e6/4.1e6, cost:6.1, hours:12, turns:6,
+        efficiency:4.1e6/6, costPerTask:null, hoursPerTask:2,
+    });
+    assert.deepEqual(result.coverage, {tokens:2,hours:2,turns:2,cost:2});
+    assert.equal(result.pricedShare, 3.1e6/4.1e6);
+    assert.deepEqual(result.groups.cache, new Map([['p01',1e6],['p02',0],['p03',1e6]]));
+    assert.deepEqual(result.groups.cost, new Map([['p01',2.1],['p02',4],['p03',null]]));
+    assert.equal([...result.groups.cost.values()].filter(Number.isFinite).reduce((a,b) => a+b, 0),
+        result.metrics.cost);
+    const mix = networkStats(days, aggregate(days, NONE), 2);
+    assert.equal(mix.groups.cost.get('cacheRead'), .1);
+    assert.equal(mix.groups.cache.get('cacheRead'), 2e6);
+    const roles = networkStats(days, aggregate(days, NONE), 3);
+    assert.equal(roles.groups.cost.get('main'), 2.1);
+    assert.equal(roles.groups.cost.get('default'), 4);
+});
+
+test('scoped token filters leave global hours and tasks visible and suppress cross-scope ratios', () => {
+    const {usageIndex, networkStats} = setup();
+    const {days, aggregate} = usageIndex({days:PRICE_FIXTURE});
+    const scoped = networkStats(days, aggregate(days, ['p02',null,null,null]), 0, true);
+    assert.deepEqual(scoped.metrics, {
+        tokens:1.1e6,cache:0,cost:4,hours:12,turns:6,efficiency:null,costPerTask:null,hoursPerTask:null,
+    });
+    assert.deepEqual(scoped.coverage, {tokens:2,hours:2,turns:2,cost:2});
+    assert.equal(scoped.pricedShare, 1);
+    const unpriced = networkStats(days, aggregate(days, ['p03',null,null,null]), 0, true);
+    assert.equal(unpriced.metrics.cost, null);
+    assert.equal(unpriced.pricedShare, 0);
+    assert.equal(unpriced.coverage.cost, 1);
+});
+
+test('compares only fully measured, compatible scopes and complete task pricing', () => {
+    const {usageIndex, networkStats} = setup();
+    const input = {
+        '2026-12-01':reading(4, 2, [['p01','gpt-6.2-sol','main',[1e6,1e6,0,0,0,0]]]),
+        '2026-12-02':reading(8, null, [['p01','gpt-6.2-sol','main',[1e6,0,0,0,0,0]]]),
+        '2026-12-03':{...MISSING,hours:3,turns:1},
+    };
+    const {days, aggregate} = usageIndex({days:input});
+    const full = networkStats(days.slice(0,1), aggregate(days.slice(0,1), NONE), 0);
+    assert.equal(full.metrics.efficiency, 1e6);
+    assert.equal(full.metrics.costPerTask, 1.05);
+    assert.equal(full.metrics.hoursPerTask, 2);
+    const partial = networkStats(days, aggregate(days, NONE), 0);
+    assert.equal(partial.metrics.tokens, 3e6);
+    assert.equal(partial.metrics.hours, 15);
+    assert.equal(partial.metrics.turns, 3);
+    assert.equal(partial.metrics.efficiency, null);
+    assert.equal(partial.metrics.costPerTask, null);
+    assert.equal(partial.metrics.hoursPerTask, null);
+    const zeroTurns = usageIndex({days:{'2026-12-01':{...input['2026-12-01'],turns:0}}});
+    const noTasks = networkStats(zeroTurns.days, zeroTurns.aggregate(zeroTurns.days,NONE), 1);
+    for (const key of ['efficiency','costPerTask','hoursPerTask']) assert.equal(noTasks.metrics[key], null);
+});
+
+test('distinguishes measured zero from missing data or an empty range', () => {
+    const {usageIndex, networkStats} = setup();
+    const {days, aggregate} = usageIndex({days:{'2026-12-01':ZERO,'2026-12-02':MISSING}});
+    const measured = aggregate(days.slice(0,1), NONE);
+    measured.groups[0].set('p01', 0);
+    const zero = networkStats(days.slice(0,1), measured, 0);
+    assert.deepEqual(zero.metrics, {tokens:0,cache:null,cost:0,hours:0,turns:0,
+        efficiency:null,costPerTask:null,hoursPerTask:null});
+    for (const group of Object.values(zero.groups)) assert.equal(group.get('p01'), 0);
+    assert.deepEqual(zero.coverage, {tokens:1,hours:1,turns:1,cost:1});
+    for (const span of [[],days.slice(1)]) {
+        const missing = networkStats(span, aggregate(span, NONE), 0);
+        assert.equal(missing.days, span.length);
+        assert.ok(Object.values(missing.metrics).every(value => value === null));
+        assert.deepEqual(missing.coverage, {tokens:0,hours:0,turns:0,cost:0});
+        assert.equal(missing.groups.cost.size, 0);
+    }
+});
+
+test('evaluates a future pricing threshold on the full vector in each group and model', () => {
+    const {usageIndex, networkStats} = setup((_,parts) => {
+        const tokens = parts.reduce((total, value) => total + value, 0);
+        return {usd:tokens * (tokens >= 10 ? 2 : 1), pricedTokens:tokens};
+    });
+    const data = {
+        '2026-12-01':reading(1,1,[['p01','gpt-6.2-sol','main',[5,0,0,0,0,0]]]),
+        '2026-12-02':reading(1,1,[
+            ['p01','gpt-6.2-sol','main',[0,5,0,0,0,0]],
+            ['p02','gpt-6.2-sol','default',[8,0,0,0,0,0]],
+        ]),
+    };
+    const {days, aggregate} = usageIndex({days:data});
+    const result = networkStats(days,aggregate(days,NONE),0);
+    assert.equal(result.metrics.cost, 36);
+    assert.deepEqual(result.groups.cost, new Map([['p01',20],['p02',8]]));
+});
+
+test('returns signed differences without fabricating relative values for zero or missing baselines', () => {
+    const {networkDelta} = setup();
+    assert.deepEqual(networkDelta(6,4), {absolute:2,relative:.5,status:'up'});
+    assert.deepEqual(networkDelta(2,4), {absolute:-2,relative:-.5,status:'down'});
+    assert.deepEqual(networkDelta(0,4), {absolute:-4,relative:-1,status:'down'});
+    assert.deepEqual(networkDelta(4,0), {absolute:4,relative:null,status:'new'});
+    assert.deepEqual(networkDelta(0,0), {absolute:0,relative:null,status:'same'});
+    assert.deepEqual(networkDelta(4,4), {absolute:0,relative:0,status:'same'});
+    assert.deepEqual(networkDelta(null,0), {absolute:null,relative:null,status:'missing'});
+    assert.deepEqual(networkDelta(4,undefined), {absolute:null,relative:null,status:'missing'});
+});
+
+test('zoom out restores the inspected model instead of the first matching filter', () => {
+    const zoom = source.match(/^        function zoom\(s\) \{[\s\S]*?^        }/m)?.[0];
+    assert.ok(zoom);
+    const step = new Function(`
+        let layer=1, zoomLevel=1, parentLayer=null;
+        const metric='tokens', baseline=null, filters=['p01','gpt-6.2-sol',null,null];
+        const filtered={groups:filters.map(()=>new Map([['sample',10]]))};
+        const stop=()=>{}, paint=()=>{};
+        ${zoom}
+        return dir=>{zoom(dir);return [zoomLevel,layer,...filters]};
+    `)();
+    assert.deepEqual(step(1),[2,3,'p01','gpt-6.2-sol',null,null]);
+    assert.deepEqual(step(-1),[1,1,'p01','gpt-6.2-sol',null,null]);
+});
+
+test('compares periods by daily rate only when needed and requires complete coverage', () => {
+    const compare=source.slice(source.indexOf('        function comparable('),source.indexOf('        function signed('));
+    const delta=new Function('current','baseline','networkDelta',`
+        const valid=v=>Number.isFinite(v) && v>=0;
+        ${compare}
+        return change;
+    `);
+    const {networkDelta}=setup();
+    const datum=(days,tokens,cache)=>({days,metrics:{tokens,cache,cost:10},coverage:{tokens:days,cost:days},pricedShare:1});
+    const a=datum(2,240,.6), b=datum(1,100,.5);
+    assert.equal(delta(a,b,networkDelta)('tokens').absolute,20);
+    assert.equal(Math.round(delta(a,b,networkDelta)('cache').relative*100),20);
+    assert.equal(delta(a,datum(2,100,.5),networkDelta)('tokens').absolute,140);
+    b.pricedShare=.92;
+    assert.equal(delta(a,b,networkDelta)('cost').status,'missing');
+    a.coverage.tokens=1;
+    assert.equal(delta(a,b,networkDelta)('tokens').status,'missing');
+    assert.equal(delta(a,b,networkDelta)('cache').status,'missing');
+});
+
+test('role history keeps measured zero separate from missing and partial attribution', () => {
+    const {usageIndex,networkStats}=setup();
+    const attributed=reading(1,2,[['p01','gpt-6.2-sol','main',[30,70,0,0,0,0]]]);
+    const legacy={...attributed,agents:undefined};
+    const {days,aggregate}=usageIndex({days:{'2026-11-28':legacy,'2026-11-29':attributed,'2026-11-30':ZERO}});
+    const main=['p01',null,null,'main'];
+    const first=aggregate([days[0]],main);
+    assert.equal(first.measured,0);
+    assert.equal(first.tokens,null);
+    assert.equal(aggregate([days[2]],main).tokens,0);
+    assert.equal(aggregate([days[0]],['p02',null,null,'main']).tokens,0);
+    assert.equal(aggregate([days[0]],NONE).tokens,100);
+    const partial=aggregate(days,main);
+    assert.equal(partial.tokens,100);
+    assert.equal(partial.measured,2);
+    const scope=networkStats(days,partial,0,true);
+    assert.equal(scope.metrics.tokens,100);
+    assert.equal(scope.metrics.cache,null);
+    assert.equal(scope.pricedShare,null);
+    const amount=source.match(/^        function scopedAmount\([\s\S]*?^        }/m)[0];
+    const label=new Function('filtered','format','valid',amount+';return scopedAmount;')(partial,String,Number.isFinite);
+    assert.equal(label(100),'≥ 100');
+    assert.equal(label(0.75,'cost'),'≥ 0.75');
+    assert.equal(label(2,'hours'),'2');
+    assert.equal(scope.coverage.tokens,2);
+    assert.equal(scope.coverage.cost,2);
+    assert.equal(scope.coverage.hours,3);
+    const {networkDelta}=setup();
+    const compare=source.slice(source.indexOf('        function comparable('),source.indexOf('        function signed('));
+    const delta=new Function('current','baseline','networkDelta','const valid=Number.isFinite;'+compare+';return change;');
+    assert.equal(delta(scope,scope,networkDelta)('tokens').status,'missing');
+});
+
+test('moving the camera across two levels never creates an implicit filter', () => {
+    const zoom=source.match(/^        function zoom\(s\) \{[\s\S]*?^        }/m)[0];
+    const step=new Function(`
+        "use strict";
+        let layer=0, zoomLevel=0, parentLayer=null, keepPivot=false;
+        const stop=()=>{},paint=()=>{},metric="tokens",baseline=null,filters=[null,null,null,null];
+        const filtered={groups:filters.map(()=>new Map([['sample',10]]))};
+        ${zoom}
+        return dir=>{zoom(dir);return [zoomLevel,layer,...filters]};
+    `)();
+    for (const [direction,level,layer] of [[1,1,0],[1,2,1],[-1,1,0],[-1,0,0]]) {
+        assert.deepEqual(step(direction),[level,layer,...NONE]);
+    }
+});
+
+test('an explicit day moves the range minimally while a fixed range waits for confirmation', () => {
+    const funcs=['shiftedWindow','selectDay'].map(name=>source.match(new RegExp('^        function '+name+'\\([\\s\\S]*?^        }','m'))[0]).join('\n');
+    const start=new Function('windowPreset',`
+        const first=1,end=60,dayMs=1,stop=()=>{},paint=()=>{},showWindowNotice=()=>{},copy=()=>'',shortDate={format:String};
+        let selected=43,windowStart=30,windowEnd=43,whole=true,request=null;
+        const setPreset=(_,a,b)=>{windowStart=a;windowEnd=b};
+        const showWindowRequest=stamp=>{request=stamp};
+        ${funcs}
+        return (value,move=false)=>[selectDay(value,true,move),selected,whole,windowStart,windowEnd,request];
+    `);
+    const custom=start('custom');
+    assert.deepEqual(custom(29),[false,43,true,30,43,29]);
+    assert.deepEqual(custom(29,true),[true,29,false,29,42,29]);
+    assert.deepEqual(start('14')(29),[true,29,false,29,42,null]);
+    assert.deepEqual(start('14')(45),[true,45,false,32,45,null]);
+});

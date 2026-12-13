@@ -1,0 +1,16 @@
+node_modules/
+.DS_Store
+.env*
+.npm/
+*.log
+*.tgz
+*.jsonl
+*.sqlite*
+*.db*
+coverage/
+.cache/
+.codex/
+sessions/
+archived_sessions/
+usage.json
+playwright-report/

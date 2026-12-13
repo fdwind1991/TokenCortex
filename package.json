@@ -1,0 +1,29 @@
+{
+  "name": "tokencortex",
+  "version": "1.0.0",
+  "description": "Explore local Codex activity as a WebGL network and a calendar.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fdwind1991/TokenCortex.git"
+  },
+  "bin": {
+    "tokencortex": "bin/tokencortex.mjs"
+  },
+  "engines": {
+    "node": ">=22.15.0 <23 || >=23.8.0",
+    "npm": ">=10"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "public/",
+    "THIRD_PARTY.md",
+    "docs/network.png"
+  ],
+  "scripts": {
+    "test": "node --test"
+  }
+}
