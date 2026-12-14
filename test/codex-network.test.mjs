@@ -557,7 +557,21 @@ test('each charge tour touches every mapped vertex directly from both sides with
         const totals=new Map();
         for (const {keys,value} of records) totals.set(keys[layer],(totals.get(keys[layer])||0)+value);
         const {anchors}=partition([...totals].map(([key,value])=>({key,value})),1900,1);
-        const run=cycle=>build(points,anchors,ports,records,layer,vertical,1900,cycle);
+        const {contacts:starts,ids:portsBySeed,paths}=build(points,anchors,ports,records,layer,vertical,1900);
+        // Inspect the nth landing of each independent stream. No two streams
+        // have to land at the same instant to cover the same set of points.
+        const run=cycle=>{
+            const landing=seed=>{
+                const {tour}=paths.get(seed);
+                assert.equal(tour[0],seed);
+                return tour[cycle%tour.length];
+            };
+            const ids=new Map([...portsBySeed].map(([port,seeds])=>[port,new Set([...seeds].map(landing))]));
+            const contacts=new Map([...starts].map(([key,seeds])=>[key,seeds.map(landing)]));
+            return {ids,contacts};
+        };
+        const vertices=[...paths.values()].flatMap(({tour})=>[...tour]);
+        assert.equal(new Set(vertices).size,vertices.length,'independent streams must never steal a point');
         const first=run(0).contacts, touched=new Map();
         let rounds=0;
         for (const [region,{active}] of anchors) {
@@ -571,10 +585,10 @@ test('each charge tour touches every mapped vertex directly from both sides with
             const fan=dim=>new Set(ports.filter(port=>port.dim===dim).flatMap(port=>[...ids.get(port)]));
             const input=fan(0), output=fan(1);
             assert.deepEqual(input,output);
-            for (const [region,batch] of contacts) {
+            for (const [region,landings] of contacts) {
                 const seen=touched.get(region), active=anchors.get(region).active;
-                assert.equal(batch.length,first.get(region).length);
-                for (const id of batch) {
+                assert.equal(landings.length,first.get(region).length);
+                for (const id of landings) {
                     assert.ok(active.has(id) && input.has(id));
                     if (seen.size<active.size) assert.ok(!seen.has(id),'repeated before exhausting region');
                     seen.add(id);
@@ -586,6 +600,75 @@ test('each charge tour touches every mapped vertex directly from both sides with
     }
 });
 
+test('pulse timing is independent of frame rate, other tips and cycle boundaries', () => {
+    const pulse=runInNewContext(existing('cortexPulse')+'\ncortexPulse');
+    const level=runInNewContext(existing('waveLevel')+'\nwaveLevel');
+    const make=i=>pulse({tour:[i,i+20,i+40],power:.8},i);
+    const lanes=Array.from({length:16},(_,i)=>make(i));
+    const times=lanes.map(()=>[]), seen=lanes.map(()=>new Set());
+    const opacity=(lane,id)=>(lane.id===id?lane.mix:0)+(lane.previous===id?1-lane.mix:0);
+    let peak=0, overlaps=0;
+    for (let frame=0;frame<=60*24;frame++) {
+        let changed=0;
+        lanes.forEach((lane,i)=>{
+            const last=lane.id, prior=opacity(lane,last);
+            lane.step(frame/60);
+            if (frame && last!==lane.id) {
+                assert.equal(lane.previous,last);
+                assert.ok(prior>.99 && lane.mix<.02,'tips crossfade instead of jumping');
+                times[i].push(frame);
+                changed++;
+            }
+            if (lane.mix<1) {
+                assert.equal(level(lane.clock,.067),0,'never retarget a live surge');
+                assert.equal(level(lane.clock,.899),0);
+                overlaps++;
+            }
+            if (lane.mix===1) seen[i].add(lane.id);
+            if (frame%60===0) {
+                const sampled=make(i);
+                sampled.step(frame/60);
+                assert.deepEqual([sampled.id,sampled.mix,sampled.clock],[lane.id,lane.mix,lane.clock]);
+            }
+        });
+        peak=Math.max(peak,changed);
+    }
+    assert.ok(peak<=3 && overlaps>0);
+    assert.ok(times.every(changes=>changes.length>=4 && new Set(changes.slice(1).map((t,j)=>t-changes[j])).size>1));
+    assert.ok(seen.every((ids,i)=>ids.size===3 && [...ids].every(id=>id%20===i)));
+    const single=pulse({tour:[7],power:.1},0);
+    for (let frame=0;frame<1000;frame++) {
+        single.step(frame/30);
+        assert.equal(single.id,7);
+        assert.equal(single.mix,1);
+    }
+});
+
+
+test('fine packets drift apart and a new reading preserves the active pulse clock', () => {
+    const pulse=runInNewContext(existing('cortexPulse')+'\ncortexPulse');
+    const first=pulse({tour:[37,4,91],power:.23},0);
+    const second=pulse({tour:[21,5,72],power:.23},1);
+    const distance=(a,b)=>Math.abs(a-b-Math.round(a-b));
+    const phases=new Set();
+    for (let frame=0;frame<600;frame++) {
+        const t=frame/60;
+        first.step(t);
+        second.step(t);
+        const turns=t*1.82;
+        const a=first.packet(turns), b=second.packet(turns);
+        assert.ok(a>=0 && a<1 && b>=0 && b<1);
+        phases.add(Math.round(distance(a,b)*100));
+        if (frame) assert.ok(distance(a,first.packet(turns-1.82/60))<.04,'wrapping a shared trunk cannot restart a branch');
+    }
+    assert.ok(phases.size>30,'branches on one trunk have different speeds');
+    first.step(7212);
+    const next=pulse({tour:[37,4,91],power:1},8,first,7212);
+    next.step(7212);
+    assert.deepEqual([next.id,next.clock,next.mix,next.packet(1000)],[first.id,first.clock,first.mix,first.packet(1000)]);
+    next.step(7212.03);
+    assert.ok(next.travel>first.travel && next.travel-first.travel<.012);
+});
 
 test('reported inputs and outputs exclude uncategorized tokens and include reasoning in output', () => {
     const split=runInNewContext(existing('recordedSplit')+'\nrecordedSplit');

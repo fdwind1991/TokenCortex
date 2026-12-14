@@ -15,7 +15,7 @@ This downloads the ready-to-run application from GitHub and opens a local URL in
 To pin the release, use
 
 ```sh
-npx -y github:fdwind1991/TokenCortex#v1.2.1
+npx -y github:fdwind1991/TokenCortex#v1.2.2
 ```
 
 To explore without scanning local activity, use
@@ -54,7 +54,8 @@ During longer scans, the brain assembles as files are processed. Drag the loadin
 
 - **Select** a project, model, role or token type to trace its contribution. Drag the network to rotate it. Open **Details** for the selected breakdown and estimate coverage. The mode menu below the title changes the measure.
 - **Tools** (the terminal icon) lists recorded calls across the entire source. Choose a tool to isolate its history, show the selected period, or jump to its busiest day in the current window. The network retains its project filters. Tool counts span all projects because the recording does not reliably attribute individual calls to token measurements.
-- **Follow the flow** from project labels into the coloured activity points and back out towards models. Larger flows fan out to more of the active vertices. Width above a fine minimum stroke, pulse strength and frequency above idle scale with the volume fraction raised to 0.86. The reference is the peak day in range, or the total in period view. Read exact amounts at the labels. One cycle gathers energy along project branches, lights the active fibres and releases toward models. Each measured project–model pair shares the same brain points on both sides. On each new pulse the tips crossfade to another batch of mapped vertices. Keep a selection steady for a full tour to see every active point receive a direct connection. Inside a region, short visual links carry the wave to otherwise isolated groups during each pulse. They never add measured activity. Timing illustrates aggregate usage and does not reconstruct individual requests. Hover over a label or focus it with the keyboard to trace recorded relationships.
+- **Follow the flow** from projects through coloured activity points to models. Each branch has its own rhythm. An incoming pulse lights the connected fibres and travels out from the same point toward a model. After discharge, that branch fades into its next contact while the others keep moving. Keep a selection steady to see every mapped point receive a direct connection. Hover over a label or focus it with the keyboard to trace recorded relationships.
+- **Read the strength** of a flow by its width, brightness and packet frequency. Larger flows reach more points. Above a small visible minimum, stroke width and packet frequency scale with the volume fraction raised to 0.86, as does pulse strength. The reference is the peak day in range or the total in period view. Labels give exact amounts. Pulse timing illustrates aggregate usage. It does not reconstruct individual requests. Short visual links connect isolated groups within a region without adding to measured activity.
 - **Explore time** with the day arrows, play button and curved scrubber. Tap the date to open the activity calendar. The 365-day window ends on the latest usage reading or confirmed tool call in the local time zone. Tool-only days do not add token measurements. The overview includes all recorded sessions with usable evidence.
 - **Interpret the numbers** using the on-screen legend. Agent time sums observed task durations, including work in parallel. Tasks and time refer to all projects. A dash means unavailable. Missing days stay distinct from measured zeroes.
 

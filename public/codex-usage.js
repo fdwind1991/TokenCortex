@@ -908,7 +908,7 @@
 
     // Allocate each port pair once. The same vertex ID belongs to both
     // directions, including after camera motion and a change of partition.
-    function cortexContacts(points,anchors,edges,records,layer,vertical,ceiling,cycle=0) {
+    function cortexContacts(points,anchors,edges,records,layer,vertical,ceiling) {
         const ports=[new Map(),new Map()];
         const ids=new Map(), regions=new Map();
         for (const edge of edges) {
@@ -930,14 +930,14 @@
             }
             pair.weight+=value;
         }
-        const contacts=new Map();
+        const contacts=new Map(), paths=new Map();
         for (const [region,group] of regions) {
             group.sort((a,b)=>b.weight-a.weight);
             const total=group.reduce((sum,pair)=>sum+pair.weight,0);
             const power=routeScale(total,ceiling);
             const slot=group.reduce((sum,pair)=>sum+(pair.source.slot+pair.sink.slot)*pair.weight,0)/(2*total);
             const weight=new Map([[region,total]]);
-            const shared=cortexTargets(points,anchors,weight,vertical,false,slot,power,group.length,cycle);
+            const shared=cortexTargets(points,anchors,weight,vertical,false,slot,power,group.length,paths);
             if (!shared.length) continue;
             contacts.set(region,shared);
             // Represent each observed pair first, then apportion spare terminals
@@ -945,12 +945,14 @@
             for (let i=0;i<Math.max(group.length,shared.length);i++) {
                 const pair=group[i] ?? group.reduce((a,b)=>a.weight/(a.tips+.5)>=b.weight/(b.tips+.5)?a:b);
                 const id=shared[i%shared.length];
+                const path=paths.get(id);
+                (path.pairs ??= []).push(pair);
                 ids.get(pair.source).add(id);
                 ids.get(pair.sink).add(id);
                 pair.tips++;
             }
         }
-        return {ids,contacts};
+        return {ids,contacts,paths};
     }
 
 
@@ -966,7 +968,7 @@
 
     // Sample existing coloured vertices across the volume of each region.
     // Work in mesh coordinates so rotating the camera never reassigns a tip.
-    function cortexTargets(points,anchors,weights,vertical,outward,slot,power,minimum=0,cycle=0) {
+    function cortexTargets(points,anchors,weights,vertical,outward,slot,power,minimum=0,paths=null) {
         const groups=[];
         for (const [key,weight] of weights) {
             const ids=anchors.get(key)?.active;
@@ -998,19 +1000,55 @@
             group.used++;
         }
         const result=[...targets];
-        if (!cycle) return result;
-        // The first fan seeds a deterministic tour. Dealing consecutive batches
-        // without replacement covers N mapped vertices in ceil(N / fan) pulses.
-        // Shuffle the tail by ID to spread successive tips across the anatomy.
+        if (!paths) return result;
+        // Give each tip a disjoint tour through its own region. Even if two
+        // pulses overtake each other, they can never compete for a vertex.
         const rank=id=>Math.imul(id,0x9e3779b1)>>>0;
         for (const {ids,used,slots} of groups) {
-            if (!used || used===ids.size) continue;
+            if (!used) continue;
+            const tours=slots.map(index=>[result[index]]);
             const rest=Array.from(ids).filter(id=>!targets.has(id)).sort((a,b)=>rank(a)-rank(b));
-            const tour=slots.map(index=>result[index]).concat(rest);
-            const start=cycle*used%tour.length;
-            slots.forEach((index,i)=>{ result[index]=tour[(start+i)%tour.length]; });
+            rest.forEach((id,i)=>tours[i%used].push(id));
+            for (const tour of tours) paths.set(tour[0],{tour,power});
         }
         return result;
+    }
+
+    // Both ends read the same oscillator. A bounded variation in travel time
+    // keeps successive journeys distinct without frame-dependent randomness.
+    function cortexPulse({tour,power,pairs},index,previous,start=0) {
+        const seed=(Math.imul(tour[0]+1,0x85ebca6b)>>>0)/4294967296;
+        const offset=previous?.offset ?? .13+.87*((.47+index*.618033989)%1);
+        const rate=(.183+.103*power)*(.84+.32*seed);
+        const angle=seed*2*Math.PI;
+        const origin=Math.sin(angle);
+        const initial=previous?.travel ?? 0;
+        return {
+            pairs,offset,focus:previous?.focus ?? 1,
+            step(seconds) {
+                // Integrate speed from the last layout handoff. A change of
+                // rank or volume must never rescale the entire time history.
+                const travel=this.travel=initial+(seconds-start)*rate;
+                const sway=Math.sin(angle+travel*2.39);
+                const position=offset+travel+.032*(sway-origin);
+                const turn=Math.floor(position), fraction=position-turn;
+                const i=turn%tour.length;
+                if (this.id!==tour[i]) this.fronts=null;
+                this.id=tour[i];
+                this.previous=tour[(i+tour.length-1)%tour.length];
+                // Change only this tip after its discharge, with both ends
+                // physically attached throughout the crossfade.
+                const t=this.id===this.previous ? 1 : Math.min(1,fraction/.13);
+                this.mix=t*t*(3-2*t);
+                this.clock=(fraction-.13)/.87;
+                this.sway=sway;
+            },
+            packet(turns) {
+                // A faster, independently spaced train inside the broad wave.
+                // Keep the unwrapped distance until *after* applying its rate.
+                return (turns*(.78+.44*seed)+seed+.12*this.sway+1)%1;
+            }
+        };
     }
 
 
@@ -1031,10 +1069,10 @@
         return fronts;
     }
 
-    // One slow envelope modulates the regular packet train. A long trailing
-    // edge lets energy accumulate, then drain without a flash or a loop seam.
-    function waveLevel(clock,arrival) {
-        const distance=(clock-arrival)/(clock<arrival ? .064 : Math.min(.137,1-arrival));
+    // The asymmetric envelope lets one pulse build up, then drain before
+    // its next journey. Other pulses continue independently.
+    function waveLevel(clock,arrival,spread=1) {
+        const distance=(clock-arrival)/(spread*(clock<arrival ? .064 : Math.min(.137,1-arrival)));
         const t=Math.max(0,1-distance*distance);
         return t*t;
     }
@@ -1201,7 +1239,7 @@
                 gl_PointSize = ratio*(shape>1.5 ? mix(2.1,size,lit) : 1.4+depth);
                 gl_PointSize = mix(gl_PointSize,ratio*(shape>1.5 ? 7.5 : 1.4+depth)*(.52+.48*chartOnly),morph);
                 gl_PointSize = mix(gl_PointSize,ratio*10.,travel);
-                gl_PointSize = (gl_PointSize+ratio*(impulse*19.+reservoir*4.))*pointQuality;
+                gl_PointSize = (gl_PointSize+ratio*(impulse*14.+reservoir*4.))*pointQuality;
 
                 // Build the same resting anatomy as the file cursor advances.
                 // No project colours or flow packets exist before the first reading.
@@ -1248,7 +1286,7 @@
                     float tail=smoothstep(.02,.1,u)*(1.-smoothstep(.1,.56,u))*stream.w;
                     // A dense moving core and a softer, wider bow at the front
                     // of the wave. In light mode preserve a coloured ink edge.
-                    float width=stream.z*(1.+.38*peak+.18*tail+(2.2-.45*energy)*energy);
+                    float width=stream.z*(1.+.32*peak+.16*tail+(1.45-.37*energy)*energy);
                     float line=1.-smoothstep(width-.5,width+.5,d);
                     float core=1.-smoothstep(.0,.69*width+.48,d);
                     float halo=1.-smoothstep(.0,stream.z*5.+2.5,d);
@@ -1398,18 +1436,17 @@
             const {edges,vertical,records,layer,ceiling}=state;
             const continuing=layout.vertical===vertical && layout.edges?.length===edges.length &&
                 edges.every((edge,i)=>layout.edges[i]===edge);
-            if (continuing && layout.cycle===pulseCycle && layout.records===records && layout.ceiling===ceiling) return;
-            const rotate=continuing && layout.cycle!==pulseCycle;
-            const old=rotate ? layout.routes : null;
+            if (continuing && layout.records===records && layout.ceiling===ceiling && layout.layer===layer) return;
             layout.routes=new Map();
-            layout.cycle=pulseCycle;
-            layout.previousContacts=rotate ? layout.contacts : null;
+            layout.layer=layer;
             layout.edges=edges;
             layout.records=records;
             layout.ceiling=ceiling;
             layout.vertical=vertical;
-            const shared=records && cortexContacts(points,layout.anchors,edges,records,layer,vertical,ceiling,pulseCycle);
+            const shared=records && cortexContacts(points,layout.anchors,edges,records,layer,vertical,ceiling);
             layout.contacts=shared?.contacts;
+            const paths=shared?.paths ?? new Map();
+            const pulses=layout.pulses=new Map();
             if (!layout.links) {
                 const links=layout.links=new Map();
                 for (const {a,b} of layout.fibres.values()) {
@@ -1421,17 +1458,23 @@
             }
             let size=0;
             for (const edge of edges) {
-                const previous=old?.get(edge)?.ids;
                 const ids=shared ? [...shared.ids.get(edge)] :
-                    cortexTargets(points,layout.anchors,edge.weights,vertical,edge.dim===1,edge.slot,edge.target,0,pulseCycle);
-                const fronts=waveFronts(layout.links,ids);
-                // Keep each physical terminal fixed to its moving vertex during the
-                // handover. Never drag a live endpoint through empty space.
-                const staying=new Set(previous);
-                const branches=ids.map(id=>({id,change:previous && !staying.delete(id) ? 1 : 0}));
-                for (const id of staying) branches.push({id,change:-1});
-                layout.routes.set(edge,{ids,fronts,branches});
-                size+=(segments+2+branches.length*(twigs+2))*2*stride;
+                    cortexTargets(points,layout.anchors,edge.weights,vertical,edge.dim===1,edge.slot,edge.target,0,paths);
+                const route=ids.map(id=>{
+                    if (!pulses.has(id)) {
+                        const region=layout.keys[layout.regions[id]];
+                        const prior=lastPulses?.get(id);
+                        const keep=prior && prior.region===region && prior.layer===layer;
+                        const pulse=cortexPulse(paths.get(id),pulses.size,keep ? prior : null,streamTime);
+                        pulse.region=region;
+                        pulse.layer=layer;
+                        pulses.set(id,pulse);
+                    }
+                    return pulses.get(id);
+                });
+                layout.routes.set(edge,route);
+                // Reserve overlap once. A change of tip never reallocates the GPU buffer.
+                size+=(segments+2+route.length*2*(twigs+2))*2*stride;
             }
             if (size>routeStrip.length) {
                 routeStrip=new Float32Array(2**Math.ceil(Math.log2(size)));
@@ -1447,7 +1490,7 @@
         const firing=gl.getAttribLocation(program,'firing'), chargeUniform=uniform('charge');
         const assemblyUniform=uniform('assembly');
         let introduction=null, handoff=null;
-        let chargeClock=0, pulseCycle=0;
+        let streamTime=0,lastPulses;
         let signals=new Float32Array(0);
         const vertexSlots=new Map();
         function register(id,index) {
@@ -1468,14 +1511,8 @@
             const state=channelState?.();
             const flowing=state && !yearData && !chartMode && paintedMorph<.1;
             const envelope=flowing && active ? living*luminance : 0;
-            if (envelope>0) {
-                chargeClock+=elapsed*(.000125+.00004*luminance);
-                if (chargeClock>=1) {
-                    chargeClock-=1;
-                    pulseCycle++;
-                }
-            }
-            gl.uniform1f(chargeUniform,envelope*waveLevel(chargeClock,.502));
+            if (envelope>0) streamTime+=elapsed*.001;
+            let charge=0;
             if (flowing) {
                 const {geometry,edges,vertical}=state;
                 const {dx,dy}=geometry;
@@ -1486,14 +1523,20 @@
                 const blend=active ? 1-Math.exp(-elapsed/175) : 1;
                 const layout=journey && journey.phase<.5 ? journey.layout : lastLayout;
                 routeLayout(layout,state);
-                // The outgoing wave has ended. Finish the exchange before the
-                // next surge leaves the project ports at phase .067.
-                const t=active ? Math.min(1,chargeClock/.06) : 1;
-                const transfer=layout.transfer=t*t*(3-2*t);
+                lastPulses=layout.pulses;
+                for (const pulse of layout.pulses.values()) {
+                    pulse.step(streamTime);
+                    const lit=!pulse.pairs || pulse.pairs.some(({source,sink})=>
+                        !source.distant && !sink.distant && source.lit && sink.lit);
+                    pulse.focus+=(Number(lit)-pulse.focus)*blend;
+                    charge+=pulse.focus*waveLevel(pulse.clock,.502);
+                }
+                // Only a soft reflection of local activity reaches the whole mesh.
+                charge/=Math.max(1,layout.pulses.size);
                 for (const edge of edges) {
                     const {pin,dim}=edge;
                     const route=layout.routes.get(edge);
-                    if (pin.x===undefined || !edge.rgb || !route.ids.length) continue;
+                    if (pin.x===undefined || !edge.rgb || !route.length) continue;
                     const x0=pin.x+dx, y0=pin.y+dy;
                     const sign=dim===0 ? 1 : -1;
                     const targetAlpha=edge.distant ? .1 : !edge.lit ? .16 : edge.traced ? 1 : .96;
@@ -1504,65 +1547,74 @@
                     // Integrate speed instead of multiplying an absolute clock by
                     // a changing speed, which would jump on every new reading.
                     const {rate,density,opacity,pulse,width:span}=flowProfile(power);
-                    if (active) edge.phase=(edge.phase+elapsed*.001*rate)%1;
+                    if (active) edge.phase+=elapsed*.001*rate;
                     const packet=active && edge.lit && !edge.distant ? living : 0;
-                    // Let the opposing side recede while this side fires. This
-                    // changes light only, never the measured width or the tip set.
-                    const counter=Math.max(0,-sign*Math.sin(chargeClock*2*Math.PI));
-                    const presence=1-.57*packet*counter*counter;
-                    const phase=edge.phase;
                     const force=packet*alpha*pulse;
                     const landing=dim===0 ? .272 : .694;
                     // Inbound fronts charge deeper branches. Outbound fronts
                     // travel back to their model tips before leaving the brain.
-                    if (force) route.fronts.forEach((ids,index)=>{
-                        const at=landing+sign*.214*index/Math.max(3,route.fronts.length-1);
-                        const strength=force*waveLevel(chargeClock,at);
-                        if (strength>.004) for (const id of ids) fire(id,strength);
-                    });
+                    if (force) for (const lane of route) {
+                        if (lane.clock<landing-.064-Math.max(0,-sign*.214) ||
+                            lane.clock>landing+.137+Math.max(0,sign*.214)) continue;
+                        const fronts=lane.fronts ??= waveFronts(layout.links,[lane.id]);
+                        const gain=lane.focus*force/Math.sqrt(1+.18*(route.length-1));
+                        fronts.forEach((ids,index)=>{
+                            const at=landing+sign*.214*index/Math.max(3,fronts.length-1);
+                            const strength=gain*waveLevel(lane.clock,at,.36)/(1+.14*index);
+                            if (strength>.004) for (const id of ids) fire(id,strength);
+                        });
+                    }
                     const pitch=(vertical ? 73 : 171)*device/density;
                     const width=device*span;
                     const rgb=edge.rgb;
                     // A larger trunk separates sooner into a wider fan. Its ends
                     // rotate with the exact vertices that already carry this activity.
                     const branches=[];
-                    let nearest=Infinity, count=0;
-                    for (const {id,change} of route.branches) {
-                        const visibility=change===1 ? transfer : change===-1 ? 1-transfer : 1;
-                        if (!visibility) continue;
+                    const limit=vertical ? h*.112 : w*.23;
+                    let nearest=limit, count=0;
+                    for (const lane of route) {
+                        if (lane.mix<1) addTip(lane.previous,1-lane.mix,lane);
+                        if (lane.mix>0) addTip(lane.id,lane.mix,lane);
+                    }
+                    function addTip(id,visibility,lane) {
                         const px=viewCamera[0]+viewCamera[2]*projectedXY[id*2];
                         const py=viewCamera[1]+viewCamera[2]*projectedXY[id*2+1];
-                        if (Math.abs(px)>1 || Math.abs(py)>1) continue;
+                        if (Math.abs(px)>1 || Math.abs(py)>1) return;
                         const x=left+w*(1+px)/2, y=top+h*(1-py)/2;
                         const distance=sign*(vertical ? y-y0 : x-x0);
-                        if (distance<1) continue;
-                        nearest=Math.min(nearest,distance);
+                        if (distance<1) return;
+                        const rim=Math.min(1,(1-Math.max(Math.abs(px),Math.abs(py)))/.05,(distance-1)/12);
+                        visibility*=rim*rim*(3-2*rim);
+                        if (!visibility) return;
+                        nearest=Math.min(nearest,limit+(distance-limit)*visibility);
                         count+=visibility;
-                        branches.push({id,x,y,visibility});
+                        branches.push({id,x,y,visibility,lane});
                     }
                     if (!branches.length) continue;
-                    const reach=Math.min(vertical ? h*.112 : w*.23,nearest)*(.72-.42*power);
+                    const reach=nearest*(.72-.42*power);
                     const forkX=vertical ? x0 : x0+sign*reach;
                     const forkY=vertical ? y0+sign*reach : y0;
                     // Distribute the fibres across the trunk instead of making
                     // all of them converge on one white dot at the split.
-                    const split=route.ids.length>1 ? .85 : 1;
+                    const split=route.length>1 ? .85 : 1;
                     // Overlap and feather the fork in travelled pixels, with
                     // phase zero still at the shared cross section.
                     const overlap=Math.min(reach*.49,3+width*4);
                     const extension=sign*overlap;
-                    ribbon(x0,y0,forkX+(vertical?0:extension),forkY+(vertical?extension:0),segments,width,width*split,null);
+                    ribbon(x0,y0,forkX+(vertical?0:extension),forkY+(vertical?extension:0),segments,width,width*split,null,Math.min(1,count));
                     branches.sort((a,b)=>vertical ? a.x-b.x : a.y-b.y);
                     const strand=Math.max(.5*device,width/Math.sqrt(Math.max(1,count)));
                     let position=0;
-                    for (const {id,x,y,visibility} of branches) {
+                    for (const {id,x,y,visibility,lane} of branches) {
                         const spread=width*split*((2*position+visibility)/count-1);
                         position+=visibility;
-                        ribbon(forkX+(vertical?spread:0),forkY+(vertical?0:spread),x,y,twigs,strand,(.36+.45*power)*device,id,visibility);
+                        ribbon(forkX+(vertical?spread:0),forkY+(vertical?0:spread),x,y,twigs,strand,(.36+.45*power)*device,id,visibility,lane);
                     }
 
-                    function ribbon(ax,ay,bx,by,steps,startWidth,endWidth,vertex,visibility=1) {
+                    function ribbon(ax,ay,bx,by,steps,startWidth,endWidth,vertex,visibility=1,lane=null) {
                         const trunk=vertex===null;
+                        const phase=trunk ? edge.phase%1 : lane.packet(edge.phase);
+                        const focus=trunk ? 1 : lane.focus;
                         const region=trunk ? null : layout.colors.get(layout.keys[layout.regions[vertex]]);
                         const tint=region || rgb;
                         // Express pulse phase in travelled pixels, including bends.
@@ -1575,12 +1627,6 @@
                             const y=ay+(by-ay)*(vertical?along:across);
                             if (j) length+=Math.hypot(x-samples[k-3],y-samples[k-2]);
                             samples[k]=x; samples[k+1]=y; samples[k+2]=length;
-                        }
-                        if (!trunk && packet) {
-                            const arrival=phase-sign*length/pitch;
-                            const cycle=Math.abs(arrival-Math.round(arrival));
-                            const strength=packet*presence*alpha*(.06+.94*pulse)*Math.max(0,1-cycle*4);
-                            fire(vertex,strength*visibility);
                         }
                         // Duplicate the outer vertices between neighbouring strips
                         // to keep disconnected routes in one draw without joins.
@@ -1596,22 +1642,33 @@
                             const join=Math.min(1,Math.max(0,blendAt));
                             const cap=trunk ? Math.min(1,distance/(width*2.7)) : 1;
                             const feather=cap*join*join*(3-2*join);
-                            const fromLabel=trunk ? .23*distance/reach : .23+.77*t;
-                            const surge=force*waveLevel(chargeClock,landing-sign*(1-fromLabel)*.205);
+                            const fromLabel=trunk ? .23*distance/reach : .23+.77*distance/Math.max(.001,length);
                             const tintMix=trunk ? 0 : t*t*(3-2*t);
+                            const at=landing-sign*(1-fromLabel)*.205;
+                            // Keep each branch independent all the way to the fork.
+                            // Shared pixels show the strongest passing pulse, never
+                            // an additive flash when two pulses happen to overlap.
+                            let surge=0;
+                            if (trunk) {
+                                for (const pulse of route) surge=Math.max(surge,pulse.focus*waveLevel(pulse.clock,at,.28));
+                            } else surge=focus*waveLevel(lane.clock,at,.28);
+                            surge*=force;
                             const extent=taper*5.2+3;
                             const norm=extent/Math.max(.001,Math.hypot(vx,vy));
-                            const remaining=trunk ? reach-distance : -distance;
+                            const remaining=(trunk ? reach-distance : -distance)/pitch;
+                            // The slower crest passes the split continuously. The
+                            // finer packets resolve separately as the fibres fan out.
+                            const detail=trunk ? 1 : Math.min(1,distance/Math.max(8,overlap*2));
                             for (let side=-1;side<=1;side+=2) {
                                 const a=written;
                                 routeStrip[a]=2*(samples[k]-side*vy*norm)/fullWidth-1;
                                 routeStrip[a+1]=1-2*(samples[k+1]+side*vx*norm)/fullHeight;
                                 routeStrip[a+2]=side*extent;
                                 for (let c=0;c<3;c++) routeStrip[a+3+c]=rgb[c]+(tint[c]-rgb[c])*tintMix;
-                                routeStrip[a+6]=visibility*feather*presence*opacity*alpha*Math.min(1,immersion+.52*surge);
-                                routeStrip[a+7]=phase+sign*remaining/pitch;
+                                routeStrip[a+6]=visibility*feather*opacity*alpha*(.2+.8*focus)*Math.min(1,immersion+.52*surge);
+                                routeStrip[a+7]=phase+sign*remaining;
                                 routeStrip[a+8]=taper;
-                                routeStrip[a+9]=packet*presence*(.24+.76*power);
+                                routeStrip[a+9]=packet*focus*detail*(.24+.76*power);
                                 routeStrip[a+10]=visibility*surge;
                                 written+=stride;
                                 if ((!j && side===-1) || (j===steps && side===1)) {
@@ -1623,6 +1680,7 @@
                     }
                 }
             }
+            gl.uniform1f(chargeUniform,envelope*charge);
             if (!flowing) return;
             const start=routeOffset*stride*4;
             if (written) {
@@ -1860,15 +1918,24 @@
             let settling=false;
             const layout=journey && journey.phase<.5 ? journey.layout : lastLayout;
             for (const [key,{nearby,distances}] of layout.anchors) {
-                const transfer=layout.previousContacts?.has(key) ? layout.transfer : 1;
-                const shared=(transfer<.5 ? layout.previousContacts : layout.contacts)?.get(key);
-                const other=(transfer<.5 ? layout.contacts : layout.previousContacts)?.get(key);
-                let score=-Infinity, anchor, vertex;
-                for (const i of shared || nearby) {
+                const shared=layout.contacts?.get(key);
+                let score=-Infinity, anchor, marker, opacity=1;
+                for (const seed of shared || nearby) {
+                    const lane=shared && layout.pulses.get(seed);
+                    const i=lane ? (lane.mix<.5 ? lane.previous : lane.id) : seed;
                     const point=project(points[i]);
                     if (point.x<0 || point.x>1 || point.y<0 || point.y>1) continue;
                     const visibility=.67*point.depth-distances[i];
-                    if (visibility>score) { anchor=point; vertex=i; score=visibility; }
+                    // Track one visible lane. Other arrivals must not pull the
+                    // region marker across the screen while it is still lit.
+                    const retain=lane && pose.get(key)?.marker===seed;
+                    if (retain || visibility>score) {
+                        anchor=point;
+                        score=visibility;
+                        marker=seed;
+                        opacity=lane ? Math.abs(2*lane.mix-1) : 1;
+                        if (retain) break;
+                    }
                 }
                 if (!anchor && shared) {
                     for (const id of nearby) {
@@ -1888,8 +1955,7 @@
                 next.set(key,{
                     x:anatomyX*(1-chartMix)+(bar?.x ?? 0)*chartMix,
                     y:anatomyY*(1-chartMix)+(bar?.y ?? 0)*chartMix,
-                    opacity:handoff ? 0 : vertex===undefined && shared ? .35 :
-                        other?.includes(vertex) ? 1 : Math.abs(2*transfer-1)
+                    marker,opacity:handoff ? 0 : marker===undefined && shared ? .35 : opacity
                 });
             }
             pose=next;
