@@ -15,7 +15,7 @@ This downloads the ready-to-run application from GitHub and opens a local URL in
 To pin the release, use
 
 ```sh
-npx -y github:fdwind1991/TokenCortex#v1.2.4
+npx -y github:fdwind1991/TokenCortex#v1.2.5
 ```
 
 To explore without scanning local activity, use
@@ -50,7 +50,7 @@ npx -y github:fdwind1991/TokenCortex --data "$HOME/.codex" --data "/path/to/seco
 
 The combined total adds recorded readings. A client and its inference server may both record the same request. Hover over, focus or tap the **ⓘ** beside Tokens to see the overlap warning and any unclassified amount. Choose an individual source for available roles, tool calls, time, tasks and price estimates.
 
-During longer scans, the brain assembles and rotates once every 12 seconds. Drag it or use the arrow keys to adjust the angle as it turns. Press Home to reset the view. The network opens at the current angle as soon as the scan finishes. The progress bar tracks files processed. With reduced motion enabled, you can still rotate the brain manually. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested.
+During longer scans, the brain assembles and rotates once every 30 seconds. Drag it or use the arrow keys to adjust the angle as it turns. Press Home to reset the view. The network opens at the current angle as soon as the scan finishes. The progress bar tracks files processed. With reduced motion enabled, you can still rotate the brain manually. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested.
 
 ## Reading the network
 

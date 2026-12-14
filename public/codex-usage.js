@@ -1756,9 +1756,9 @@
             dirty=false;
             if (active) {
                 time+=elapsed/1000;
-                // One full turn every 12 seconds, independent of file progress.
+                // One full turn every 30 seconds, independent of file progress.
                 // Move the drag origin too, so pointer events add to the spin.
-                const turn=elapsed*(2*Math.PI/12000);
+                const turn=elapsed*(2*Math.PI/30000);
                 yaw+=turn;
                 if (drag) drag.yaw+=turn;
             }
