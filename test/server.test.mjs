@@ -69,7 +69,7 @@ test('busy port falls back, demo includes all assets and closes', async t => {
     assert.match(page, /github:fdwind1991\/TokenCortex --data/);
     const data = await (await fetch(second.url + 'usage.json')).json();
     assert.deepEqual(data, {...demoUsage(), schemaVersion:1, version});
-    for (const asset of ['mark.svg', 'local.css', 'progress.js', 'codex-usage.css', 'codex-usage.js', 'dashboard-core.mjs', 'codex-pricing.js',
+    for (const asset of ['mark.svg', 'local.css', 'progress.js', 'codex-usage.css', 'mobile.css', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs', 'codex-pricing.js',
         'Inter-Bold.ttf', 'Inter-Regular.ttf', 'brain.points.json']) {
         assert.equal(await get(second.url + asset), 200);
     }

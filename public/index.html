@@ -9,6 +9,7 @@
     <link rel="icon" href="mark.svg" type="image/svg+xml">
     <link rel="stylesheet" href="local.css">
     <link rel="stylesheet" href="codex-usage.css">
+    <link rel="stylesheet" href="mobile.css">
     <script defer src="progress.js"></script>
     <script defer src="codex-pricing.js"></script>
     <script type="module" src="codex-usage.js"></script>
@@ -73,6 +74,12 @@
                 <span data-share-result role="status" aria-atomic="true"></span>
                 <button type="button" class="usage-close" aria-label="Back to brain" title="Back to brain" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
             </div>
+            <div class="usage-mobile-header">
+                <button type="button" data-mobile-home aria-label="TokenCortex home"><img src="mark.svg" alt="" width="22" height="22"><span>TokenCortex</span></button>
+                <button type="button" data-mobile-panel="filters" aria-label="Filters"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18l-7 9v7l-4-2v-5Z"/></svg><span>Filters</span><b data-mobile-filter-count hidden></b></button>
+                <button type="button" data-mobile-open="menu" aria-label="Explore TokenCortex" aria-expanded="false" aria-controls="usage-mobile-menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>Menu</span></button>
+                <button type="button" data-mobile-status data-mobile-panel="profile" hidden></button>
+            </div>
         </header>
         <section data-handoff aria-labelledby="usage-link-date" aria-describedby="usage-link-note" role="dialog" aria-modal="true" hidden>
             <h3 id="usage-link-date" data-shared-date></h3>
@@ -100,6 +107,10 @@
                     <button data-clear hidden aria-label="Reset filters and brain rotation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-.8 5"/></svg></button>
                 </div>
             </div>
+            <section class="usage-mobile-summary" aria-label="Current activity">
+                <span data-mobile-scope></span><strong data-mobile-value></strong><span data-mobile-unit></span>
+                <button type="button" data-mobile-panel="lens" aria-label="Change metric or compare periods">Change view <span aria-hidden="true">↗</span></button>
+            </section>
             <div class="usage-universe">
                 <div data-analysis hidden>
                     <button data-baseline></button>
@@ -579,7 +590,34 @@
                                         <small data-global-note aria-hidden="true"><span>All projects</span></small>
                 </div>
             </section>
+            <nav class="usage-mobile-nav" aria-label="Activity navigation">
+                <button type="button" data-mobile-chart="0">Projects <span aria-hidden="true">↗</span></button>
+                <button type="button" data-mobile-open="activity" aria-expanded="false" aria-controls="usage-mobile-activity">Activity <span aria-hidden="true">↗</span></button>
+                <button type="button" data-mobile-panel="tools">Tools <span aria-hidden="true">↗</span></button>
+            </nav>
         </div>
+        <section class="usage-mobile-drawer" id="usage-mobile-menu" data-mobile-drawer-pane="menu" role="region" aria-labelledby="usage-mobile-menu-title" hidden>
+            <header><h3 id="usage-mobile-menu-title">Explore</h3><button type="button" data-mobile-dismiss aria-label="Close menu">Done</button></header>
+            <div class="usage-mobile-drawer-body">
+                <p>Explore the current period and selection.</p>
+                <nav class="usage-mobile-menu" aria-label="Explore activity">
+                    <button type="button" data-mobile-chart="0"><strong>Projects</strong><span>Usage by project</span></button>
+                    <button type="button" data-mobile-chart="1"><strong>Models</strong><span>Usage by model</span></button>
+                    <button type="button" data-mobile-chart="3"><strong>Agent roles</strong><span>Main agents and workers</span></button>
+                    <button type="button" data-mobile-chart="2"><strong>Token mix</strong><span>Input, cache and output</span></button>
+                    <button type="button" data-mobile-panel="tools"><strong>Tools</strong><span>Calls and providers</span></button>
+                    <button type="button" data-mobile-panel="year"><strong>Calendar</strong><span>Browse recorded days</span></button>
+                    <button type="button" data-mobile-panel="lens"><strong>Views &amp; compare</strong><span>Metrics and periods</span></button>
+                    <button type="button" data-mobile-panel="details"><strong>Details</strong><span>Timeline and selection</span></button>
+                    <button type="button" data-mobile-panel="profile"><strong>Overview</strong><span>Sources and scan status</span></button>
+                    <button type="button" data-mobile-share><strong>Copy date</strong><span>Select one day to enable</span></button>
+                </nav>
+            </div>
+        </section>
+        <section class="usage-mobile-drawer" id="usage-mobile-activity" data-mobile-drawer-pane="activity" role="region" aria-labelledby="usage-mobile-activity-title" hidden>
+            <header><h3 id="usage-mobile-activity-title">Activity</h3><button type="button" data-mobile-dismiss aria-label="Close activity">Done</button></header>
+            <div class="usage-mobile-drawer-body"><p>Choose a period, scrub the timeline or play recorded days.</p><div class="usage-mobile-activity-slot"></div></div>
+        </section>
         <div hidden>
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             <span data-project-copy="design3d"><span>3D design</span></span>
                                                                 <span data-project-copy="design3d_tooling"><span>3D tools</span></span>

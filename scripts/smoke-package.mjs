@@ -10,8 +10,8 @@ import { zstdCompressSync } from 'node:zlib';
 import { checkExit, environmentMetadata, packageMetadata, repositoryRoot, requireSuccess,
     runNpm, sandbox, startCli, stopCli, writeReport } from './check-support.mjs';
 
-const assets = ['', 'mark.svg', 'progress.js', 'local.css', 'codex-usage.css', 'codex-usage.js',
-    'dashboard-core.mjs', 'codex-pricing.js', 'brain.points.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf'];
+const assets = ['', 'mark.svg', 'progress.js', 'local.css', 'codex-usage.css', 'mobile.css', 'codex-usage.js',
+    'dashboard-core.mjs', 'mobile-layout.mjs', 'codex-pricing.js', 'brain.points.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf'];
 const get = (url,options={}) => fetch(url,{...options,signal:AbortSignal.timeout(10000)});
 const rawStatus = (url,headers) => new Promise((resolve,reject)=>{
     const req = request(url,{headers},response=>{response.resume();resolve(response.statusCode);});
