@@ -172,3 +172,230 @@ test('sustained annual activity keeps most of the available line budget despite 
         assert.ok(route.size && route.size<=Math.round(value/unit)+1);
     }
 });
+
+test('December 7 keeps measured routes visible at the compact budget and preserves them through filtering',t=>{
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const data=demoUsage(), mesh=cortexMesh(positions);
+    const days=Object.entries(data.days).map(([stamp,row])=>({
+        stamp,row,
+        records:Object.entries(row.projects).flatMap(([project,models])=>Object.entries(models)
+            .map(([model,parts])=>({keys:[project,model],value:parts.reduce((s,n)=>s+n,0)}))),
+    }));
+    const atlas=projectProfile(days);
+    const merge=(target,additional)=>{
+        for (const [key,value] of additional) target.set(key,Math.max(target.get(key) ?? 0,value));
+    };
+    for (const [metric,index] of [['hours',3],['turns',4]]) {
+        const work=projectProfile(days,({row})=>Number.isFinite(row[metric]) ?
+            (row.work ?? []).filter(tuple=>tuple[index]>0).map(tuple=>({keys:tuple.slice(0,2),value:tuple[index]})) : []);
+        merge(atlas.weights,work.weights);
+        for (const [key,weights] of work.pairs) {
+            if (!atlas.pairs.has(key)) atlas.pairs.set(key,new Map());
+            merge(atlas.pairs.get(key),weights);
+        }
+    }
+    const pathUnitSource=source.match(/^    function pathUnit\([\s\S]*?^    }/m)?.[0];
+    assert.ok(pathUnitSource,'Missing path budget scale');
+    const pathUnit=new Function(pathUnitSource+'\nreturn pathUnit;')();
+    const day=days.find(({stamp})=>stamp==='2026-12-07');
+    assert.ok(day?.records.length);
+    const strongest=day.records.reduce((a,b)=>a.value>b.value?a:b);
+    const [project,model]=strongest.keys;
+    const nodesFor=(readings,dim)=>[...projectProfile([{records:readings}],undefined,dim).peaks]
+        .map(([key,value])=>({key,value})).sort((a,b)=>a.key.localeCompare(b.key));
+    const graphIds=layout=>new Set(layout.graph.keys());
+    const vertices=layout=>new Set([...layout.anchors.values()].flatMap(({active})=>[...active]));
+    for (const period of [days,days.slice(-30)]) {
+        const {peaks,pairPeaks}=projectProfile(period);
+        const ceiling=Math.max(...period.map(({row})=>row.tokens ?? 0));
+        for (const budget of [990,1900]) {
+            function layout(focus,filtered=false) {
+                const visible=filtered ? [strongest] : day.records;
+                const plan=modelPlan(day.records,filtered?model:null,0,null,atlas.pairs,pairPeaks);
+                plan.nodes=nodesFor(visible,0);
+                plan.focus=focus;
+                const nominal=pathUnit(ceiling,true,budget);
+                const unit=mesh.projectUnit(atlas.weights,peaks,nominal,plan);
+                assert.equal(unit,nominal);
+                return mesh.partition(nodesFor(visible,focus),filtered?strongest.value:day.row.tokens,unit,atlas.weights,plan);
+            }
+            const full=layout(0), transposed=layout(1), narrow=layout(0,true);
+            const points=vertices(full);
+            assert.ok(full.graph.size>=500,`Only ${full.graph.size} measured links at budget ${budget}`);
+            assert.ok(points.size>=450,`Only ${points.size} real vertices at budget ${budget}`);
+            assert.deepEqual(graphIds(transposed),graphIds(full));
+            assert.deepEqual(vertices(transposed),points);
+            assert.deepEqual(vertices(narrow),pair(full,project,model));
+            assert.deepEqual(vertices(layout(1,true)),vertices(narrow));
+            assert.ok(narrow.graph.size>0 && isSubset(graphIds(narrow),graphIds(full)));
+            t.diagnostic(`${period.length} days, budget ${budget}: ${full.graph.size} measured links, ${points.size} vertices`);
+        }
+    }
+});
+
+test('a crowded pair reserves its peak capacity without changing any unrelated route',()=>{
+    const mesh=cortexMesh(positions);
+    const daily=records(0,[['steady','model-a',160],['crowded','model-b',160]]);
+    const peak=records(0,[['steady','model-a',160],['crowded','model-b',16000]]);
+    const atlas=projectProfile([{records:daily}]);
+    function render(reference) {
+        const {peaks,pairPeaks}=projectProfile([{records:reference}]);
+        const plan=modelPlan(daily,null,0,null,atlas.pairs,pairPeaks);
+        const nodes=[...plan.projects].map(([key,{total:value}])=>({key,value}));
+        const unit=mesh.projectUnit(atlas.weights,peaks,5,plan);
+        return {unit,...mesh.partition(nodes,320,unit,atlas.weights,plan)};
+    }
+    const ordinary=render(daily), busy=render(peak);
+    assert.equal(busy.unit,ordinary.unit);
+    assert.ok(busy.counts.get('crowded')<ordinary.counts.get('crowded'));
+    assert.equal(busy.counts.get('steady'),32);
+    assert.equal(ordinary.counts.get('steady'),32);
+    assert.deepEqual(pair(busy,'steady','model-a'),pair(ordinary,'steady','model-a'));
+    const edges=layout=>[...layout.graph].filter(([,edge])=>edge.key==='steady');
+    assert.deepEqual(edges(busy),edges(ordinary));
+});
+
+test('a gap in a pair territory keeps fragments disconnected without drawing a long measured link',()=>{
+    const mesh=cortexMesh([0,.112,.224,1.008,1.12,1.232].flatMap(x=>[x,0,0]));
+    const daily=records(0,[['p','m',100]]);
+    const atlas=projectProfile([{records:daily}]);
+    const layout=scene(mesh,atlas,0,daily);
+    const active=pair(layout,'p','m');
+    assert.equal(active.size,3);
+    assert.ok(layout.graph.size>=2);
+    for (const {a,b} of layout.graph.values()) {
+        assert.ok(active.has(a)&&active.has(b));
+        assert.ok(Math.abs(mesh.points[a][0]-mesh.points[b][0])<.32);
+    }
+});
+
+test('a half-line tie has the same edge prefix before and after the reasoning scale changes',()=>{
+    const mesh=cortexMesh(Array.from({length:8},(_,i)=>[-.7+i*.2,0,0]).flat());
+    const day=records(0,[['p','m',14],['p','m',4]]);
+    const peak=records(0,[['p','m',36]]);
+    const atlas=projectProfile([{records:day},{records:peak}]);
+    function layout(detail) {
+        const plan=modelPlan(day,null,0,detail ? day.slice(1) : null,atlas.pairs,atlas.pairPeaks);
+        if (detail) plan.effortScale=4/18;
+        const unit=mesh.projectUnit(atlas.weights,atlas.peaks,1,plan);
+        const value=detail ? 4 : 18;
+        return mesh.partition([{key:'p',value}],value,unit,atlas.weights,plan);
+    }
+    const parent=layout(false), detail=layout(true);
+    assert.equal(parent.graph.size,4);
+    assert.deepEqual([...detail.graph.keys()],[...parent.graph.keys()]);
+    assert.deepEqual(pair(detail,'p','m'),pair(parent,'p','m'));
+});
+
+test('the integer budget of the selected parent caps reasoning even at large token counts',()=>{
+    const grid=[];
+    for (let z=0;z<10;z++) for (let y=0;y<10;y++) for (let x=0;x<10;x++) grid.push(x*.112,y*.112,z*.112);
+    const mesh=cortexMesh(grid);
+    const volume=2537715793796, reasoning=570164319965, peak=2913065736561;
+    const rows=value=>records(0,[['p','m',value]]);
+    const atlas=projectProfile([{records:rows(peak)}]);
+    function layout(detail,role) {
+        const value=detail ? reasoning : volume;
+        const plan=modelPlan(rows(role ? peak : volume),null,0,rows(value),atlas.pairs,atlas.pairPeaks);
+        if (detail) {
+            plan.effortScale=reasoning/volume;
+            if (role) plan.parents=modelPlan(rows(volume),null);
+        }
+        const unit=mesh.projectUnit(atlas.weights,atlas.peaks,2e9,plan);
+        return mesh.partition([{key:'p',value}],value,unit,atlas.weights,plan);
+    }
+    for (const role of [false,true]) {
+        const parent=layout(false,role), detail=layout(true,role);
+        assert.equal(parent.graph.size,1159);
+        assert.deepEqual([...detail.graph.keys()],[...parent.graph.keys()]);
+        assert.deepEqual(pair(detail,'p','m'),pair(parent,'p','m'));
+    }
+});
+
+test('Details reports the scoped average per visible line for tokens, hours and tasks',()=>{
+    const fn=source.match(/^        function updateLegend\([\s\S]*?^        }/m)[0];
+    const label=new Function('projection','counts',`
+        const number=new Intl.NumberFormat('en-US'), locale='en-US';
+        const copy=key=>key==='volumeKey'?'Light paths':'per line';
+        const sum=values=>values.reduce((s,n)=>s+n,0), get=()=>null, titleFor=key=>key;
+        let result;
+        const text=(_,value)=>{result=value};
+        ${fn}
+        updateLegend(counts);
+        return result;
+    `);
+    for (const mode of ['tokens','hours','turns']) {
+        const plan={nodes:[{value:30},{value:50}]};
+        const projection={mode,options:{unit:1,plan}};
+        if (mode==='tokens') projection.spatial=plan.nodes;
+        else projection.work={total:80};
+        assert.equal(label(projection,new Map([['A',3],['B',7]])),'10 light paths · ≈ 8 '+mode+' per line');
+        assert.equal(label(projection,new Map()),'0 light paths');
+    }
+});
+
+test('Home colors the same full annual tissue in both focusses without changing measured anatomy',t=>{
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const mesh=cortexMesh(positions);
+    const days=Object.values(demoUsage().days).map(row=>({
+        row,
+        records:Object.entries(row.projects).flatMap(([project,models])=>Object.entries(models)
+            .map(([model,parts])=>({keys:[project,model],value:parts.reduce((sum,n)=>sum+n,0)}))),
+    }));
+    const atlas=projectProfile(days);
+    const merge=(target,additional)=>{
+        for (const [key,value] of additional) target.set(key,Math.max(target.get(key) ?? 0,value));
+    };
+    for (const [metric,index] of [['hours',3],['turns',4]]) {
+        const work=projectProfile(days,({row})=>Number.isFinite(row[metric]) ?
+            (row.work ?? []).filter(tuple=>tuple[index]>0).map(tuple=>({keys:tuple.slice(0,2),value:tuple[index]})) : []);
+        merge(atlas.weights,work.weights);
+        for (const [project,weights] of work.pairs) {
+            if (!atlas.pairs.has(project)) atlas.pairs.set(project,new Map());
+            merge(atlas.pairs.get(project),weights);
+        }
+    }
+
+    const keyOf=({project,model})=>JSON.stringify([project,model]);
+    const render=(span,focus,overview)=>{
+        const readings=span.flatMap(day=>day.records);
+        const profile=projectProfile([{records:readings}]);
+        const nodes=dim=>[...projectProfile([{records:readings}],undefined,dim).peaks]
+            .map(([key,value])=>({key,value})).sort((a,b)=>a.key.localeCompare(b.key));
+        const plan=modelPlan(readings,null,0,null,atlas.pairs,profile.pairPeaks);
+        plan.nodes=nodes(0);
+        plan.focus=focus;
+        if (overview) plan.overview=true;
+        const unit=mesh.projectUnit(atlas.weights,profile.peaks,2e8,plan);
+        const layout=mesh.partition(nodes(focus),readings.reduce((sum,item)=>sum+item.value,0),unit,atlas.weights,plan);
+        return {layout,positive:new Set(readings.filter(({value})=>value>0).map(({keys})=>JSON.stringify(keys)))};
+    };
+
+    let annual;
+    for (const scope of [days,days.slice(-30)]) {
+        const projectHome=render(scope,0,true), modelHome=render(scope,1,true);
+        const coverage=projectHome.layout.physical.coverage;
+        assert.ok(coverage instanceof Map);
+        assert.deepEqual(modelHome.layout.physical.coverage,coverage);
+        assert.deepEqual(new Set([...coverage.values()].map(keyOf)),projectHome.positive);
+        if (scope===days) {
+            assert.equal(coverage.size,2129);
+            assert.ok(mesh.points.every(point=>coverage.has(point)));
+            annual=coverage;
+        } else {
+            const expected=new Map([...annual].filter(([,owner])=>projectHome.positive.has(keyOf(owner))));
+            assert.ok(expected.size<annual.size,'the restricted period must have inactive territories');
+            assert.deepEqual(coverage,expected);
+        }
+        for (const [focus,home] of [[0,projectHome],[1,modelHome]]) {
+            const {layout}=home, ordinary=render(scope,focus,false).layout;
+            assert.equal(ordinary.physical.coverage,undefined);
+            for (const key of ['graph','regions','anchors','counts']) assert.deepEqual(layout[key],ordinary[key]);
+            assert.deepEqual(layout.physical.landmarks,ordinary.physical.landmarks);
+            for (const [project,anchor] of layout.physical.anchors) for (const [model,{active}] of anchor.routes) {
+                for (const vertex of active) assert.deepEqual(coverage.get(mesh.points[vertex]),{project,model});
+            }
+        }
+        t.diagnostic(`${scope.length} days: ${coverage.size} colored tissue points, ${projectHome.layout.graph.size} measured links`);
+    }
+});
