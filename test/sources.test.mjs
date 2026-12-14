@@ -442,3 +442,91 @@ test('combined omits toolSources when a provider has totals without any usable d
     assert.ok(!Object.hasOwn(data,'tools'));
     assert.ok(!Object.hasOwn(data,'toolSources'));
 });
+
+test('combined preserves only recorded Codex reasoning under provider-qualified project and model keys', () => {
+    const date = '2024-01-09';
+    const model = 'gpt-6.2-sol';
+    const reading = {
+        tokens:20,projects:{p01:{[model]:[8,0,6,6,0,0]}},
+        agents:{p01:{[model]:{main:[8,0,6,6,0,0]}}},
+        efforts:{p01:{[model]:{main:{
+            medium:4,xhigh:2,'fixture-unrecognized':1,high:1,none:[0,0,0,1,0,0],
+        },developer:{low:1}}}},
+    };
+    const provider = () => ({date,tokens:20,days:{[date]:reading}});
+    const data = combinedUsage({codex:provider(),claude:provider(),ollama:provider()});
+    assert.equal(data.tokens,60);
+    assert.equal(data.days[date].tokens,60);
+    assert.deepEqual(data.days[date].efforts,{'codex:p01':{['codex:'+model]:{main:{
+        medium:4,xhigh:2,
+    }}}});
+    assert.ok(!Object.hasOwn(data.days[date],'agents'));
+    assert.ok(!Object.hasOwn(data.days['2024-01-08'],'efforts'));
+});
+
+test('Codex-only hours and project roles stay separate in a mixed timeline', () => {
+    const date = '2026-03-20', task = '2026-03-19', gap = '2026-03-18';
+    const model = 'gpt-5.5', vector = [10,0,3,7,0,0];
+    const day = {tokens:20,hours:0,projects:{p01:{[model]:vector}},
+        agents:{p01:{[model]:{main:[5,0,1,1,0,0],developer:[5,0,2,6,0,0],
+            'fixture-unrecognized':vector,worker:vector}}}};
+    const codex = {date,tokens:20,days:{[date]:day,[task]:{tokens:null,hours:1.75},[gap]:{hours:null}}};
+    const claude = {date,tokens:40,days:{[date]:{...day,hours:99},[gap]:{...day,hours:99}}};
+    const result = combinedUsage({codex,claude});
+    assert.equal(result.tokens,60);
+    assert.equal(result.hours,null);
+    assert.equal(result.days[task].tokens,null);
+    assert.equal(result.days[task].codexHours,1.75);
+    assert.equal(result.days[date].codexHours,0);
+    assert.equal(result.days[gap].codexHours,undefined);
+    assert.equal(result.days[gap].codexAgents,undefined);
+    assert.deepEqual(result.days[date].codexAgents,{'codex:p01':{'codex:gpt-5.5':{
+        main:[5,0,1,1,0,0],developer:[5,0,2,6,0,0],
+    }}});
+    assert.equal(result.days[date].agents,undefined);
+    assert.equal(result.days[date].hours,null);
+    assert.ok(!JSON.stringify(result).includes('fixture-unrecognized'));
+});
+
+test('readUsage exposes persisted Codex MCP and skill calls across active and archived files',async t=>{
+    const root = await temporary(t);
+    const active = await make(root,'sessions');
+    const archive = await make(root,'archived_sessions');
+    const nextDay = '2026-09-21';
+    const later = new Date(2026,8,21,12).toISOString();
+    const legacy = {type:'event_msg',timestamp:STAMP,payload:{type:'mcp_tool_call_end',call_id:'private-mcp-id',
+        invocation:{server:'codex_apps',tool:'github_find_issue',arguments:{query:SECRET}},result:SECRET}};
+    const savedMcp = (id,server,tool,status='completed') => ({type:'event_msg',timestamp:later,payload:{
+        type:'item_completed',item:{type:'McpToolCall',id,server,tool,status,arguments:{value:SECRET}},
+    }});
+    const skill = (id,name) => ({type:'response_item',timestamp:STAMP,payload:{
+        type:'function_call',call_id:id,namespace:'skills',name,arguments:JSON.stringify({package:SECRET}),
+    }});
+    const readSkill = skill('private-read-id','read');
+    await write(active,'tools-rollout.jsonl',[
+        ...codex('private-synthetic-tools',21),legacy,readSkill,skill('private-list-id','list'),
+        {type:'response_item',timestamp:STAMP,payload:{type:'custom_tool_call',call_id:'private-wrapper-id',
+            namespace:'functions',name:'exec',input:'tools.mcp__codex_apps__slack_send(); '+SECRET}},
+    ]);
+    await write(archive,'copied-tools.jsonl.gz',[
+        ...codex('private-synthetic-tools',21),savedMcp('private-mcp-id','codex_apps','github_find_issue'),
+        readSkill,savedMcp('private-only-archive','playwright','view','failed'),
+        savedMcp('private-planned','figma','open','pending'),
+    ]);
+
+    const data = await readUsage(root);
+    const totals = {'Functions Exec':1,'List skills':1,'MCP · GitHub':1,'MCP · Playwright':1,'Read skill':1};
+    assert.deepEqual(data.tools,{
+        totals,
+        days:{[DAY]:{'Functions Exec':1,'List skills':1,'MCP · GitHub':1,'Read skill':1},
+            [nextDay]:{'MCP · Playwright':1}},
+        partial:false,
+    });
+    assert.equal(data.tokens,21);
+    assert.equal(data.date,nextDay);
+    assert.equal(data.days[nextDay].tokens,null);
+    assert.doesNotMatch(JSON.stringify(data),/FIXTURE-NOT-FOR-OUTPUT|private-mcp-id|private-read-id|github_find_issue|slack_send/);
+    const all = combinedUsage({codex:data});
+    assert.deepEqual(all.toolSources.codex,data.tools);
+    assert.ok(!Object.hasOwn(all,'tools'));
+});

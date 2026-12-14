@@ -28,6 +28,28 @@ test('a lone measured day remains selectable and generates no synthetic segments
     assert.equal(curve([null,null],1).points.length,0);
 });
 
+const hoursSource=source.match(/^        function recordedTrendHours\([\s\S]*?^        }/m)[0];
+const hours=runInNewContext(hoursSource+';recordedTrendHours');
+const agentDays=Array.from([
+    {hours:19,codexHours:2.25,tokens:600},
+    {hours:14,codexHours:0,tokens:240},
+    {hours:8,tokens:100},
+    {codexHours:4,tokens:null},
+    {hours:-3,codexHours:-1},
+    {hours:'2',codexHours:'3'}
+],row=>({row}));
+
+test('combined hours use observed Codex readings, including zero and days without tokens', () => {
+    assert.deepEqual(Array.from(hours(agentDays,'all')),[2.25,0,null,4,null,null]);
+});
+
+test('single-source hours retain Codex readings and never assume hours from other sources', () => {
+    assert.deepEqual(Array.from(hours(agentDays,'codex')),[19,14,8,null,null,null]);
+    for (const source of ['claude','ollama']) {
+        assert.deepEqual(Array.from(hours(agentDays,source)),[null,null,null,null,null,null]);
+    }
+});
+
 const clockSource=source.match(/^    function playbackPosition\([\s\S]*?^    }/m)[0];
 const position=runInNewContext(clockSource+';playbackPosition');
 

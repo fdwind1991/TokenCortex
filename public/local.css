@@ -93,7 +93,7 @@ input, button { font: inherit }
 [data-standalone][data-split] [data-codex-only] { display:none!important }
 
 /* Keep longer repository names legible when inspecting projects on a phone. */
-[data-standalone] .usage-group-row[data-dimension="0"] span {
+[data-standalone] .usage-group-row[data-dimension="0"] > span:first-child {
     display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
     white-space:normal; overflow-wrap:anywhere; line-height:1.12;
 }
@@ -621,3 +621,261 @@ body > [data-status]:has([data-pending]:not([hidden])) {
 
 /* The live canvas casts light from measured regions. Keep a static tint only on fallback. */
 [data-standalone] .usage-space:not(.is-fallback) .usage-core::before { content:none }
+
+/* Keep the model's output branch and its moving port in the same rail. */
+[data-standalone] [data-orbit="1"] {
+    --detail:2.7rem;
+    --reserve:0px;
+}
+[data-standalone] [data-orbit="1"].has-reasoning { --reserve:calc(var(--detail) + .2rem) }
+[data-standalone] [data-orbit="1"]:has([data-effort]) { --detail:3.72rem }
+.codex-usage[data-standalone] dialog button[data-model-reasoning] {
+    position:absolute; right:0; z-index:1; width:100%; min-height:0; height:var(--detail);
+    padding:0; display:flex; flex-wrap:wrap; align-content:center; align-items:baseline;
+    justify-content:flex-end; gap:.1rem .42rem; text-align:right;
+    line-height:1.28; font-size:.75rem; font-weight:450; color:var(--fg);
+    font-variant-numeric:tabular-nums; transition:top .62s var(--ease),color .2s,height .36s var(--ease);
+}
+[data-model-reasoning]::before {
+    content:''; width:.5rem; height:.5rem; align-self:baseline; margin-bottom:.09rem;
+    border:solid var(--pin); border-width:0 0 1px 1px; border-bottom-left-radius:.18rem;
+}
+[data-model-reasoning] b { color:var(--pin); font-weight:600 }
+[data-model-reasoning] > span,[data-model-reasoning] small {
+    flex-basis:100%; font-size:.68rem; color:var(--muted); line-height:1.28;
+}
+[data-model-reasoning] small { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:.12rem .58rem }
+[data-model-reasoning] [data-effort] { color:var(--pin) }
+.codex-usage[data-standalone] dialog button[data-model-reasoning]:is(:hover,:focus-visible,[aria-pressed=true]):enabled {
+    color:var(--pin); text-decoration:underline; text-underline-offset:.2em;
+}
+.codex-usage[data-standalone] dialog button[data-model-reasoning]:disabled { opacity:1; color:var(--muted) }
+@media (min-width:761px), (max-height:575px) and (orientation:landscape) {
+    [data-standalone] [data-orbit="1"] .usage-nodes {
+        --row-size:calc((100% - var(--reserve)) / var(--n));
+        --model-height:min(var(--row-size),2.65rem);
+        --middle:calc(var(--row-size) * (var(--focus-slot,0) + .5));
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin {
+        top:calc(var(--row-size) * var(--slot) + var(--reserve) * var(--after-model));
+        height:var(--row-size);
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].has-reasoning .usage-pin[aria-pressed=true] {
+        top:calc(var(--middle) - var(--model-height) / 2);
+        height:var(--model-height);
+    }
+    [data-standalone] [data-model-reasoning] { top:calc(var(--middle) + var(--model-height) / 2 + .2rem) }
+    [data-standalone] [data-orbit="1"]:has([data-effort]):has(small > :nth-child(3)) { --detail:4.7rem }
+    [data-standalone] [data-orbit="1"]:has([data-effort]):has(small > :nth-child(5)) { --detail:5.7rem }
+}
+@media (max-width:760px) and (min-height:576px), (max-width:760px) and (orientation:portrait) {
+    [data-standalone] .usage-space { --reason-height:2.1rem }
+    [data-standalone] .usage-space:has([data-effort]) { --reason-height:2.66rem }
+    [data-standalone] .usage-space:has([data-model-reasoning] small > :nth-child(4)) { --reason-height:3.6rem }
+    [data-standalone] .usage-space [data-orbit="1"] { --detail:var(--reason-height) }
+    [data-standalone] .usage-space:not(.has-chart) [data-orbit="1"].has-reasoning {
+        transform:translateY(calc(-1 * var(--detail)));
+    }
+    [data-standalone] .usage-space .usage-core { transition:inset .72s var(--ease),margin-bottom .5s var(--ease) }
+    [data-standalone] dialog:not(.has-year-mesh,.is-year-return,.is-inspecting,.shows-tools)
+        .usage-space.has-reasoning:not(.has-chart) .usage-core { margin-bottom:var(--reason-height) }
+    .codex-usage[data-standalone] dialog button[data-model-reasoning] {
+        top:100%; width:126.58%; justify-content:center; text-align:center; font-size:.74rem;
+    }
+    [data-model-reasoning] > span { flex-basis:auto }
+    [data-model-reasoning] small { justify-content:center }
+}
+@media (prefers-reduced-motion:reduce) {
+    .codex-usage[data-standalone] dialog :is(button[data-model-reasoning],.usage-core) { transition:none }
+}
+/* Keep playback and units at opposite ends of the same axis. */
+.codex-usage[data-standalone] dialog .usage-track {
+    grid-template-columns:auto minmax(0,1fr) auto;
+    column-gap:clamp(.24rem,1.15vw,.85rem);
+}
+.codex-usage[data-standalone] dialog .usage-runner {
+    gap:.1rem;
+    border:1px solid var(--line-strong);
+    border-radius:999px;
+    padding:.06rem .2rem .06rem .06rem;
+}
+.codex-usage[data-standalone] dialog .usage-runner :is([data-play],[data-speed]) {
+    min-height:2.35rem;
+    margin:0;
+    border:0;
+    border-radius:999px;
+}
+.codex-usage[data-standalone] dialog .usage-runner [data-speed] {
+    min-width:1.9rem;
+    color:var(--fg);
+}
+.codex-usage[data-standalone] dialog [data-trend-unit]:not([hidden]) {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    align-items:center;
+    gap:.04rem .26rem;
+    min-height:2.45rem;
+    max-width:7.8rem;
+    margin-bottom:.82rem;
+    padding:.28rem .58rem;
+    border:1px solid var(--line-strong);
+    border-radius:1rem;
+    color:var(--fg);
+    font-size:.75rem;
+    font-weight:650;
+    line-height:1.08;
+    text-align:left;
+}
+.codex-usage[data-standalone] dialog [data-trend-unit] svg {
+    grid-area:1/2 / span 2;
+    width:.86rem;
+    height:.86rem;
+    fill:none;
+    stroke:currentColor;
+    stroke-width:1.45;
+    stroke-linejoin:round;
+    stroke-linecap:round;
+}
+.codex-usage[data-standalone] dialog [data-trend-scope] {
+    grid-column:1;
+    color:var(--muted);
+    font-size:.64rem;
+    font-weight:500;
+}
+.codex-usage[data-standalone] dialog :is([data-trend-unit],.usage-arc-option):is(:hover,:focus-visible,[aria-pressed=true]) {
+    color:var(--ink);
+    border-color:var(--ink);
+}
+.codex-usage[data-standalone] dialog .usage-arc-option {
+    min-height:2.45rem;
+    padding:.22rem .7rem;
+    border:1px solid var(--line);
+    border-radius:.35rem;
+    color:var(--muted);
+}
+@media (max-width:760px), (max-height:575px) {
+    .codex-usage[data-standalone] dialog .usage-track :is(.usage-runner,[data-trend-unit]) {
+        margin-bottom:.45rem;
+    }
+    .codex-usage[data-standalone] dialog [data-trend-unit]:not([hidden]) {
+        max-width:5.1rem;
+        padding-inline:.36rem;
+        font-size:.67rem;
+    }
+}
+@media (max-width:375px), (max-height:575px) and (orientation:landscape) {
+    .codex-usage[data-standalone] dialog .usage-runner {
+        flex-direction:column;
+        gap:0;
+        padding:.05rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-runner :is([data-play],[data-speed]) {
+        width:2.15rem;
+        min-width:2.15rem;
+        min-height:1.85rem;
+        height:1.85rem;
+    }
+}
+/* Project rows keep the existing amount and trend, with token-ranked activity below. */
+.codex-usage[data-standalone] [data-list].has-project-breakdown { --row: 6rem }
+.codex-usage[data-standalone] dialog .has-project-breakdown .usage-group-row[data-dimension="0"] {
+    grid-template-rows: 1.65rem minmax(0,1fr);
+    align-content: start;
+    row-gap: .24rem;
+    padding-block: .34rem;
+}
+.codex-usage[data-standalone] dialog .has-project-breakdown .usage-group-row[data-dimension="0"]::before {
+    top: .92rem;
+}
+.codex-usage[data-standalone] dialog .usage-group-row [data-project-breakdown] {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    align-self: start;
+    display: grid;
+    gap: .16rem;
+    min-width: 0;
+    font-size: .73rem;
+    line-height: 1.25;
+}
+[data-project-models], [data-project-roles] {
+    display: grid;
+    grid-template-columns: 3.2rem repeat(2, minmax(0, 1fr));
+    gap: .35rem;
+}
+[data-project-breakdown-entry] {
+    display: flex;
+    align-items: baseline;
+    gap: .28rem;
+    min-width: 0;
+}
+[data-project-breakdown-entry] > span {
+    min-width: 0;
+    font-weight: 480;
+}
+[data-project-breakdown-entry] em {
+    flex: none;
+    font-size: inherit;
+    font-variant-numeric: tabular-nums;
+}
+.codex-usage[data-standalone] dialog [data-project-breakdown] :is(.usage-project-breakdown-heading,[data-project-role-gap]) {
+    color: var(--muted);
+    font-weight: 500;
+}
+@media (max-width:760px) {
+    .codex-usage[data-standalone] [data-list].has-project-breakdown { --row: 5.65rem }
+    .codex-usage[data-standalone] dialog .usage-group-row [data-project-breakdown] { font-size: .68rem }
+    [data-project-models], [data-project-roles] { grid-template-columns: 2.45rem repeat(2, minmax(0, 1fr)); gap: .28rem }
+}
+
+/* Preview a role in the measured chart without changing pressed states. */
+[data-standalone] .usage-transport:has([data-read-trend][data-preview]) :is(.usage-trend,.usage-ticks,[data-peak]) {
+    --ink:var(--preview-ink);
+    --usage-palette:var(--ink);
+}
+[data-list] .usage-group-row[data-dimension="3"] :is(svg,b,span) {
+    transition:opacity .24s, color .24s, filter .24s;
+}
+[data-list][data-role-preview] .usage-group-row[data-dimension="3"]:not(.is-preview) svg { opacity:.36 }
+.codex-usage dialog [data-list] .usage-group-row.is-preview :is(span,b,svg) { color:inherit; opacity:1 }
+[data-list] .usage-group-row.is-preview svg { filter:drop-shadow(0 0 3px currentColor) }
+[data-ranks] .is-preview { text-shadow:0 0 9px color-mix(in srgb,currentColor 54%,transparent) }
+@media (prefers-reduced-motion: no-preference) {
+    [data-standalone] [data-ranks] span { transition:top .38s,translate .32s var(--ease),text-shadow .24s }
+    [data-ranks] span.is-preview { translate:.32rem 0 }
+}
+@media (prefers-reduced-motion: reduce) {
+    [data-list] .usage-group-row[data-dimension="3"] :is(svg,b,span) { transition:none }
+}
+[data-standalone] .tool-facets:has(> :not([hidden])) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: .12rem .95rem;
+    border-bottom: 1px solid var(--line);
+}
+[data-standalone] .tool-facets [data-tool-providers] {
+    flex-wrap: wrap;
+    gap: .2rem .8rem;
+    border-bottom: 0;
+}
+[data-standalone] [data-tool-families] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .28rem;
+}
+.codex-usage[data-standalone] dialog .usage-tools button[data-tool-family] {
+    min-height: 2rem;
+    padding-inline: .48rem;
+    font-size: .73rem;
+    color: var(--muted);
+}
+.codex-usage[data-standalone] dialog .usage-tools button[data-tool-family][aria-pressed=true] {
+    color: var(--fg);
+    box-shadow: inset 0 -2px var(--ink);
+}
+@media (max-width:760px) {
+    [data-standalone] .tool-facets:has(> :not([hidden])) { column-gap: .48rem }
+    [data-standalone] .tool-facets [data-tool-providers] { column-gap: .45rem }
+    .codex-usage[data-standalone] dialog .usage-tools button[data-tool-family] { padding-inline: .36rem }
+}

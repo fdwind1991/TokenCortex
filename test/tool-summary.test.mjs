@@ -58,6 +58,17 @@ test('quarantines conflicts and reports partial evidence', () => {
     assert.equal(summarizeTools([[good]],'2026-01-04',true).partial,true);
 });
 
+test('refines generic MCP copies while preserving the original day and quarantining a different service', () => {
+    const generic = call('mcp-call','2026-01-03','MCP');
+    const service = call('mcp-call','2026-01-04','MCP · GitHub');
+    const conflict = call('mcp-call','2026-01-04','MCP · Slack');
+    const expected = {totals:{'MCP · GitHub':1},days:{'2026-01-03':{'MCP · GitHub':1}},partial:false};
+    assert.deepEqual(summarizeTools([[generic],[service]],'2026-01-04'),expected);
+    assert.deepEqual(summarizeTools([[service],[generic]],'2026-01-04'),expected);
+    assert.deepEqual(summarizeTools([[generic],[service],[conflict],[generic]],'2026-01-04'),
+        {totals:{},days:{},partial:true});
+});
+
 test('does not fabricate usage or days when evidence or a time anchor is unavailable', () => {
     assert.equal(summarizeTools([[]],'2026-01-04'),null);
     assert.deepEqual(summarizeTools([[call('tools-only','2026-01-04','Test')]],null),{

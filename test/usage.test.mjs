@@ -82,6 +82,101 @@ test('deduplicates archive copies by session and duplicated imports by exact evi
     assert.equal(result.days[DAY].turns,null);
 });
 
+test('records only measured reasoning with a verified effort tied to that Codex turn', async t=>{
+    const home = await fixture(t);
+    const context = (turn_id,hour,fields) => ({
+        type:'turn_context',timestamp:at(hour),payload:{turn_id,model:'gpt-6.2-sol',...fields},
+    });
+    const rows = [
+        meta('effort-fixture',{source:'cli'}),
+        event('task_started',{turn_id:'t1'}),
+        context('t1',0,{effort:'low'}),
+        count({total:100,input:80,output:20,reasoning:5,turn:'t1',hour:1}),
+        event('task_started',{turn_id:'t2'},2),
+        context('t2',2,{collaboration_mode:{settings:{reasoning_effort:'xhigh'}}}),
+        count({total:130,input:100,output:30,reasoning:9,turn:'t1',hour:3}),
+        count({total:160,input:120,output:40,reasoning:16,turn:'t2',hour:4}),
+        count({total:165,input:120,output:45,reasoning:18,hour:4.5}),
+        event('task_complete',{turn_id:'t2'},5),
+        count({total:170,input:120,output:50,reasoning:20,hour:6}),
+        event('task_started',{turn_id:'t3'},7),
+        context('t3',7,{model_reasoning_effort:'fixture-private-value'}),
+        count({total:180,input:120,output:60,reasoning:23,turn:'t3',hour:7}),
+        event('task_started',{turn_id:'t4'},8),
+        context('t4',8,{model_reasoning_effort:'high'}),
+        count({total:190,input:125,output:65,reasoning:23,turn:'t4',hour:8}),
+        context('t5',9,{effort:'medium',model_reasoning_effort:'high'}),
+        count({total:200,input:125,output:75,reasoning:27,turn:'t5',hour:9}),
+        context('t6',11,{effort:'minimal'}),
+        count({total:210,input:130,output:80,reasoning:29,turn:'t6',hour:10}),
+        event('task_started',{turn_id:'t7'},11),
+        context('t7',11,{effort:'medium'}),
+        event('turn_aborted',{turn_id:'t7'},11.5),
+        count({total:220,input:135,output:85,reasoning:31,hour:11.5}),
+    ];
+    await logfile(home,'sessions/reasoning.jsonl',rows);
+    await logfile(home,'archived_sessions/reasoning-copy.jsonl',rows);
+    const result = await readUsage(home);
+    const day = result.days[DAY];
+    const project = Object.keys(day.projects)[0];
+    assert.equal(result.tokens,220);
+    assert.deepEqual(day.agents[project]['gpt-6.2-sol'].main,[135,0,54,31,0,0]);
+    assert.deepEqual(day.efforts,{[project]:{'gpt-6.2-sol':{main:{low:9,xhigh:7}}}});
+    assert.ok(!Object.hasOwn(result.days['2024-01-08'],'efforts'));
+    assert.doesNotMatch(JSON.stringify(result),/fixture-private-value/);
+});
+
+test('reconciles effort per observation across identical archived and imported copies', async t=>{
+    async function readCopies(levels) {
+        const home = await fixture(t);
+        for (const [index,effort] of levels.entries()) {
+            const first = model('gpt-6.2-sol','t1');
+            if (effort) first.payload.effort = effort;
+            const second = model('gpt-6.2-sol','t2');
+            if (index !== 1) second.payload.effort = 'medium';
+            const dir = index === 0 ? 'sessions' : 'archived_sessions';
+            await logfile(home,dir+'/copy-'+index+'.jsonl',[
+                meta(index === 2 ? 'imported-copy' : 'same-session',{source:'cli'}),
+                first,count({total:20,input:10,output:10,reasoning:4,turn:'t1',hour:1}),
+                second,count({total:30,input:15,output:15,reasoning:7,turn:'t2',hour:2}),
+            ]);
+        }
+        const result = await readUsage(home);
+        const day = result.days[DAY];
+        const project = Object.keys(day.projects)[0];
+        assert.equal(result.tokens,30);
+        assert.equal(day.agents[project]['gpt-6.2-sol'].main[3],7);
+        return {levels:day.efforts[project]['gpt-6.2-sol'].main,partial:result.partial};
+    }
+    assert.deepEqual(await readCopies(['high',undefined,'low']),{levels:{medium:3},partial:true});
+    assert.deepEqual(await readCopies(['low',undefined,'high']),{levels:{medium:3},partial:true});
+    assert.deepEqual(await readCopies(['high','low','high']),{levels:{medium:3},partial:true});
+    assert.deepEqual(await readCopies([undefined,'high','high']),{levels:{high:4,medium:3},partial:false});
+    assert.deepEqual(await readCopies(['high',undefined,undefined]),{levels:{high:4,medium:3},partial:false});
+});
+
+test('limits effort to classified last-request reasoning when the cumulative counter jumps further', async t=>{
+    const home = await fixture(t);
+    const low = model('gpt-6.2-sol','t1');
+    low.payload.effort = 'low';
+    const high = model('gpt-6.2-sol','t2');
+    high.payload.effort = 'high';
+    const capped = count({total:160,input:120,output:40,reasoning:15,turn:'t2',hour:2});
+    capped.payload.info.last_token_usage = {total_tokens:20,input_tokens:10,cached_input_tokens:0,
+        output_tokens:10,reasoning_output_tokens:3,cache_write_input_tokens:0};
+    const uncertain = count({total:210,input:150,output:60,reasoning:22,turn:'t2',hour:3});
+    uncertain.payload.info.last_token_usage = {total_tokens:20,reasoning_output_tokens:9};
+    await logfile(home,'sessions/reasoning.jsonl',[
+        meta('effort-request-fixture',{source:'cli'}),
+        low,count({total:100,input:80,output:20,reasoning:5,turn:'t1',hour:1}),
+        high,capped,uncertain,
+    ]);
+    const {days} = await readUsage(home);
+    const project = Object.keys(days[DAY].projects)[0];
+    assert.equal(days[DAY].agents[project]['gpt-6.2-sol'].main[3],22);
+    assert.deepEqual(days[DAY].efforts[project]['gpt-6.2-sol'].main,{low:5,high:3});
+});
+
 test('does not charge inherited history or count reset replays as fresh local tokens', async t=>{
     const home=await fixture(t);
     await logfile(home,'sessions/fork.jsonl',[
@@ -267,4 +362,37 @@ test('extends Codex calendar to the last accepted tool day and preserves older t
     assert.equal(after.date,before.date);
     assert.deepEqual(after.days,before.days);
     assert.deepEqual(after.tools,{...before.tools,partial:true});
+});
+
+test('request boundaries apply independently of copy order and effort availability', async t=>{
+    for (const withEffort of [0,1]) {
+        const home = await fixture(t);
+        for (const [i,dir] of ['sessions','archived_sessions'].entries()) {
+            const context = model('gpt-6.2-sol','t1');
+            const measured = count({total:100,input:60,output:40,reasoning:20,turn:'t1',hour:1});
+            if (i===withEffort) context.payload.effort = 'high';
+            else measured.payload.info.last_token_usage = {total_tokens:20,input_tokens:10,cached_input_tokens:0,
+                output_tokens:10,reasoning_output_tokens:3,cache_write_input_tokens:0};
+            await logfile(home,dir+'/copy.jsonl',[meta('copies',{source:'cli'}),context,measured]);
+        }
+        const {days,tokens} = await readUsage(home);
+        const project = Object.keys(days[DAY].projects)[0];
+        assert.equal(tokens,100);
+        assert.equal(days[DAY].agents[project]['gpt-6.2-sol'].main[3],20);
+        assert.deepEqual(days[DAY].efforts[project]['gpt-6.2-sol'].main,{high:3});
+    }
+});
+
+test('equal totals with conflicting request reasoning do not identify an effort', async t=>{
+    const home = await fixture(t);
+    const context = model('gpt-6.2-sol','t1');
+    context.payload.effort = 'high';
+    const measured = count({total:60,input:40,output:20,reasoning:10,turn:'t1',hour:1});
+    measured.payload.info.last_token_usage = {total_tokens:60,input_tokens:40,cached_input_tokens:0,
+        output_tokens:20,reasoning_output_tokens:3,cache_write_input_tokens:0};
+    await logfile(home,'sessions/counter.jsonl',[meta('conflict',{source:'cli'}),context,measured]);
+    const {days,tokens} = await readUsage(home);
+    assert.equal(tokens,60);
+    assert.equal(days[DAY].models['gpt-6.2-sol'][3],10);
+    assert.equal(days[DAY].efforts,undefined);
 });

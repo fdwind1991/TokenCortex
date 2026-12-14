@@ -780,3 +780,225 @@ test('reflected light follows measured vertices, selection and missing days', ()
     const mapped=new Map(crowd.map(({key})=>[key,{active:new Set([0])}]));
     assert.equal(lights(crowd,mapped,points,200,null).length,4);
 });
+
+test('a project expands from the same nucleus as neighbours change rank, enter and leave', () => {
+    const mesh=runInNewContext(existing('cortexMesh')+'\ncortexMesh');
+    const weights=runInNewContext(existing('projectProfile')+'\nprojectProfile');
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const {partition,points}=mesh(positions);
+    const keys=['codex:p01','codex:p02','claude:p01','ollama:unknown'];
+    const days=[[550.36,9080,36],[655.09,844,6.93,.92],[8000,400,0,500],[],[550.36,0,100]]
+        .map(row=>({records:row.map((n,i)=>({keys:[keys[i]],value:n*1e6})).filter(r=>r.value)}));
+    const atlas=weights(days).weights;
+    const read=(day,unit,map=atlas)=>{
+        const nodes=day.records.map(({keys:[key],value})=>({key,value})).reverse();
+        const layout=partition(nodes,nodes.reduce((s,n)=>s+n.value,0),unit,map);
+        for (const [key,{active,core}] of layout.anchors) {
+            assert.ok(active.has(core));
+            const reached=new Set([core]);
+            for (const edge of layout.graph.values()) if (edge.key===key) {
+                assert.ok(reached.has(edge.a)||reached.has(edge.b));
+                reached.add(edge.a);
+                reached.add(edge.b);
+            }
+            assert.equal(active.size,reached.size);
+            for (const id of active) assert.equal(nodes[layout.regions[id]].key,key);
+        }
+        return layout;
+    };
+    for (const unit of [10e6,20e6]) {
+        const [small,mid,large,gap,returning]=days.map(day=>read(day,unit));
+        const get=layout=>layout.anchors.get(keys[0]);
+        const ids=layout=>[...get(layout).active];
+        const radius=layout=>Math.max(...ids(layout).map(i=>Math.hypot(...points[i].map((x,j)=>x-points[get(layout).core][j]))));
+        assert.notEqual(get(mid).core,mid.anchors.get('claude:p01').core);
+        assert.equal(get(small).core,get(large).core);
+        assert.equal(gap.anchors.size,0);
+        assert.ok(gap.regions.every(id=>id===-1));
+        assert.deepEqual(ids(small),ids(returning));
+        assert.deepEqual(ids(mid),ids(read(days[1],unit,weights(days.slice().reverse()).weights)));
+        for (const [a,b] of [[small,mid],[mid,large]]) {
+            assert.ok(ids(b).length>ids(a).length);
+            assert.deepEqual(ids(b).slice(0,ids(a).length),ids(a));
+            assert.ok(radius(b)>radius(a));
+            for (const [id,edge] of a.graph) if (edge.key===keys[0]) assert.equal(b.graph.get(id).key,keys[0]);
+        }
+        const subset=read({records:[days[1].records[0]]},unit);
+        assert.deepEqual(ids(subset),ids(mid));
+        const tiny=read({records:[{keys:[keys[0]],value:1}]},unit);
+        assert.deepEqual(ids(tiny),[get(large).core]);
+        assert.equal(tiny.graph.size,0);
+        assert.equal(large.counts.get(keys[0]),8000e6/unit);
+    }
+});
+
+test('project growth preserves the exact measured contact paths, including small readings', () => {
+    const mesh=runInNewContext(existing('cortexMesh')+'\ncortexMesh');
+    const contacts=runInNewContext(['routeScale','cortexTargets','cortexContacts'].map(existing).join('\n')+'\ncortexContacts');
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const {partition,points}=mesh(positions);
+    const weights=new Map([['a',1],['b',.6]]);
+    for (const value of [1,100,800]) {
+        const nodes=[{key:'a',value},{key:'b',value:400}];
+        const {anchors,regions}=partition(nodes,400+value,10,weights);
+        const inlet={key:'a',dim:0,slot:.25}, outlet={key:'model',dim:1,slot:.5};
+        const {ids,paths}=contacts(points,anchors,[inlet,outlet],[{keys:['a','model'],value}],0,false,1000);
+        assert.deepEqual([...ids.get(inlet)],[...ids.get(outlet)]);
+        const all=[...paths.values()].flatMap(p=>p.tour);
+        assert.equal(new Set(all).size,anchors.get('a').active.size);
+        assert.ok(all.every(i=>regions[i]===0));
+        assert.ok(all.includes(anchors.get('a').core));
+    }
+});
+
+test('one project scale reserves growth up to staggered peaks in a busy history', () => {
+    const mesh=runInNewContext(existing('cortexMesh')+'\ncortexMesh');
+    const profile=runInNewContext(existing('projectProfile')+'\nprojectProfile');
+    const pathUnit=runInNewContext(existing('pathUnit')+'\npathUnit');
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const {partition,projectUnit}=mesh(positions);
+    for (const n of [10,50,102]) {
+        const days=Array.from({length:n},(_,i)=>({records:[{keys:['project-'+i],value:1e9}]}));
+        const {weights,peaks}=profile(days);
+        const unit=projectUnit(weights,peaks,pathUnit(1e9,true));
+        assert.ok(unit>=pathUnit(1e9,true));
+        const keys=new Set();
+        for (const key of peaks.keys()) {
+            let previous=0;
+            for (const value of [1e8,4e8,1e9]) {
+                const {counts,anchors}=partition([{key,value}],value,unit,weights);
+                const {core,active}=anchors.get(key);
+                keys.add(core);
+                assert.equal(counts.get(key),Math.round(value/unit));
+                assert.ok(active.size>previous);
+                previous=active.size;
+            }
+        }
+        assert.equal(keys.size,n);
+    }
+});
+
+test('model reasoning uses generated output, scoped effort levels and measured days only', () => {
+    const details = new Function(existing('recordedSplit')+existing('modelReasoning')+'return modelReasoning')();
+    const model = 'gpt-5.3-codex';
+    const high = [200,300,75,25,0,0], low = [100,10,5,5,0,0];
+    const day = reading(2, 1, [['p01',model,'main',high],['p02',model,'review',low]]);
+    day.efforts = {p01:{[model]:{main:{high:25}}},p02:{[model]:{review:{low:5}}}};
+    const next = reading(1, 1, [['p01',model,'review',low]]);
+    next.efforts = {p01:{[model]:{review:{low:5}}}};
+    const {days,aggregate} = setup().usageIndex({days:{'2026-03-01':day,'2026-03-02':next,'2026-03-03':MISSING}});
+    function result(span,project,role) {
+        const scope = [project,model,null,role];
+        return details(span,scope,aggregate(span,scope),'codex');
+    }
+    assert.deepEqual(result(days,'p01','main'),{count:25,share:.25,partial:false,entries:[['high',25]]});
+    assert.deepEqual(result(days,'p01',null).entries,[['low',5],['high',25]]);
+    assert.equal(result(days.slice(0,1),null,null).count,30);
+    assert.deepEqual(result(days,null,'review').entries,[['low',10]]);
+    assert.deepEqual(result(days.slice(-1),null,null),{count:null,share:null,partial:false,entries:[]});
+});
+
+test('combined reasoning separates providers and never assigns a missing effort or missing measurement', () => {
+    const details = new Function(existing('recordedSplit')+existing('modelReasoning')+'return modelReasoning')();
+    const codex = [10,0,10,3,0,0], plain = [10,0,10,0,0,0], incomplete = [0,0,0,0,0,20];
+    const row = {tokens:83,projects:{'codex:p01':{'codex:a':codex,'codex:b':plain,'codex:d':incomplete},
+        'claude:p01':{'claude:a':plain}},efforts:{'codex:p01':{'codex:a':{main:{xhigh:3}}}}};
+    const {days,aggregate} = setup().usageIndex({days:{'2026-03-01':row}});
+    function result(model) {
+        const scope = [null,model,null];
+        return details(days,scope,aggregate(days,scope),'all');
+    }
+    assert.deepEqual(result('codex:a'),{count:3,share:3/13,partial:false,entries:[['xhigh',3]]});
+    assert.deepEqual(result('codex:b'),{count:0,share:0,partial:false,entries:[]});
+    assert.equal(result('codex:d').count,null);
+    assert.equal(result('claude:a').count,null);
+    delete row.efforts;
+    assert.deepEqual(result('codex:a').entries,[]);
+});
+
+test('small currents keep a moving cue while dense fans narrow inside the trunk', () => {
+    const {profile,ink,scale} = new Function(existing('flowProfile')+existing('streamInk')+existing('routeScale')+
+        ';return {profile:flowProfile,ink:streamInk,scale:routeScale};')();
+    const demand = n=>profile(scale(n,12.66e9));
+    const tiny = demand(607860), medium = demand(774.82e6), busy = demand(11.89e9);
+    assert.equal(demand(0).carrier,0);
+    assert.ok(tiny.carrier>.85 && tiny.rate>.5 && tiny.density>.7);
+    assert.ok(busy.pulse>medium.pulse && medium.pulse>tiny.pulse && tiny.pulse<.001);
+    for (const device of [.78,1,1.35]) {
+        const small = ink(tiny.width,1,device,false);
+        const mid = ink(medium.width,2,device,false);
+        const large = ink(busy.width,12,device,false);
+        assert.ok(large.width>mid.width && mid.width>small.width);
+        assert.ok(large.neck<.75*large.width && large.width<2.22);
+        for (const hub of [false,true]) for (const lanes of [.05,1,1.5,2,5,12,100]) {
+            const stream = ink(busy.width,lanes,device,hub);
+            assert.ok(stream.neck<=stream.width && stream.spread>=0);
+            assert.ok(stream.spread+stream.strand<=stream.neck+1e-10);
+        }
+    }
+});
+
+test('project rankings retain scoped token shares and distinguish unknown roles', () => {
+    const {usageIndex} = setup();
+    const breakdown = new Function('mixKeys', existing('projectBreakdown')+';return projectBreakdown;')(
+        ['freshInput','cacheRead','output','reasoning','cacheWrite','uncategorized']);
+    const first = reading(null,null,[
+        ['p01','gpt-5.3-codex','main',[20,0,10,0,0,0]],
+        ['p01','gpt-5.4','explorer',[15,0,0,0,0,0]],
+        ['p02','gpt-5.5','other',[18,0,0,0,0,0]]
+    ]);
+    const second = reading(null,null,[
+        ['p01','gpt-5.3-codex','main',[35,0,0,0,0,0]],
+        ['p01','gpt-5.5','main',[25,0,0,0,0,0]]
+    ]);
+    delete second.agents;
+    const {days} = usageIndex({days:{'2026-03-19':first,'2026-03-20':second,'2026-03-21':MISSING}});
+    const roles = new Set(['main','explorer']);
+    const summaries = breakdown(days,['p01',null,null,null],'codex',roles);
+    assert.deepEqual(summaries.get('p01'),{
+        tokens:105, models:[['gpt-5.3-codex',65],['gpt-5.5',25]],
+        roles:[['main',30],['explorer',15]], unattributed:60,
+    });
+    assert.deepEqual(summaries.get('p02'),{
+        tokens:18, models:[['gpt-5.5',18]], roles:[], unattributed:18,
+    });
+    const filtered = breakdown(days,[null,'gpt-5.3-codex','freshInput','main'],'codex',roles);
+    assert.deepEqual(filtered.get('p01'),{
+        tokens:20, models:[['gpt-5.3-codex',20]], roles:[['main',20]], unattributed:0,
+    });
+    assert.equal(filtered.has('p02'),false);
+    assert.equal(breakdown(days.slice(-1),[],'codex',roles).size,0);
+});
+
+test('combined project rankings only attribute matching Codex buckets and reject over-allocation', () => {
+    const manifest = ['freshInput','cacheRead','output','reasoning','cacheWrite','uncategorized'];
+    const breakdown = new Function('mixKeys', existing('projectBreakdown')+';return projectBreakdown;')(manifest);
+    const {usageIndex} = setup();
+    const vector = (input,output=0) => [input,0,output,0,0,0];
+    const record = reading(null,null,[
+        ['codex:p01','codex:gpt-5.4','main',vector(40,20)],
+        ['codex:p01','codex:gpt-5.5','main',vector(10)],
+        ['claude:p01','claude:opus','main',vector(60)]
+    ]);
+    delete record.agents;
+    record.codexAgents = {
+        'codex:p01':{
+            'codex:gpt-5.4':{main:vector(25,11),worker:vector(10,12)},
+            'codex:gpt-5.5':{architect:vector(9)}
+        },
+        'claude:p01':{'claude:opus':{main:vector(60)}}
+    };
+    const {days} = usageIndex({days:{'2026-03-20':record}});
+    const roles = new Set(['main','worker','architect']);
+    const summary = breakdown(days,[null,null,null,null],'all',roles);
+    assert.deepEqual(summary.get('codex:p01'),{
+        tokens:70, models:[['codex:gpt-5.4',60],['codex:gpt-5.5',10]],
+        roles:[['main',25],['worker',10]], unattributed:26,
+    });
+    assert.deepEqual(summary.get('claude:p01'),{
+        tokens:60, models:[['claude:opus',60]], roles:[], unattributed:60,
+    });
+    assert.deepEqual(breakdown(days,[null,'codex:gpt-5.4','freshInput','worker'],'all',roles).get('codex:p01'),{
+        tokens:10, models:[['codex:gpt-5.4',10]], roles:[['worker',10]], unattributed:0,
+    });
+});

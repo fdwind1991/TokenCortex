@@ -163,6 +163,7 @@
                                 <button data-mode="efficiency"><span><span>Tokens per task</span></span><strong></strong></button>
                             </div>
                             <p data-mode-caption></p>
+                            <button type="button" class="usage-arc-option" data-graph aria-pressed="false"><span>Timeline arc</span></button>
                         </div>
                         <section id="usage-lens-compare" aria-labelledby="usage-lens-compare-title">
                             <h3 id="usage-lens-compare-title" tabindex="-1"><span>Compare</span></h3>
@@ -182,10 +183,17 @@
                     </div>
                     <div data-pane="tools" class="usage-tools" hidden>
                         <div class="tool-head">
-                            <div><strong data-tool-total></strong><span>Calls · all time</span></div>
+                            <div><strong data-tool-total></strong><span data-tool-total-label>All tools · all time</span></div>
                             <button type="button" data-tool-period></button>
                         </div>
-                        <div data-tool-providers role="group" aria-label="Tool source" hidden></div>
+                        <div class="tool-facets">
+                            <div data-tool-providers role="group" aria-label="Tool source" hidden></div>
+                            <div data-tool-families role="group" aria-label="Tool group" hidden>
+                                <button type="button" data-tool-family="" aria-pressed="true" aria-label="All tools">All</button>
+                                <button type="button" data-tool-family="MCP" aria-pressed="false" hidden>MCP</button>
+                                <button type="button" data-tool-family="Skills" aria-pressed="false" hidden>Skills</button>
+                            </div>
+                        </div>
                         <div class="tool-signal">
                             <strong data-tool-focus></strong>
                             <button data-tool-reset hidden aria-label="Show all tools">×</button>
@@ -496,7 +504,11 @@
                         </div>
                         <div class="usage-trend-dates" data-x-labels aria-hidden="true"></div>
                     </div>
-                    <button data-graph aria-label="Trend" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5m0 14h18M6 14l4-5 4 3 6-7"/></svg></button>
+                    <button type="button" data-trend-unit hidden>
+                        <span data-trend-unit-name></span>
+                        <small data-trend-scope hidden>All projects</small>
+                        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7h13m-4-4 4 4-4 4M17 13H4m4-4-4 4 4 4"/></svg>
+                    </button>
                 </div>
                 <div class="tool-metrics" data-tool-metrics hidden>
                     <output><strong data-tool-calls></strong><span>Calls</span></output>
