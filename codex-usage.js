@@ -3,6 +3,7 @@
     if (!root || root.dataset.usageReady) return;
     root.dataset.usageReady = '1';
     const standalone = root.hasAttribute('data-standalone');
+    const demoAssembly = standalone && document.documentElement.hasAttribute('data-hosted-demo');
     const meshURL = root.dataset.mesh || 'brain.points.json';
     const dialog = root.querySelector('dialog');
     const opener = root.querySelector('[data-open]');
@@ -102,7 +103,7 @@
                 const inMix = mixFilter == null || mix === mixFilter;
                 if (!matchesFilter(modelFilter,model) || (!includeQuiet && !inMix)) continue;
                 const roles = combined ? combineRoles(row, project, model, mix, value) : role == null ? [] : [[role,value]];
-                const selected = roleFilter === null ? roles : roles.filter(([key]) => key === roleFilter);
+                const selected = roles.filter(([key]) => matchesFilter(roleFilter,key));
                 const tokens = roleFilter === null ? value : selected.reduce((total, [, n]) => total+n, 0);
                 if (!tokens) continue;
                 if (!projects.has(project)) projects.set(project,{tokens:0, models:new Map(), roles:new Map(), attributed:0});
@@ -175,7 +176,7 @@
                 const [id, modelId, roleId, ms, count] = tuple;
                 if (typeof id !== 'string' || !inProject(id) || typeof modelId !== 'string' || typeof roleId !== 'string' ||
                     (combined && (!id.startsWith('codex:') || !modelId.startsWith('codex:'))) ||
-                    !matchesFilter(model,modelId) || (role !== null && roleId !== role) ||
+                    !matchesFilter(model,modelId) || !matchesFilter(role,roleId) ||
                     !Number.isSafeInteger(count) || count <= 0) continue;
                 const coverage=ms===null && durations.get(index);
                 const known=coverage ? coverage.known : ms;
@@ -281,7 +282,7 @@
                     const {keys, value} = record;
                     if (!matchesFilter(project,keys[0]) || !matchesFilter(model,keys[1]) ||
                         (mix !== null && keys[2] !== mix)) continue;
-                    if (role !== null && keys[3] !== role) {
+                    if (!matchesFilter(role,keys[3])) {
                         if (keys[3] == null) roleGaps.add(day.row);
                         continue;
                     }
@@ -350,7 +351,7 @@
                     const {keys,value}=record;
                     if ((except!==0 && !matchesFilter(project,keys[0])) ||
                         (except!==1 && !matchesFilter(model,keys[1])) ||
-                        (except!==3 && role && role!==keys[3])) continue;
+                        (except!==3 && !matchesFilter(role,keys[3]))) continue;
                     matched=true;
                     if (value===null || !valid(dayTotal)) {
                         partial=true;
@@ -883,14 +884,19 @@
             maximum=Math.max(maximum,volume);
             sum+=volume;
         }
+        // Peaks on different days need headroom, but treating every burst as
+        // simultaneous crowds sustained routes out of the annual view. Allocate
+        // three parts by volume and one by relative peak. projectUnit still
+        // checks every actual peak against its capacity before drawing.
+        const share=(volume,peak)=>(3*volume+peak)/4;
         const weights=new Map();
         for (const [key,value] of totals) if (value>0)
-            weights.set(key,Math.max(value/sum,peaks.get(key)/maximum));
+            weights.set(key,share(value/sum,peaks.get(key)/maximum));
         const pairs=new Map();
         for (const [key,shares] of pairTotals) {
             const capacity=byKey(pairs,key);
             for (const [other,value] of shares) {
-                capacity.set(other,Math.max(value/totals.get(key),pairPeaks.get(key).get(other)/peaks.get(key)));
+                capacity.set(other,share(value/totals.get(key),pairPeaks.get(key).get(other)/peaks.get(key)));
             }
         }
         return {weights,peaks,pairs,pairPeaks};
@@ -1125,24 +1131,70 @@
             return routes;
         }
 
-        // Divide only points the measured pair already owns. The upstream
-        // budget and all existing edge endpoints stay intact. When there are
-        // fewer points than levels the largest readings get a distinct point.
-        function effortAreas(members,levels,amount) {
-            if (!levels?.size) return;
-            const ranked=[...levels].filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]);
-            if (ranked.reduce((n,[,value])=>n+value,0)!==amount) return;
-            const weights=new Map(ranked.slice(0,members.size));
-            const areas=territoriesOf(weights,[...members],1);
-            const parts=new Map();
-            for (const [level,{ids}] of areas) parts.set(level,{active:new Set(ids),value:weights.get(level)});
-            return parts;
+        // Find distinct existing contacts for as many measured model/level
+        // colours as possible. A stronger level can move to another eligible
+        // contact to make room for a level recorded on fewer routes.
+        function effortAreas(entries) {
+            const colors=new Map(), reserved=new Map(), owners=new Map();
+            for (const entry of entries) {
+                for (const id of entry.route.active) if (!owners.has(id)) owners.set(id,entry);
+                for (const [level,value] of entry.levels) {
+                    const key=JSON.stringify([entry.model,level]);
+                    if (!colors.has(key)) colors.set(key,{key,level,total:0,choices:[]});
+                    const color=colors.get(key);
+                    color.total+=value;
+                    color.choices.push({entry,value});
+                }
+            }
+            function match(color,seen) {
+                for (const {entry} of color.choices) for (const id of entry.route.active) {
+                    if (seen.has(id)) continue;
+                    seen.add(id);
+                    const prior=reserved.get(id);
+                    if (prior && !match(prior.color,seen)) continue;
+                    reserved.set(id,{color,entry});
+                    return true;
+                }
+                return false;
+            }
+            const ranked=[...colors.values()].sort((a,b)=>b.total-a.total || a.key.localeCompare(b.key));
+            for (const color of ranked) {
+                color.choices.sort((a,b)=>b.value-a.value);
+                match(color,new Set());
+            }
+            for (const [id,{entry,color}] of reserved) {
+                owners.set(id,entry);
+                entry.required.set(color.level,id);
+            }
+            for (const entry of entries) {
+                const {route,required,levels}=entry;
+                const members=[...route.active].filter(id=>owners.get(id)===entry);
+                if (!members.length) continue;
+                const weights=new Map([...levels].sort((a,b)=>Number(required.has(b[0]))-Number(required.has(a[0])) ||
+                    b[1]-a[1] || a[0].localeCompare(b[0])).slice(0,members.length));
+                const areas=territoriesOf(weights,members,1);
+                const parts=new Map([...areas].map(([level,{ids}])=>[level,{active:new Set(ids),value:levels.get(level)}]));
+                // Preserve territory sizes, swapping only when needed to give
+                // a level the contact guaranteed by the matching.
+                for (const [level,id] of required) {
+                    const target=parts.get(level).active;
+                    if (target.has(id)) continue;
+                    const current=[...parts.values()].find(part=>part.active.has(id)).active;
+                    const substitute=[...target].find(other=>!reserved.has(other));
+                    const movable=substitute ?? [...target][0];
+                    target.delete(movable);
+                    target.add(id);
+                    current.delete(id);
+                    current.add(movable);
+                }
+                route.efforts=parts;
+            }
         }
 
         function projectLayout(nodes,unit,weights,plan) {
             const atlas=mapProjects(weights);
             const regions=new Int32Array(points.length).fill(-1);
-            const graph=new Map(), counts=new Map(), anchors=new Map();
+            const graph=new Map(), counts=new Map(), anchors=new Map(), effortEntries=[];
             nodes.forEach(({key,value},index)=>{
                 const area=atlas.get(key);
                 if (!area || !(value>0)) return;
@@ -1174,8 +1226,15 @@
                         const route=areas.get(other) ?? {ids:[area.ids[seed(String(other))%area.ids.length]],lines:[]};
                         const members=new Set();
                         grow(route,amount,members);
-                        const efforts=effortAreas(members,plan.efforts?.get(other)?.get(key),amount);
-                        routes.set(other,{active:members,share:amount/models.total,value:amount,efforts});
+                        const reading={active:members,share:amount/models.total,value:amount};
+                        routes.set(other,reading);
+                        const raw=plan.efforts?.get(other)?.get(key);
+                        if (raw?.size) {
+                            const levels=new Map([...raw].filter(([,n])=>n>0));
+                            if ([...levels.values()].reduce((sum,n)=>sum+n,0)===amount) {
+                                effortEntries.push({route:reading,model:other,levels,required:new Map()});
+                            }
+                        }
                         for (const point of members) active.add(point);
                     }
                 }
@@ -1191,6 +1250,7 @@
                 anchors.set(key,{core,active,distances,nearby:[core],routes});
                 counts.set(key,measured);
             });
+            if (effortEntries.length) effortAreas(effortEntries);
             return {regions,graph,counts,anchors};
         }
 
@@ -1407,7 +1467,7 @@
             if (measured) for (const [id,models] of Object.entries(row.efforts ?? {})) {
                 if (!matchesFilter(project,id)) continue;
                 for (const [name,efforts] of Object.entries(models[model] ?? {})) {
-                    if (role && role!==name) continue;
+                    if (!matchesFilter(role,name)) continue;
                     for (const [key,n] of Object.entries(efforts)) {
                         if (!Object.hasOwn(effortNames,key) || !Number.isSafeInteger(n) || n<=0) continue;
                         levels.set(key,(levels.get(key) ?? 0)+n);
@@ -1422,7 +1482,7 @@
             for (const [id,models] of Object.entries(row.effortSettings ?? {})) {
                 if (!matchesFilter(project,id)) continue;
                 for (const [name,settings] of Object.entries(models[model] ?? {})) {
-                    if (role && role!==name || !Array.isArray(settings)) continue;
+                    if (!matchesFilter(role,name) || !Array.isArray(settings)) continue;
                     for (const key of settings)
                         if (typeof key==='string' && Object.hasOwn(effortNames,key)) configured.add(key);
                 }
@@ -1986,6 +2046,39 @@
         return lights;
     }
 
+    // Existing faces reflect recorded points. Single-contact routes carry
+    // softer colour, and a face between equally represented routes stays neutral.
+    function cortexSurface(triangles,pointIds,layout,colors,tints) {
+        const {physical,focus}=layout;
+        if (!physical || !layout.graph.size) return null;
+        const owners=new Map();
+        for (const [project,anchor] of physical.anchors) for (const [model,route] of anchor.routes) {
+            const color=colors.get(focus ? model : project);
+            if (!color || color[3]<.25) continue;
+            const owner={color,strength:route.active.size===1 ? .46 : 1};
+            for (const id of route.active) owners.set(id,owners.has(id) ? null : owner);
+        }
+        let measured=0;
+        for (const owner of owners.values()) if (owner) measured++;
+        const density=Math.min(1,measured/(pointIds.size*.45));
+        if (density<.28) return null;
+        const faces=new Map();
+        for (let i=0;i<triangles.length;i+=3) {
+            const x=pointIds.get(triangles[i]), y=pointIds.get(triangles[i+1]), z=pointIds.get(triangles[i+2]);
+            const a=owners.get(x), b=owners.get(y), c=owners.get(z);
+            const first=a ?? b ?? c;
+            if (!first) continue;
+            const joined=a && (a===b || a===c) ? a : b && b===c ? b : null;
+            const owner=joined ?? first;
+            if (!joined && (a && a!==first || b && b!==first || c && c!==first)) continue;
+            const strength=owner.strength*(joined ? 1 : .70);
+            if (a===owner) faces.set(i,{color:tints?.get(x) ?? owner.color,strength});
+            if (b===owner) faces.set(i+1,{color:tints?.get(y) ?? owner.color,strength});
+            if (c===owner) faces.set(i+2,{color:tints?.get(z) ?? owner.color,strength});
+        }
+        return {faces,density};
+    }
+
     function tracePathMatches(trace,layer,region,pairs,weights=null) {
         const models=trace.get(region);
         return models && pairs?.some(pair=>{
@@ -2012,6 +2105,7 @@
         if (name!=='brain' || !Array.isArray(positions) || positions.length!==29400 ||
             !positions.every(v => Number.isFinite(v) && Math.abs(v)<=2)) return null;
         const {points,outline,triangles,partition,projectUnit} = cortexMesh(positions);
+        const pointIds=new Map(points.map((point,id)=>[point,id]));
         let wideSlots=calendarSlots(points,53,weekday), narrowSlots=calendarSlots(points,27,weekday);
         const slots=p=>[wideSlots.get(p) ?? 0,narrowSlots.get(p) ?? 0];
         const program = gl.createProgram();
@@ -2172,11 +2266,16 @@
                     float rim=1.-smoothstep(.0,.48,abs(p.z-.12));
                     float surfaceLight=clamp(light*(facing+.22*rim),0.,1.);
                     float response=(1.-morph)*(1.-yearMix)*(1.-assembly.x);
-                    bool shell=shape<.5 || (phase == -1. && before.a>.06 && before.a<.25 && before.a==after.a);
+                    bool shell=shape<.5 || phase == -1.125 ||
+                        (phase == -1. && before.a>.06 && before.a<.25 && before.a==after.a);
                     if (shell) {
                         float shade=mix(.37+.43*flowAmount,.54,paper)+surfaceLight*mix(1.34,.83,paper);
+                        // Measured folds carry their own pigment, with depth
+                        // and a soft local shimmer in the same anatomy pass.
+                        float dyed=float(phase == -1.25)*smoothstep(.032,.070,tone.a);
+                        shade=mix(shade,.91+.19*depth+.10*living*band,dyed);
                         alpha*=mix(1.,shade,response);
-                        tint=mix(tint,field/max(.001,light),response*min(.89,2.1*surfaceLight));
+                        tint=mix(tint,field/max(.001,light),response*(1.-dyed)*min(.89,2.1*surfaceLight));
                     } else {
                         float reflection=response*activity*surfaceLight;
                         tint=mix(tint,field/max(.001,light),.17*reflection);
@@ -2325,7 +2424,7 @@
         let bars=new Map(), previousBars=new Map();
         let viewYaw=yaw, viewPitch=pitch, time=0, lastDraw=0, capacity=0, living=0;
         let lastLayout, lastNodes=[], lastUnit, lastBase, focusKey, target=new Map(), rendered=new Map();
-        let staticVertices, staticPoints, transformVertices=new Float32Array(0), dirty=true;
+        let staticVertices, staticPoints, surfaceColor, transformVertices=new Float32Array(0), dirty=true;
         let level=0, centroid=null, centroidKey=null, camera=[0,0,1,0,0];
         let lastRigAt=0, viewCamera=camera, intensity=0, luminance=0, compare=false, flows=new Map();
         let lastFrame=0, averageFrame=16.7, journey=null;
@@ -2927,7 +3026,7 @@
             if (!dirty && !drag && active && elapsed<15) return schedule();
             const value=Number(introduction.status.dataset.fraction);
             const level=Number.isFinite(value) ? clamp(value,0,1) : introduction.level;
-            introduction.level+=active && elapsed ? (level-introduction.level)*(1-Math.exp(-elapsed/175)) : level-introduction.level;
+            introduction.level+=active && elapsed && !demoAssembly ? (level-introduction.level)*(1-Math.exp(-elapsed/175)) : level-introduction.level;
             introduction.tick=now;
             if (dirty) fitSurface(surface);
             dirty=false;
@@ -3368,16 +3467,31 @@
                 y:(i+.5)/leading.length
             }]));
             const baseChanged=lastBase?.join(',')!==base.join(',');
-            if (baseChanged) {
-                const fixed=(p,alpha) => {
-                    const value=[...base.slice(0,3),alpha];
-                    return [...p,...value,...value,-1,...noChart,...noChart,-1,...slots(p)];
+            const paint=cortexSurface(triangles,pointIds,lastLayout,colors,tints);
+            const surfaceChanged=baseChanged || paint || surfaceColor;
+            if (surfaceChanged) {
+                const prior=introduction ? null : surfaceColor;
+                const anatomy=[base[0]<.5 ? .021 : .032,base[0]<.5 ? .164 : .188,.245];
+                const neutral=(alpha,density)=>[...base.slice(0,3),alpha*(1-.78*density)];
+                const pigment=(state,face)=>{
+                    const part=state?.faces.get(face);
+                    if (!part) return neutral(anatomy[0],state?.density ?? 0);
+                    const gain=(base[0]<.5 ? .14 : .19)*state.density*part.strength;
+                    return [...part.color.slice(0,3),anatomy[0]+gain];
+                };
+                const fixed=(p,before,after,phase=-1)=>
+                    [...p,...before,...after,phase,...noChart,...noChart,-1,...slots(p)];
+                const anatomyVertex=(p,alpha)=>{
+                    const from=prior?.density ?? 0, to=paint?.density ?? 0;
+                    return fixed(p,neutral(alpha,from),neutral(alpha,to),from===to ? -1 : -1.125);
                 };
                 staticVertices=new Float32Array([
-                    ...triangles.flatMap(p => fixed(p,base[0]<.5 ? .021 : .032)),
-                    ...outline.flatMap(p => fixed(p,base[0]<.5 ? .164 : .188))
+                    ...triangles.flatMap((p,i) => fixed(p,pigment(prior,i),pigment(paint,i),
+                        prior?.faces.has(i) || paint?.faces.has(i) ? -1.25 : -1)),
+                    ...outline.flatMap(p => anatomyVertex(p,anatomy[1]))
                 ]);
-                staticPoints=new Float32Array(points.flatMap(p => fixed(p,.245)));
+                staticPoints=new Float32Array(points.flatMap(p => anatomyVertex(p,anatomy[2])));
+                surfaceColor=paint;
             }
             lastBase=base;
             const seen=new Set(), activeVertices=[], activeDots=[], next=new Map(), nextRendered=new Map();
@@ -3510,7 +3624,7 @@
                 capacity=2**Math.ceil(Math.log2(needed));
                 gl.bufferData(gl.ARRAY_BUFFER,capacity,gl.DYNAMIC_DRAW);
             }
-            if (grow || baseChanged) gl.bufferSubData(gl.ARRAY_BUFFER,0,staticVertices);
+            if (grow || surfaceChanged) gl.bufferSubData(gl.ARRAY_BUFFER,0,staticVertices);
             if (dynamicLength) gl.bufferSubData(gl.ARRAY_BUFFER,staticVertices.byteLength,transformVertices.subarray(0,dynamicLength));
             changed=generation;
             target=next;
@@ -3615,7 +3729,7 @@
 
 
     let releaseView, renderer;
-    function render(data,retained={}) {
+    function usagePeriod(data) {
         if (!data || !valid(data.tokens) || (!valid(data.hours) && !(standalone && data.hours === null)) || !data.days || !data.roles) return;
         const dates = Object.keys(data.days).sort();
         if (dates.length !== 365 || dates.at(-1) !== data.date) return;
@@ -3623,6 +3737,12 @@
         const first = epoch(dates[0]);
         if (!Number.isFinite(first) || !Number.isFinite(end) || (end - first) / dayMs >= 365) return;
 
+        return {dates,first,end};
+    }
+
+    function render(data,retained={},bounds=usagePeriod(data)) {
+        if (!bounds) return;
+        const {dates,first,end}=bounds;
         // Source changes keep the live GPU surface. Release only bindings which outlive
         // the replaced source labels (document, retained controls and observers).
         const lifetime=new AbortController(), {signal}=lifetime;
@@ -3804,7 +3924,7 @@
         };
         const currentLink=readLink();
         let selected=linkedDay(currentLink);
-        const stacked=data.source==='all' && !currentLink;
+        const stacked=(data.source==='all' || demoAssembly) && !currentLink;
         let view='brain', layer=primary, depth=false, zoomPreview=null, branch=[];
         let filterOpener, chartOrigin, keepPivot=false;
         const share=get('[data-share]'), handoff=get('[data-handoff]');
@@ -4101,7 +4221,9 @@
                     filters[dim] ? aggregate(visibleDays(),filters.map((k,i)=>i===dim?null:k)) : filtered;
                 const total=activity ? dist.total : dist.tokens;
                 const totals=dist.groups[dim];
-                const limit=dim===1 ? totals.size : compactScene.matches || dim>=2 || innerHeight<576 ? 3 : 4;
+                const roleLimit=wideScene.matches?3:1;
+                const limit=dim===1 ? totals.size : dim===3 && standalone ? roleLimit :
+                    compactScene.matches || dim>=2 || innerHeight<576 ? 3 : 4;
                 const selection=filters[dim], focus=single(selection);
                 const projected=grouped && layer===dim;
                 const preview=dim===layer && projection.ordinary ? zoomPreview : null;
@@ -4111,15 +4233,15 @@
                     if (unit) heading.dataset.unit=unit;
                     else delete heading.dataset.unit;
                 }
-                const ids=dim===3 ? overviewRole(roleOrder,totals,focus,wideScene.matches?3:1) :
+                const ids=dim===3 ? overviewRole(roleOrder,totals,standalone ? null : focus,roleLimit) :
                     [...totals.keys()].sort((a,b)=>totals.get(b)-totals.get(a) || a.localeCompare(b)).slice(0,limit);
                 if (projected && readings.size) {
                     const ranked=[...readings].sort((a,b)=>b[1].value-a[1].value).map(([key])=>key);
                     const cap=dim===3 ? (wideScene.matches?3:1) : limit;
                     ids.splice(0,ids.length,...ranked.slice(0,cap));
                 }
-                if (Array.isArray(selection)) {
-                    const chosen=selection.slice(dim===0 ? -limit : 0);
+                if (Array.isArray(selection) || dim===3 && standalone && focus) {
+                    const chosen=selectionKeys(selection).slice(dim===0 || dim===3 ? -limit : 0);
                     const others=ids.filter(key=>!chosen.includes(key));
                     ids.splice(0,ids.length,...chosen,...others.slice(0,Math.max(0,limit-chosen.length)));
                 } else if (focus && !ids.includes(focus)) ids.splice(Math.min(ids.length,Math.max(0,limit-1)),1,focus);
@@ -4991,7 +5113,7 @@
                 }
             }
             if (filters[2]==='uncategorized') notes.push(copy('counterInfo'));
-            if (filters[3]==='default') notes.push(copy('rolesNote'));
+            if (filters[3] && matchesFilter(filters[3],'default')) notes.push(copy('rolesNote'));
             const classification=get('[data-classification]');
             classification.hidden=!notes.length;
             text(classification,notes.join(' '));
@@ -5871,7 +5993,7 @@
         activeFilters.append(activeTitle,activeItems);
         const multiHint=document.createElement('small');
         multiHint.className='usage-multi-hint';
-        text(multiHint,'Select multiple projects or models here, or Shift-click their labels in the network.');
+        text(multiHint,'Select multiple projects, models or agent roles here, or Shift-click their labels in the network.');
         facetGrid.before(activeFilters,multiHint);
         const activeButtons=new Map();
         const filterId=(dim,key)=>dim+':'+key;
@@ -5924,7 +6046,7 @@
                     if (!el) {
                         el=button(label(dim,key),key);
                         el.style.setProperty('--facet',hue(dim,key));
-                        el.addEventListener('click',()=>choose(dim,key,dim<2));
+                        el.addEventListener('click',()=>choose(dim,key,dim<2 || standalone && dim===3));
                         list.append(el);
                         options.set(id,el);
                     }
@@ -6156,11 +6278,12 @@
         }
         function choose(dim,key,extend=false) {
             if (!key) return;
-            if (extend && dim<2 && filters[dim]) {
+            const multiple=extend && (dim<2 || standalone && dim===3);
+            if (multiple && filters[dim]) {
                 if (matchesFilter(filters[dim],key)) return removeFilter(dim,key);
                 key=[...selectionKeys(filters[dim]),key];
             }
-            const openRole=dim===3 && chart && layer===3 && view==='brain';
+            const openRole=dim===3 && !multiple && chart && layer===3 && view==='brain';
             if (!openRole && filters[dim]===key) return removeFilter(dim);
             stop();
             clearRolePreview();
@@ -7136,11 +7259,15 @@
 
         const shareResult = get('[data-share-result]');
         let shareTimer;
+        function lockHandoffHeader(locked) {
+            if (!standalone) get('.usage-masthead').inert=locked;
+            else for (const control of all('.usage-masthead button:not([data-home])')) control.inert=locked;
+        }
         function hideHandoff(restore=false) {
             handoff.hidden=true;
             delete handoff.dataset.expired;
             get('.usage-deck').inert=false;
-            get('.usage-masthead').inert=false;
+            lockHandoffHeader(false);
             if (restore) (share.disabled ? get('[data-panel="year"]') : share).focus({preventScroll:true});
         }
         function showHandoff(expired) {
@@ -7156,7 +7283,7 @@
             text(get('[data-share-cancel]'),get(expired?'.usage-close':'[data-cancel]').getAttribute('aria-label') || get('[data-cancel]').textContent);
             handoff.hidden=false;
             get('.usage-deck').inert=true;
-            get('.usage-masthead').inert=true;
+            lockHandoffHeader(true);
             get('[data-share-confirm]').focus({preventScroll:true});
         }
         share.addEventListener('click',()=>{ if (!whole) showHandoff(null); });
@@ -7196,6 +7323,65 @@
             else paint();
             if (link?.[1] && link[1]!==iso(selected)) showHandoff(link[1]);
         }
+        function resetHome() {
+            stop();
+            clearRolePreview();
+            hideHandoff();
+            if (info) showInfo(false);
+            closeDates();
+            custom.reset();
+            get('[data-range-error]').hidden=true;
+            resetDetailRoute();
+            clearTimeout(shareTimer);
+            text(shareResult,'');
+            cancelAnimationFrame(animateFrame);
+            filters.fill(null);
+            reference=null;
+            difference='absolute';
+            chartOrigin=reportRoute=null;
+            filterOpener=panelOpener=chartOpener=null;
+            chartScroll=0;
+            parentLayer=null;
+            zoomLevel=0;
+            keepPivot=false;
+            focusScroll=false;
+            layer=primary;
+            selected=end;
+            whole=true;
+            metric='tokens';
+            trendUnit=null;
+            series='daily';
+            rateIndex=0;
+            toolProvider=toolProviders[0];
+            toolFamily='';
+            inspectedTool=null;
+            get('[data-table]').scrollTop=0;
+            brain?.reset();
+            showRate();
+            setGraph(true);
+            toggle('metric',metric);
+            toggle('mode',metric);
+            panel('brain',true);
+            if (!depth) setDepth('depth');
+            setPreset('all');
+            if (readLink()) history.replaceState(history.state,'',location.pathname+location.search);
+            get('[data-home]').focus({preventScroll:true});
+        }
+        if (standalone) listen(get('[data-home]'),'click',async event=>{
+            const home=event.currentTarget;
+            if (home.getAttribute('aria-busy')==='true') return;
+            switching?.abort();
+            sourceViews.clear();
+            resetHome();
+            const combined=get('[data-sources] a[href="?source=all"]');
+            if (!combined || document.documentElement.hasAttribute('data-hosted-demo')) return;
+            home.setAttribute('aria-busy','true');
+            try {
+                await switchSource(combined,false,true);
+            } finally {
+                home.removeAttribute('aria-busy');
+            }
+        });
         listen(opener,'click',()=>open());
         const command = get('[data-command]');
         command?.querySelector('button').addEventListener('click',async () => {
@@ -7308,27 +7494,59 @@
     }
 
     const template=standalone ? dialog.cloneNode(true) : null;
-    // Fast scans render immediately. For slower scans move the actual canvas
-    // out of the closed dialog until its data arrives, then carry it back.
+    // Start the demo clock when the mesh is ready. This is assembly progress,
+    // independent of download speed or the file counts of a real scan.
+    function demoPreview(status) {
+        const meter=status.querySelector('[data-assembly-meter]');
+        const percent=status.querySelector('[data-assembly-percent]');
+        let start, frame, complete;
+        function advance(now) {
+            start??=now;
+            const elapsed=now-start;
+            const level=Math.min(complete ? 1 : .96,elapsed/4900);
+            status.dataset.fraction=String(level);
+            meter.value=level;
+            const label=Math.floor(level*100)+'%';
+            if (percent.textContent!==label) percent.textContent=label;
+            if (complete && (elapsed>=5000 || reduced.matches)) complete();
+            else frame=requestAnimationFrame(advance);
+        }
+        frame=requestAnimationFrame(advance);
+        return {
+            ready:()=>new Promise(resolve=>{ complete=resolve; }),
+            stop:()=>cancelAnimationFrame(frame)
+        };
+    }
+
+    // Fast scans render immediately. For slower scans and the demo, move the
+    // actual canvas out of the closed dialog and carry it back at handoff.
     function startAssembly() {
         const status=document.querySelector('[data-status]');
         const stage=status.querySelector('[data-assembly]');
         if (!stage) return;
         const surface=get('[data-cortex]'), region=get('[data-brain-hit]');
-        let done=false, finish;
-        const timer=setTimeout(()=>{
+        let done=false, finish, preview;
+        function show() {
             stage.append(surface);
             renderer=brainRenderer(surface,0,region).catch(()=>null);
-            renderer.then(brain=>{
+            return renderer.then(brain=>{
                 if (done) return;
-                if (brain) finish=brain.beginAssembly(status);
-                else stage.hidden=true;
+                if (!brain) { stage.hidden=true; return; }
+                if (demoAssembly && !reduced.matches) preview=demoPreview(status);
+                finish=brain.beginAssembly(status);
             });
-        },135);
-        return success=>{
+        }
+        const opening=demoAssembly && !reduced.matches ? show() : null;
+        const timer=demoAssembly ? null : setTimeout(show,135);
+        return async success=>{
             if (done) return;
+            if (success && opening && !reduced.matches) {
+                await opening;
+                await preview?.ready();
+            }
             done=true;
             clearTimeout(timer);
+            preview?.stop();
             finish?.(success);
             if (surface.parentElement===stage) dialog.prepend(surface);
         };
@@ -7336,7 +7554,7 @@
     const finishAssembly=standalone ? startAssembly() : null;
     const sourceViews=new Map();
     let switching, activeSource, sourceSearch=location.search;
-    async function switchSource(link,fromHistory=false) {
+    async function switchSource(link,fromHistory=false,home=false) {
         const id=new URL(link.href).searchParams.get('source') || 'all';
         if (!/^(codex|claude|ollama|all)$/.test(id)) return;
         switching?.abort();
@@ -7349,7 +7567,8 @@
             if (!response.ok) throw new Error();
             const data=await response.json();
             if (signal.aborted || !dialog.open) return;
-            if (data?.source!==id) throw new Error();
+            const bounds=usagePeriod(data);
+            if (data?.source!==id || !bounds) throw new Error();
             const retained=releaseView();
             const hitPlane=get('[data-brain-hit]');
             const shell=template.cloneNode(true);
@@ -7365,15 +7584,16 @@
             sourceSearch=location.search;
             activeSource=id;
             root.dispatchEvent(new CustomEvent('usage-source',{detail:data}));
-            if (!render(data,retained)) throw new Error();
+            if (home) sourceViews.delete(id);
+            if (!render(data,retained,bounds)) throw new Error();
             if (!reduced.matches) {
                 for (const node of all('.usage-orbit,[data-wires],.usage-transport,.usage-context'))
                     node.animate([{opacity:0},{opacity:1}],{duration:480,easing:'ease-out'});
             }
-            get('[data-panel="filters"]').focus({preventScroll:true});
+            (get(home ? '[data-home]' : '[data-panel="filters"]')).focus({preventScroll:true});
         } catch {
             // A stale local snapshot may have been replaced by a rescan in a second tab.
-            if (!signal.aborted) location.replace(link.href);
+            if (!signal.aborted && !home) location.replace(link.href);
         } finally {
             link.removeAttribute?.('aria-busy');
             if (switching?.signal===signal) switching=null;
@@ -7398,11 +7618,13 @@
     }).then(response => {
         if (!response.ok) throw new Error('Usage unavailable');
         return response.json();
-    }).then(data => {
-        finishAssembly?.(!!data);
+    }).then(async data => {
+        const period=usagePeriod(data);
+        await finishAssembly?.(!!period);
+        if (!period) return unavailable(data === null ? '[data-empty]' : '[data-failed]');
         activeSource=data?.source;
         if (standalone && data?.source) root.dispatchEvent(new CustomEvent('usage-source',{detail:data}));
-        if (!render(data)) unavailable(data === null ? '[data-empty]' : '[data-failed]');
+        render(data,{},period);
     }).catch(() => {
         finishAssembly?.(false);
         unavailable('[data-failed]');

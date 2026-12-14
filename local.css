@@ -187,6 +187,8 @@ input, button { font: inherit }
 [data-tool-list] button:is(:hover,:focus-visible,[aria-pressed=true]) span { color:var(--tool) }
 [data-tool-list] button[aria-pressed=true] span { font-weight:700 }
 [data-standalone] dialog .usage-actions [data-panel=tools][aria-expanded=true] { color:var(--ink) }
+.codex-usage[data-standalone] dialog .usage-actions [data-home] { min-height:2.5rem }
+.codex-usage[data-standalone] dialog .usage-actions [data-home]:is(:hover,:focus-visible) { color:var(--ink) }
 @media (max-width: 430px) {
     .codex-usage[data-standalone] dialog .usage-actions { gap:0 }
     .codex-usage[data-standalone] dialog .usage-actions button { width:clamp(1.94rem,9.3vw,2.5rem) }
@@ -465,10 +467,37 @@ body > [data-status]:has([data-pending]:not([hidden])) {
         grid-template-columns:max-content minmax(0,1fr) max-content;
         column-gap:clamp(.45rem,4dvh - 1.65rem,1rem);
     }
+    .codex-usage[data-standalone] .usage-space [data-orbit="3"] .usage-nodes {
+        container:role-labels / inline-size;
+    }
     .codex-usage[data-standalone] dialog .usage-space [data-orbit="3"] .usage-pin {
+        /* Use the full slot before centering each absolutely positioned pin. */
+        width:max-content;
+        max-width:calc(100% / var(--n));
         font-size:.8rem;
         gap:.42rem;
         padding-inline:.48rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="3"] .usage-pin > b { flex-shrink:0 }
+    @container role-labels (max-width:28rem) {
+        .codex-usage[data-standalone] dialog .usage-space [data-orbit="3"] .usage-pin {
+            display:grid;
+            grid-template:"dot name" "dot value" / auto minmax(0,max-content);
+            align-content:center;
+            justify-content:center;
+            gap:.12rem .32rem;
+            padding-inline:.3rem;
+            line-height:1.04;
+        }
+        .codex-usage[data-standalone] dialog .usage-space [data-orbit="3"] .usage-pin[aria-pressed=true] {
+            grid-template:"dot name" / auto minmax(0,max-content);
+        }
+        .codex-usage[data-standalone] dialog .usage-space [data-orbit="3"] .usage-pin > i { grid-area:dot }
+        .codex-usage[data-standalone] dialog .usage-space [data-orbit="3"] .usage-pin > span { grid-area:name }
+        .codex-usage[data-standalone] dialog .usage-space [data-orbit="3"] .usage-pin[aria-pressed=false] > b {
+            grid-area:value;
+            font-size:.85em;
+        }
     }
     .codex-usage[data-standalone] .usage-space .usage-orbit[data-orbit="2"] {
         inset:auto 0 0; width:min(100%,36rem); margin-inline:auto; height:2.35rem;
