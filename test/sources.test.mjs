@@ -401,3 +401,44 @@ test('exposes an existing model-only split and preserves unattributed measured t
     assert.equal(combinedUsage({}),null);
     assert.equal(combinedUsage({codex:{date,tokens:1,days:{[date]:{tokens:1,models:{m:[2,0,0,0,0,0]}}}}}),null);
 });
+
+test('combined tool summaries retain independent provider totals and only in-range days', () => {
+    const source = (date,tools)=>({date,tokens:10,days:{[date]:{tokens:10,models:{m:[10,0,0,0,0,0]}}},tools});
+    const providers = {
+        codex:source('2026-03-11',{
+            totals:{Terminal:50,diagnostic:SECRET},
+            days:{
+                '2025-03-12':{Terminal:10},
+                '2025-03-13':{Terminal:15,raw:SECRET},
+                '2026-03-11':{Terminal:8},
+                '2026-03-12':{Terminal:4},
+            },
+            partial:true,
+            metadata:SECRET,
+        }),
+        claude:source('2026-03-12',{totals:{Terminal:9},days:{'2026-03-12':{Terminal:9}},partial:false}),
+        ollama:source('2025-03-12',{totals:{Terminal:2},days:{'2025-03-12':{Terminal:2}},partial:false}),
+    };
+    const before = structuredClone(providers);
+    const all = combinedUsage(providers);
+    assert.deepEqual(providers,before);
+    assert.equal(all.date,'2026-03-12');
+    assert.equal(Object.keys(all.days)[0],'2025-03-13');
+    assert.equal(all.tokens,30);
+    assert.equal(all.days['2026-03-11'].tokens,10);
+    assert.deepEqual(all.toolSources,{
+        codex:{totals:{Terminal:50},days:{'2025-03-13':{Terminal:15},'2026-03-11':{Terminal:8}},partial:true},
+        claude:{totals:{Terminal:9},days:{'2026-03-12':{Terminal:9}},partial:false},
+    });
+    assert.ok(!Object.hasOwn(all,'tools'));
+    assert.doesNotMatch(JSON.stringify(all.toolSources),new RegExp(SECRET));
+});
+
+test('combined omits toolSources when a provider has totals without any usable day buckets', () => {
+    const date = '2026-03-12';
+    const data = combinedUsage({
+        codex:{date,tokens:1,days:{[date]:{tokens:1}},tools:{totals:{Terminal:10},days:{},partial:true}},
+    });
+    assert.ok(!Object.hasOwn(data,'tools'));
+    assert.ok(!Object.hasOwn(data,'toolSources'));
+});

@@ -204,7 +204,7 @@ test('zoom out restores the inspected model instead of the first matching filter
         let layer=1, zoomLevel=1, parentLayer=null;
         const metric='tokens', baseline=null, filters=['p01','gpt-6.2-sol',null,null];
         const filtered={groups:filters.map(()=>new Map([['sample',10]]))};
-        const stop=()=>{}, paint=()=>{};
+        const stop=()=>{}, paint=()=>{}, updateRibbon=()=>{};
         ${zoom}
         return dir=>{zoom(dir);return [zoomLevel,layer,...filters]};
     `)();
@@ -270,7 +270,8 @@ test('moving the camera across two levels never creates an implicit filter', () 
     const step=new Function(`
         "use strict";
         let layer=0, zoomLevel=0, parentLayer=null, keepPivot=false;
-        const stop=()=>{},paint=()=>{},metric="tokens",baseline=null,filters=[null,null,null,null];
+        const stop=()=>{},paint=()=>{},updateRibbon=()=>{},metric="tokens",baseline=null,filters=[null,null,null,null];
+        const document={activeElement:null}, get=()=>({});
         const filtered={groups:filters.map(()=>new Map([['sample',10]]))};
         ${zoom}
         return dir=>{zoom(dir);return [zoomLevel,layer,...filters]};
@@ -699,4 +700,83 @@ test('reported inputs and outputs exclude uncategorized tokens and include reaso
     assert.deepEqual({...split(parts)},{input:944,output:156,unclassified:300});
     assert.deepEqual({...split(new Map([['uncategorized',300]]))},{input:null,output:null,unclassified:300});
     assert.deepEqual({...split(new Map())},{input:0,output:0,unclassified:0});
+});
+
+test('tool regions, daily cursor and period share use only confirmed counts in the same source', () => {
+    const activity=new Function(existing('toolActivity')+';return toolActivity;')();
+    const days=[undefined, {Terminal:8,Read:2}, {Terminal:12}, {Read:0}, {Read:1.5}, {Read:'3'}, {Read:5}];
+    const all=activity(days);
+    assert.deepEqual(all.values,[null,10,12,null,null,null,5]);
+    assert.deepEqual([...all.sums],[['Terminal',20],['Read',7]]);
+    assert.equal(all.count,27);
+    const read=activity(days,'Read');
+    assert.deepEqual(read.values,[null,2,null,null,null,null,5]);
+    assert.equal(read.peak,12, 'consistent brightness reference across tools');
+    assert.equal(read.count,7);
+    assert.equal(read.total,27);
+    assert.deepEqual(read.sums,all.sums);
+    assert.deepEqual(activity(days,'Missing').values,days.map(()=>null));
+});
+
+
+test('zoom previews a recorded branch instead of connecting unrelated global leaders', () => {
+    const branch=new Function(existing('strongestKey')+existing('networkBranch')+';return networkBranch;')();
+    const records=[{keys:['a','x'],value:5},{keys:['a','z'],value:1},{keys:['b','y'],value:4},
+        {keys:['c','y'],value:4},{keys:['a','z'],value:3}];
+    const groups=[new Map([['a',9],['b',4],['c',4]]),new Map([['y',8],['x',5],['z',4]])];
+    const scope={records,groups};
+    assert.deepEqual(branch(scope,NONE,null,0),[[0,'a']]);
+    assert.deepEqual(branch(scope,NONE,0,1),[[0,'a'],[1,'x']]);
+    assert.deepEqual(branch(scope,NONE,1,0),[[1,'y'],[0,'b']]);
+    assert.deepEqual(branch({records:[],groups:[new Map(),new Map()]},NONE,0,1),[]);
+});
+
+
+test('dense streams keep bounded junctions without flattening volume differences', () => {
+    const {ink,profile}=new Function(existing('streamInk')+existing('flowProfile')+
+        ';return {ink:streamInk,profile:flowProfile};')();
+    for (const device of [.78,1,1.35]) {
+        const demand=volume=>profile(Math.sqrt(volume/7350)).width;
+        const strong=ink(demand(5410),10,device,false);
+        const weak=ink(demand(220),1,device,false);
+        assert.ok(strong.width>4.5*weak.width && weak.width>=.3);
+        let last=0;
+        for (let i=0;i<=100;i++) {
+            const {width}=ink(demand(i*73.5),12,device,false);
+            assert.ok(width>=last && width<2.22);
+            last=width;
+        }
+        for (const count of [1,2.4,8,47,300]) {
+            const normal=ink(demand(7350),count,device,false);
+            const hub=ink(demand(7350),count,device,true);
+            assert.ok(hub.width<1.07 && hub.width<normal.width);
+            for (const signal of [hub,normal]) {
+                assert.ok(signal.strand<=.91 && signal.strand>0);
+                assert.ok(signal.base>0 && signal.base<=signal.crest && signal.crest<=1);
+                assert.ok(signal.joint*count<=1.00001);
+            }
+            assert.ok(hub.base*count<1.26);
+            assert.ok(normal.base*count<7);
+        }
+    }
+});
+
+
+test('reflected light follows measured vertices, selection and missing days', () => {
+    const lights=new Function(existing('cortexLights')+';return cortexLights;')();
+    const points=[[-.8,0,.4],[0,.4,.2],[.6,0,-.8],[.9,.8,.7]];
+    const anchors=new Map([['a',{active:new Set([0,1])}],['b',{active:new Set([2])}]]);
+    const nodes=[{key:'a',value:75,color:[1,0,0]},{key:'b',value:25,color:[0,1,0]}];
+    const scene=lights(nodes,anchors,points,100,null);
+    assert.equal(scene.length,2);
+    assert.deepEqual(scene[0].centre,[-.4,.2,(.4+.2)/2]);
+    assert.ok(scene[0].radius>scene[1].radius);
+    assert.deepEqual(scene[1].centre,points[2]);
+    assert.deepEqual(lights(nodes,anchors,points,100,'b'),[scene[1]]);
+    assert.deepEqual(lights(nodes,anchors,points,100,'missing'),[]);
+    assert.deepEqual(lights(nodes,anchors,points,0,null),[]);
+    assert.deepEqual(lights(nodes,new Map(),points,100,null),[]);
+    const crowd=Array.from({length:20},(_,i)=>({key:i,value:10}));
+    const mapped=new Map(crowd.map(({key})=>[key,{active:new Set([0])}]));
+    assert.equal(lights(crowd,mapped,points,200,null).length,4);
 });

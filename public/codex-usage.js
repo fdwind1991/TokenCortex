@@ -762,6 +762,45 @@
         return {points,outline,triangles,partition};
     }
 
+    function strongestKey(group) {
+        let key=null, maximum=0;
+        for (const [id,n] of group) if (id!=null && n>maximum) { key=id; maximum=n; }
+        return key;
+    }
+
+    // Camera navigation follows a measured branch without silently adding any filters.
+    function networkBranch(scope,filters,upper,layer) {
+        const parent=upper===null ? null : filters[upper] ?? strongestKey(scope.groups[upper]);
+        let targets=scope.groups[layer];
+        if (parent && !filters[upper] && !filters[layer]) {
+            targets=new Map();
+            for (const {keys,value} of scope.records) if (keys[upper]===parent && keys[layer]!=null) {
+                targets.set(keys[layer],(targets.get(keys[layer])||0)+value);
+            }
+        }
+        const key=filters[layer] ?? strongestKey(targets);
+        return [[upper,parent],[layer,key]].filter(([,id])=>id!=null);
+    }
+
+    // Tool calls are observations in a source's own calendar, independent of token filters.
+    function toolActivity(buckets,focus=null) {
+        const sums=new Map();
+        let total=0, peak=0;
+        const values=buckets.map(day=>{
+            let count=0, selected=0;
+            for (const [name,n] of Object.entries(day ?? {})) {
+                if (!Number.isSafeInteger(n) || n<=0) continue;
+                sums.set(name,(sums.get(name) ?? 0)+n);
+                count+=n;
+                if (name===focus) selected=n;
+            }
+            total+=count;
+            peak=Math.max(peak,count);
+            return (focus ? selected : count) || null;
+        });
+        return {sums,values,total,peak,count:focus ? sums.get(focus) ?? 0 : total};
+    }
+
     function recordedSplit(groups) {
         const value=key=>groups.get(key) ?? 0;
         const input=value('freshInput')+value('cacheRead')+value('cacheWrite');
@@ -1107,6 +1146,45 @@
         };
     }
 
+    // Cap the painted radius independently of the volume-driven speed and
+    // energy. A collapsed Projects port can feed dozens of sources at once.
+    function streamInk(span,count,device,grouped) {
+        const lanes=Math.max(1,count);
+        const size=Math.min(1.05,device);
+        const width=Math.max(.31,2.65*size*Math.tanh(span/5.3))*(grouped ? .48 : 1);
+        // Share one stroke at the junction, then let individual wave fronts
+        // brighten as they separate. Never drop or resample a measured pair.
+        const base=(grouped ? .4 : 1)/(1+(lanes-1)*(grouped ? .32 : .145));
+        return {
+            width,
+            strand:Math.max(.32,Math.min(.86*size,width/Math.sqrt(lanes))),
+            joint:(grouped ? .58 : 1)/lanes,
+            base,
+            crest:Math.min(1,base+(grouped ? .65 : 1.6)/Math.sqrt(lanes))
+        };
+    }
+
+    // Four local lights keep shading independent of how many labels happen
+    // to fit on screen. Only vertices that carry this reading can emit light.
+    function cortexLights(nodes,anchors,points,total,selected) {
+        const lights=[];
+        if (!(total>0)) return lights;
+        for (const {key,value,color} of nodes) {
+            if (!(value>0) || selected!=null && selected!==key) continue;
+            const ids=anchors.get(key)?.active;
+            if (!ids?.size) continue;
+            const centre=[0,0,0];
+            for (const id of ids) {
+                for (let i=0;i<3;i++) centre[i]+=points[id][i];
+            }
+            for (let i=0;i<3;i++) centre[i]/=ids.size;
+            const weight=Math.sqrt(Math.min(1,value/total));
+            lights.push({key,centre,color,weight,radius:.52+.58*weight});
+            if (lights.length===4) break;
+        }
+        return lights;
+    }
+
     async function brainRenderer(surface,weekday,region=surface) {
         const gl = surface.getContext('webgl',{alpha:true,antialias:true,depth:false});
         if (!gl) return null;
@@ -1141,6 +1219,7 @@
             uniform float progress, ratio, ambientTime, living, morph, flowAmount, pointQuality, yearMix;
             uniform mediump float paper;
             uniform float charge;
+            uniform vec4 lamp[4], radiance[4];
             uniform vec2 assembly;
             attribute float firing;
             varying mediump vec4 stream;
@@ -1240,6 +1319,35 @@
                 }
                 float flash=clamp(.21*reservoir+.92*impulse,0.,1.);
                 vec3 tint=mix(tone.rgb,vec3(.99),min(1.,shine+flash*(1.-paper)));
+                // Diffuse spill is evaluated on the anatomy in object space.
+                // The grazing reflection follows the camera, so the back of a
+                // lobe can be in shadow even if it overlaps a lit one on screen.
+                if (morph<1. && yearMix<1. && assembly.x<1.) {
+                    vec3 field=vec3(0.);
+                    float light=0.;
+                    for (int i=0;i<4;i++) {
+                        vec3 delta=pos-lamp[i].xyz;
+                        float falloff=max(0.,1.-dot(delta,delta)*lamp[i].w);
+                        float beam=falloff*falloff*radiance[i].a;
+                        field+=beam*radiance[i].rgb;
+                        light+=beam;
+                    }
+                    float facing=.48+.52*depth;
+                    float rim=1.-smoothstep(.0,.48,abs(p.z-.12));
+                    float surfaceLight=clamp(light*(facing+.22*rim),0.,1.);
+                    float response=(1.-morph)*(1.-yearMix)*(1.-assembly.x);
+                    bool shell=shape<.5 || (phase == -1. && before.a>.06 && before.a<.25 && before.a==after.a);
+                    if (shell) {
+                        float shade=mix(.37,.54,paper)+surfaceLight*mix(1.34,.83,paper);
+                        alpha*=mix(1.,shade,response);
+                        tint=mix(tint,field/max(.001,light),response*min(.89,2.1*surfaceLight));
+                    } else {
+                        float reflection=response*activity*surfaceLight;
+                        tint=mix(tint,field/max(.001,light),.17*reflection);
+                        tint+=vec3(.16,.18,.21)*rim*reflection*(1.-paper);
+                        energy+=.38*reflection;
+                    }
+                }
                 pigment=vec4(tint*(1.-.3*flash*paper),alpha);
                 gl_Position = vec4(xy,0.,1.);
                 float size = 6.+depth*4.+wave*8.+jewel*(7.+drift*2.)+glow*4.;
@@ -1289,19 +1397,25 @@
             uniform mediump float paper;
             void main() {
                 if (shape>2.5) {
+                    if (shape>3.5) {
+                        float falloff=max(0.,1.-dot(stream.yz,stream.yz));
+                        float a=pigment.a*falloff*falloff*falloff;
+                        gl_FragColor=vec4(pigment.rgb*a,a);
+                        return;
+                    }
                     float d=abs(stream.x), u=fract(stream.y+.1);
                     float peak=(1.-smoothstep(.01,.095,abs(u-.1)))*stream.w;
                     float tail=smoothstep(.02,.1,u)*(1.-smoothstep(.1,.56,u))*stream.w;
                     // A dense moving core and a softer, wider bow at the front
                     // of the wave. In light mode preserve a coloured ink edge.
-                    float width=stream.z*(1.+.32*peak+.16*tail+(1.45-.37*energy)*energy);
+                    float width=stream.z*(1.+.10*peak+.045*tail+.23*energy);
                     float line=1.-smoothstep(width-.5,width+.5,d);
                     float core=1.-smoothstep(.0,.69*width+.48,d);
-                    float halo=1.-smoothstep(.0,stream.z*5.+2.5,d);
+                    float halo=1.-smoothstep(.0,stream.z*3.1+1.6,d);
                     float ridge=smoothstep(.35,.7,width)*(1.-smoothstep(.0,.33*width+.18,abs(d-.74*width)));
                     float shine=min(1.,.51*tail+.93*peak+1.35*energy);
-                    float a=line*(.55+.28*core+.21*shine)+halo*halo*(.14+.62*shine+.5*energy);
-                    vec3 ink=mix(pigment.rgb,vec3(.99),min(.99,core*(.13+1.25*shine)+.26*ridge*shine)*(1.-.39*paper));
+                    float a=line*(.65+.22*core+.15*shine)+halo*halo*(.11+.30*shine+.19*energy);
+                    vec3 ink=mix(pigment.rgb,vec3(.99),min(.86,core*(.09+.82*shine)+.16*ridge*shine)*(1.-.39*paper));
                     a=clamp(a,0.,1.)*pigment.a;
                     gl_FragColor=vec4(ink*a,a);
                     return;
@@ -1358,7 +1472,7 @@
         function returningFromYear(returning) {
             if (dialog.classList.toggle('is-year-return',returning)!==region.inert) region.inert=returning;
         }
-        const scales=[1,1.17,1.49,1.71];
+        const scales=[1,1.17,1.34,1.71];
         const clamp=(n,lo,hi) => Math.max(lo,Math.min(hi,n));
         const transparent = [0,0,0,0];
         const noChart = [.5,.5,0];
@@ -1402,12 +1516,12 @@
         }
 
         function aim(now,active) {
-            const scale=scales[level];
+            const scale=dialog.classList.contains('is-inspecting') ? Math.min(scales[level],1.17) : scales[level];
             const [x,y,z]=centroid ?? [0,0,0];
             const yawOffset=level && centroid ? clamp(x*.26-z*.10,-.28,.28) : 0;
             const pitchOffset=level && centroid ? clamp(-y*.31,-.23,.23) : 0;
             const [u,v]=projected([x,y,z],yaw+yawOffset,pitch+pitchOffset);
-            const nudge=level ? [.0,.32,.73,.92][level] : 0;
+            const nudge=scale<=1.17 ? (level ? .32 : 0) : [.0,.32,.73,.92][level];
             const goal=[clamp(-u*scale*nudge,-.72,.72),clamp(-v*scale*nudge,-.58,.58),scale,yawOffset,pitchOffset];
             const ease=active && lastRigAt ? 1-Math.exp(-Math.min(now-lastRigAt,45)/142) : 1;
             lastRigAt=now;
@@ -1513,6 +1627,83 @@
             const slots=vertexSlots.get(id);
             if (slots) for (const slot of slots) signals[slot]=Math.max(signals[slot],strength);
         }
+        const lampUniform=uniform('lamp[0]'), radianceUniform=uniform('radiance[0]');
+        const lamp=new Float32Array(16), radiance=new Float32Array(16);
+        const startLamp=new Float32Array(16), startRadiance=new Float32Array(16);
+        const pool=Array.from({length:4},()=>({key:null,light:null,peak:0,tip:null,response:0}));
+        const spill=new Float32Array(4*6*stride);
+        const corners=[-1,-1,1,-1,1,1,-1,-1,1,1,-1,1];
+        function lightScene(sources) {
+            if (journey) {
+                startLamp.set(lamp);
+                startRadiance.set(radiance);
+            }
+            // Keep the same emitter through ranking changes. Unused slots fade in place.
+            for (const slot of pool) slot.light=sources.find(item=>item.key===slot.key);
+            for (const item of sources) {
+                if (pool.some(slot=>slot.light===item)) continue;
+                const slot=pool.find(slot=>!slot.light);
+                slot.light=item;
+                slot.key=item.key;
+                slot.response=0;
+            }
+        }
+        function illuminate(elapsed,active) {
+            const blend=active ? 1-Math.exp(-elapsed/140) : 1;
+            const phase=journey ? paintedProgress : blend;
+            const sourceLamp=journey ? startLamp : lamp;
+            const sourceRGB=journey ? startRadiance : radiance;
+            const show=(1-paintedMorph)*(1-yearMix);
+            const paper=lastBase[0]<.5;
+            let written=0;
+            for (let i=0;i<4;i++) {
+                const slot=pool[i], target=slot.light, k=i*4;
+                slot.response=active ? slot.response+(slot.peak-slot.response)*(1-Math.exp(-elapsed/78)) : 0;
+                // The brightest contact nudges the reflection in object space.
+                // Playback already interpolates whole regions between readings.
+                const pull=active && !journey ? .15*slot.peak : 0;
+                slot.peak=0;
+                const amplitude=target ? (.52+.48*target.weight)*(.44+.56*luminance)*
+                    (.84+.56*slot.response) : 0;
+                const fade=sourceRGB[k+3]<.002 ? 1 : phase;
+                if (target) {
+                    for (let j=0;j<3;j++) {
+                        const centre=target.centre[j];
+                        const aim=pull ? centre+(slot.tip[j]-centre)*pull : centre;
+                        lamp[k+j]=sourceLamp[k+j]+(aim-sourceLamp[k+j])*fade;
+                        radiance[k+j]=sourceRGB[k+j]+(target.color[j]-sourceRGB[k+j])*fade;
+                    }
+                    lamp[k+3]=sourceLamp[k+3]+(1/(target.radius*target.radius)-sourceLamp[k+3])*fade;
+                }
+                radiance[k+3]=sourceRGB[k+3]+(amplitude-sourceRGB[k+3])*phase;
+                if (show*radiance[k+3]<.002) continue;
+                // Cast a soft pool behind the same projected centre, across the
+                // full canvas so there is no rectangular cutoff at the brain.
+                const [u,v,z]=projected(lamp.subarray(k,k+3),viewYaw,viewPitch);
+                const x=viewport[0]+viewport[2]*(1+viewCamera[0]+viewCamera[2]*u)/2;
+                const y=viewport[1]+viewport[3]*(1+viewCamera[1]+viewCamera[2]*v)/2;
+                const radius=Math.min(viewport[2],viewport[3])*(.48+.23/Math.sqrt(lamp[k+3]));
+                const amount=show*radiance[k+3]*(paper ? .089 : .175)*clamp(.85+.45*z,.48,1);
+                for (let j=0;j<corners.length;j+=2) {
+                    spill[written]=2*(x+radius*corners[j])/pixelWidth-1;
+                    spill[written+1]=2*(y+radius*corners[j+1])/pixelHeight-1;
+                    for (let c=0;c<3;c++) spill[written+3+c]=radiance[k+c];
+                    spill[written+6]=amount;
+                    spill[written+7]=corners[j];
+                    spill[written+8]=corners[j+1];
+                    written+=stride;
+                }
+            }
+            gl.uniform4fv(lampUniform,lamp);
+            gl.uniform4fv(radianceUniform,radiance);
+            if (!written) return;
+            // Reuse the reserved tail of the stream buffer before its route upload.
+            gl.bufferSubData(gl.ARRAY_BUFFER,routeOffset*stride*4,spill.subarray(0,written));
+            gl.viewport(0,0,pixelWidth,pixelHeight);
+            gl.uniform1f(shape,4);
+            gl.drawArrays(gl.TRIANGLES,routeOffset,written/stride);
+            gl.viewport(...viewport);
+        }
         function drawCurrents(elapsed,active) {
             signals.fill(0,0,routeOffset);
             let written=0;
@@ -1537,7 +1728,14 @@
                     const lit=!pulse.pairs || pulse.pairs.some(({source,sink})=>
                         !source.distant && !sink.distant && source.lit && sink.lit);
                     pulse.focus+=(Number(lit)-pulse.focus)*blend;
-                    charge+=pulse.focus*waveLevel(pulse.clock,.502);
+                    const reflected=pulse.focus*waveLevel(pulse.clock,.502);
+                    charge+=reflected;
+                    if (reflected>0) for (const slot of pool) {
+                        if (slot.key===pulse.region && reflected>slot.peak) {
+                            slot.peak=reflected;
+                            slot.tip=points[pulse.id];
+                        }
+                    }
                 }
                 // Only a soft reflection of local activity reaches the whole mesh.
                 charge/=Math.max(1,layout.pulses.size);
@@ -1573,7 +1771,6 @@
                         });
                     }
                     const pitch=(vertical ? 73 : 171)*device/density;
-                    const width=device*span;
                     const rgb=edge.rgb;
                     // A larger trunk separates sooner into a wider fan. Its ends
                     // rotate with the exact vertices that already carry this activity.
@@ -1599,6 +1796,8 @@
                         branches.push({id,x,y,visibility,lane});
                     }
                     if (!branches.length) continue;
+                    const ink=streamInk(span,count,device,pin.rest);
+                    const {width,strand}=ink;
                     const reach=nearest*(.72-.42*power);
                     const forkX=vertical ? x0 : x0+sign*reach;
                     const forkY=vertical ? y0+sign*reach : y0;
@@ -1611,12 +1810,11 @@
                     const extension=sign*overlap;
                     ribbon(x0,y0,forkX+(vertical?0:extension),forkY+(vertical?extension:0),segments,width,width*split,null,Math.min(1,count));
                     branches.sort((a,b)=>vertical ? a.x-b.x : a.y-b.y);
-                    const strand=Math.max(.5*device,width/Math.sqrt(Math.max(1,count)));
                     let position=0;
                     for (const {id,x,y,visibility,lane} of branches) {
                         const spread=width*split*((2*position+visibility)/count-1);
                         position+=visibility;
-                        ribbon(forkX+(vertical?spread:0),forkY+(vertical?0:spread),x,y,twigs,strand,(.36+.45*power)*device,id,visibility,lane);
+                        ribbon(forkX+(vertical?spread:0),forkY+(vertical?0:spread),x,y,twigs,strand,(.31+.25*power)*Math.min(1.1,device),id,visibility,lane);
                     }
 
                     function ribbon(ax,ay,bx,by,steps,startWidth,endWidth,vertex,visibility=1,lane=null) {
@@ -1661,19 +1859,23 @@
                                 for (const pulse of route) surge=Math.max(surge,pulse.focus*waveLevel(pulse.clock,at,.46));
                             } else surge=focus*waveLevel(lane.clock,at,.46);
                             surge*=force;
-                            const extent=taper*5.2+3;
+                            const extent=taper*3.3+2;
                             const norm=extent/Math.max(.001,Math.hypot(vx,vy));
                             const remaining=(trunk ? reach-distance : -distance)/pitch;
                             // The slower crest passes the split continuously. The
                             // finer packets resolve separately as the fibres fan out.
-                            const detail=trunk ? 1 : Math.min(1,distance/Math.max(8,overlap*2));
+                            const detail=trunk ? 1 : Math.min(1,distance/Math.max(14,overlap*2.7));
+                            const opening=detail*detail*(3-2*detail);
+                            const exposure=trunk ? (pin.rest ? .64 : 1) :
+                                ink.joint+opening*(ink.base+surge*(ink.crest-ink.base)-ink.joint);
+                            const coverage=exposure*visibility*feather*opacity*alpha*(.2+.8*focus)*Math.min(1,immersion+.52*surge);
                             for (let side=-1;side<=1;side+=2) {
                                 const a=written;
                                 routeStrip[a]=2*(samples[k]-side*vy*norm)/fullWidth-1;
                                 routeStrip[a+1]=1-2*(samples[k+1]+side*vx*norm)/fullHeight;
                                 routeStrip[a+2]=side*extent;
                                 for (let c=0;c<3;c++) routeStrip[a+3+c]=rgb[c]+(tint[c]-rgb[c])*tintMix;
-                                routeStrip[a+6]=visibility*feather*opacity*alpha*(.2+.8*focus)*Math.min(1,immersion+.52*surge);
+                                routeStrip[a+6]=coverage;
                                 routeStrip[a+7]=phase+sign*remaining;
                                 routeStrip[a+8]=taper;
                                 // Keep carrier shimmer subordinate to the single
@@ -1690,6 +1892,7 @@
                     }
                 }
             }
+            illuminate(elapsed,active);
             gl.uniform1f(chargeUniform,envelope*charge);
             if (!flowing) return;
             const start=routeOffset*stride*4;
@@ -1936,10 +2139,11 @@
             const clamp=value => Math.max(0,Math.min(1,value));
             let settling=false;
             const layout=journey && journey.phase<.5 ? journey.layout : lastLayout;
-            for (const [key,{nearby,distances}] of layout.anchors) {
+            for (const [key,{nearby,distances,active}] of layout.anchors) {
                 const shared=layout.contacts?.get(key);
+                const tips=key===focusKey && String(key).startsWith('tool:') && active?.size ? active : nearby;
                 let score=-Infinity, anchor, marker, opacity=1;
-                for (const seed of shared || nearby) {
+                for (const seed of shared || tips) {
                     const lane=shared && layout.pulses.get(seed);
                     const i=lane ? (lane.mix<.5 ? lane.previous : lane.id) : seed;
                     const point=project(points[i]);
@@ -2140,6 +2344,8 @@
             previousBars=new Map([...bars].map(([key]) => [key,barAt(key,progress)]));
             const leading=lastNodes.filter(node => node.value>0)
                 .sort((a,b) => b.value-a.value || String(a.key).localeCompare(String(b.key))).slice(0,5);
+            const emitters=selected==null ? leading : lastNodes.filter(node=>node.key===selected);
+            lightScene(cortexLights(emitters,lastLayout.anchors,points,total,selected));
             bars=new Map(leading.map((node,i) => [node.key,{
                 x:.06+.88*node.value/leading[0].value,
                 y:(i+.5)/leading.length
@@ -2503,7 +2709,7 @@
         const currentLink=readLink();
         let selected=linkedDay(currentLink);
         const stacked=data.source==='all' && !currentLink;
-        let view='brain', layer=stacked ? 1 : 0, depth=false, zoomPreview=null;
+        let view='brain', layer=stacked ? 1 : 0, depth=false, zoomPreview=null, branch=[];
         let filterOpener, chartOrigin, keepPivot=false;
         const share=get('[data-share]'), handoff=get('[data-handoff]');
         let windowStart, windowEnd, period, readings, peakDay, measured, playback, whole=stacked;
@@ -2520,17 +2726,19 @@
             return dim<0 ? 'var(--iris)' : hue(dim,filters[dim]);
         };
         const transition = (el,show) => {
+            if (!show && el.hidden) { el.inert=true; return; }
             if (show===!el.hidden && el.inert===!show) return;
             el.inert=!show;
             const prev = el.getAnimations().filter(a => a.id==='usage-swap');
             const from = el.hidden ? 0 : Number(getComputedStyle(el).opacity);
+            const transform=prev.length ? getComputedStyle(el).transform : null;
             prev.forEach(a => a.cancel());
             if (!motion() || !visible()) { el.hidden=!show; return; }
             el.hidden=false;
             // Moving the interaction plane would offset 3D picking from the GPU projection.
             const fixed=view==='year' && el.matches('.usage-sheet,.usage-year,[data-scene]');
-            const a = el.animate([{opacity:from,transform:fixed?'none':'translateY('+(1-from)*6+'px)'},{opacity:+show,transform:show||fixed?'none':'translateY(-5px)'}],
-                {id:'usage-swap',duration:show?350:215,easing:'cubic-bezier(.2,.72,.24,1)'});
+            const a = el.animate([{opacity:from,transform:fixed?'none':transform || 'translateY('+(1-from)*6+'px)'},{opacity:+show,transform:show||fixed?'none':'translateY(-5px)'}],
+                {id:'usage-swap',duration:(show?300:175)*Math.max(.35,Math.abs(+show-from)),easing:'cubic-bezier(.2,.72,.24,1)'});
             a.onfinish=() => { el.hidden=el.inert; };
         };
         // Stable labels and the projected flow use the same project / model / token tuples
@@ -2824,6 +3032,16 @@
         }
         function followPose(next) {
             pose=next;
+            if (view==='tools') {
+                const marker=get('[data-tool-marker]');
+                const point=inspectedTool && pose.get(toolKey(inspectedTool));
+                marker.hidden=!point;
+                if (point) {
+                    marker.style.left=point.x*100+'%';
+                    marker.style.top=point.y*100+'%';
+                }
+                return;
+            }
             if (chart || view!=='brain'|| !geometry) return;
             const {left,top,w,h}=geometry;
             for (const [key,marker] of anchors) {
@@ -2876,7 +3094,10 @@
         function showChart(dim) {
             stop();
             const entering=!chart;
-            if (entering) chartOrigin={layer,parentLayer,filters:filters.slice()};
+            if (entering) {
+                chartOpener=rails[dim].querySelector('[data-expand]');
+                chartOrigin={layer,parentLayer,filters:filters.slice()};
+            }
             layer=dim;
             parentLayer=null;
             chart=true;
@@ -2893,22 +3114,37 @@
             if (entering) get('.usage-inspect [data-return]').focus({preventScroll:true});
         }
         const panelTrail=[];
+        let panelOpener, chartOpener, chartScroll=0;
+        function usingToolCounts() {
+            return view==='tools' || view==='year' && panelTrail.at(-1)?.name==='tools';
+        }
+        function usable(node) {
+            return node?.isConnected && !node.disabled && !node.closest('[hidden],[inert]') && node.getClientRects().length;
+        }
         function panel(name,overview=false) {
             traceRoute();
             const sheet=get('.usage-sheet');
+            const wasCalls=usingToolCounts();
             if (overview) panelTrail.length=0;
-            const restore=!overview && name==='brain' && view!=='brain' ? panelTrail.pop() : null;
-            if (restore) name=restore.name;
-            else if (!overview && view!=='brain' && name!=='brain' && view!==name) {
-                const earlier=panelTrail.findIndex(pane=>pane.name===name);
-                if (earlier!==-1) panelTrail.splice(earlier);
-                else panelTrail.push({name:view,top:get('[data-pane="'+view+'"]').scrollTop,trigger:document.activeElement});
+            let restore=null;
+            if (!overview && view!=='brain') {
+                if (name==='brain') restore=panelTrail.pop();
+                else if (view!==name) {
+                    const earlier=panelTrail.findIndex(pane=>pane.name===name);
+                    if (earlier!==-1) [restore]=panelTrail.splice(earlier);
+                    else panelTrail.push({name:view,top:get('[data-pane="'+view+'"]').scrollTop,trigger:document.activeElement});
+                }
+            } else if (view==='brain' && name!=='brain') {
+                panelOpener=zoomLevel===3 && name==='details' ? get('[data-zoom="1"]') : get('[data-panel="'+name+'"]');
             }
+            if (restore) name=restore.name;
+            if (!custom.hidden) closeDates();
             const back=name==='brain';
             stop();
             const previous=view;
             if (name!=='brain') showWindowNotice('');
-            if (name==='filters') filterOpener=document.activeElement;
+            if (name==='filters' && !restore) filterOpener=document.activeElement;
+            if (chart && previous==='brain' && !back) chartScroll=get('[data-table]').scrollTop;
             const returningToChart=!overview && back && previous!=='brain' && chart;
             if (chart && back && !returningToChart) {
                 chart=false;
@@ -2919,9 +3155,9 @@
                 space.classList.remove('has-chart','inspects-roles');
                 get('.usage-canvas-tools').inert=false;
                 for (const rail of rails) rail.inert=false;
-                transition(get('.usage-inspect'),false);
             }
             if (back && zoomLevel===3) zoomLevel=2;
+            if (previous==='tools') brain?.traceRoute(null);
             view=name;
             calendarPanel(previous,name);
             get('.usage-transport').inert=name==='year';
@@ -2929,7 +3165,25 @@
             dialog.classList.toggle('is-inspecting',['details','lens','tools'].includes(name));
             dialog.classList.toggle('covers-network',!back && !dialog.classList.contains('is-inspecting'));
             if (name==='lens') setupComparison();
-            space.inert=!back;
+            const tools=name==='tools';
+            space.inert=!back && !tools;
+            const onChart=back && chart;
+            space.classList.toggle('has-chart',onChart);
+            for (const rail of rails) rail.inert=!back || chart;
+            get('.usage-canvas-tools').inert=!back || chart;
+            transition(get('.usage-inspect'),onChart);
+            dialog.classList.toggle('shows-tools',tools);
+            if (!tools) get('[data-tool-marker]').hidden=true;
+            const calls=usingToolCounts();
+            if (calls!==wasCalls) {
+                dialog.classList.toggle('shows-calls',calls);
+                get('[data-tool-metrics]').hidden=!calls;
+                get('[data-usage-metrics]').hidden=calls;
+                scrubber.toggleAttribute('data-tool-slider',calls);
+                get('[data-peak]').toggleAttribute('data-tool-peak',calls);
+                if (!calls) scrubber.setAttribute('aria-label','Select a day in the chart');
+                syncToolWindow();
+            }
             // Keep the active filters available when looking at their breakdown.
             get('.usage-scope').inert=!back && name!=='filters';
             if (!back) sheet.classList.toggle('is-calendar',name==='year');
@@ -2939,17 +3193,23 @@
                 text(get('[data-caption]'),trigger.getAttribute('aria-label') && name!=='year' ? trigger.getAttribute('aria-label') : name==='year' ? copy('calendar') : trigger.textContent.trim());
                 for (const pane of all('[data-pane]')) {
                     transition(pane,pane.dataset.pane===name);
-                    pane.scrollTop=restore && restore.name===pane.dataset.pane ? restore.top : 0;
+                    if (pane.dataset.pane===name) pane.scrollTop=restore?.top ?? 0;
                 }
                 if (name==='year') focusCalendarPreview();
                 else sheet.querySelector('[data-return]').focus({preventScroll:true});
             } else {
-                const focus=returningToChart && previous!=='year' ? get('.usage-inspect [data-return]') : previous==='brain' ? rails[layer].querySelector('[data-expand]') : get('[data-panel="'+previous+'"]');
-                const opener=previous==='filters' && filterOpener?.isConnected && filterOpener.getClientRects().length && !filterOpener.closest('[inert]') ? filterOpener : focus;
+                const origin=previous==='filters' ? filterOpener :
+                    returningToChart ? get('.usage-inspect [data-return]') :
+                    previous==='brain' ? chartOpener : panelOpener;
+                const fallback=get('[data-panel="'+previous+'"]');
+                const opener=usable(origin) ? origin : usable(fallback) ? fallback : cortex;
                 opener.focus({preventScroll:true});
             }
             paint();
-            if (restore && restore.trigger?.isConnected && !restore.trigger.closest('[hidden],[inert]')) {
+            if (returningToChart) get('[data-table]').scrollTop=chartScroll;
+            if (back && panelOpener===get('[data-zoom="1"]') && usable(panelOpener)) panelOpener.focus({preventScroll:true});
+            if (back) panelOpener=null;
+            if (restore && usable(restore.trigger)) {
                 restore.trigger.focus({preventScroll:true});
             }
         }
@@ -3022,6 +3282,7 @@
         }
         // Keep row identity, keyboard focus and the previous transform through a reordering.
         function inspect() {
+            if (usingToolCounts()) return presentScene(renderTools());
             const totals=comparison.groups[layer];
             const incompleteRoles=!!comparison.roleGaps.size || layer===3 && comparison.records.some(({keys})=>keys[3]==null);
             roleColumns.hidden=layer!==3 || !chart;
@@ -3082,8 +3343,11 @@
             text(el,note);
             focusScroll=false;
             const unit=pathUnit(whole ? context.tokens : periodVolume,true,pathBudget());
-            projection=projectScene(nodes,focused,unit);
-            const top=projection.ordinary ? nodes.slice(0,5) : [...projection.items].sort((a,b)=>b.value-a.value).slice(0,5);
+            presentScene(projectScene(nodes,focused,unit));
+        }
+        function presentScene(scene) {
+            projection=scene;
+            const top=[...scene.items].sort((a,b)=>b.value-a.value).slice(0,5);
             if (space.classList.contains('is-fallback')) {
                 const anchors=new Map();
                 for (const [i,el] of [...get('[data-fallback]').children].entries()) {
@@ -3095,7 +3359,7 @@
                     el.style.setProperty('--pin',projection.ordinary ? hue(layer,item.key) : item.swatch.style.color);
                     el.style.setProperty('--portion',item.value/top[0].value);
                     el.style.top=y*100+'%';
-                    text(el,projection.ordinary ? item.label+' · '+percentage.format(item.value/comparison.tokens) : item.label);
+                    text(el,projection.ordinary ? shortLabel(layer,item.key)+' · '+percentage.format(item.value/comparison.tokens) : item.label);
                     el.onclick=item.activate;
                     anchors.set(item.key,{x,y});
                 }
@@ -3105,9 +3369,9 @@
                 const node=top[i];
                 el.hidden=!node;
                 if (!node) return;
-                text(el,projection.ordinary ? node.label+' · '+percentage.format(node.value/comparison.tokens) : node.label);
+                text(el,projection.ordinary ? shortLabel(layer,node.key)+' · '+percentage.format(node.value/comparison.tokens) : node.label);
                 el.style.top=(i+.5)*100/top.length+'%';
-                el.style.color=hue(layer,node.key);
+                el.style.color=node.swatch.style.color;
             });
             if (view==='details') showDetails();
             const annual=view==='year' && depth;
@@ -3136,7 +3400,7 @@
             }
             if (brain) {
                 brain.run(motion());
-                brain.chart(chart);
+                brain.chart(chart && view==='brain');
                 if (!playback?.primed) {
                     const counts=loadScene(projection);
                     if (view==='details') updateLegend(counts);
@@ -3251,8 +3515,9 @@
         }
         function projectScene(nodes,focus,unit,stats=current,scope=filtered,distribution=comparison) {
             // The chart is always the recorded token breakdown. Other modes never allocate global time to a project.
-            const ordinary=chart || metric==='tokens' && !baseline;
-            const mode=chart?'tokens':metric;
+            const asChart=chart && view==='brain';
+            const ordinary=asChart || metric==='tokens' && !baseline;
+            const mode=asChart?'tokens':metric;
             const volume=ordinary ? distribution.tokens : stats.metrics[mode];
             const global=globalModes.has(mode);
             const items=[];
@@ -3316,7 +3581,7 @@
             }
             const active=ordinary ? focus ?? (nodes.some(n=>n.key===zoomPreview) ? zoomPreview : null) : null;
             return {items,total,mode,ordinary,options:{unit:lineUnit,focusKey:active,zoom:zoomLevel,keepPivot,
-                anchorKey:global?'all':active ?? focus ?? filters.find(Boolean) ?? null,intensity,directions,compare:!!baseline&&!chart}};
+                anchorKey:global?'all':active ?? focus ?? filters.find(Boolean) ?? null,intensity,directions,compare:!!baseline&&!asChart}};
         }
         function loadScene(scene,sweep=false) {
             const nodes=scene.items.slice().sort((a,b)=>a.key.localeCompare(b.key));
@@ -3324,8 +3589,13 @@
         }
         function prepareSegment(segment) {
             const next=period[segment+1];
-            if (!next || !brain || !motion() || view!=='brain') return;
+            if (!next || !brain || !motion() || !['brain','tools'].includes(view)) return;
             const index=(next.stamp-first)/dayMs;
+            if (view==='tools') {
+                loadScene(toolScene(toolActivity([toolHistory[index]],inspectedTool)),true);
+                playback.primed=true;
+                return;
+            }
             const scope=perDay[index];
             const dist=filters[layer] ? aggregate([next],noOwn()) : scope;
             const stats=layer===0 ? dailyStats[index] : networkStats([next],scope,layer,filters.some(Boolean));
@@ -3384,6 +3654,9 @@
             space.dataset.depth=zoomLevel;
             get('[data-zoom="-1"]').disabled=zoomLevel===0;
             get('[data-zoom="1"]').disabled=zoomLevel>=3 || (!filtered.tokens && !active);
+            const deeper=get('[data-zoom="1"]');
+            text(deeper,zoomLevel===2?'↗':'+');
+            deeper.setAttribute('aria-label',['Focus on a cluster','Explore connections','Open details','Open details'][zoomLevel]);
             for (const button of all('[data-zoom]')) button.title=button.getAttribute('aria-label')+' · '+copy('networkZoom')+' '+(zoomLevel+1)+'/4';
             if (view!=='lens') return;
             for (const el of all('[data-mode]')) {
@@ -3418,13 +3691,13 @@
             for (const el of all('[data-detail-row]')) el.setAttribute('aria-pressed',String(row?.id===el.dataset.detailRow));
             applyDetailPreview();
         }
-        function clearDetailPreview() {
+        function clearDetailPreview(restoreFocus=false) {
             if (!detailArmed && !detailHover && !detailFocus) return false;
             const id=detailArmed?.id;
             const previewHadFocus=get('[data-route-preview]').contains(document.activeElement);
             detailHover=detailFocus=null;
             detailPreview();
-            if (id && view==='details' && previewHadFocus) {
+            if (id && view==='details' && (previewHadFocus || restoreFocus)) {
                 all('[data-detail-row]').find(el=>el.dataset.detailRow===id)?.focus({preventScroll:true});
             }
             return true;
@@ -3435,7 +3708,7 @@
             keepPivot=false;
             detailReturn={id:row.id, top:get('[data-details]').scrollTop, filters:[...filters],
                 expanded:detailExpanded, selected, whole, period, windowStart, windowEnd, reference, difference,
-                layer, zoomLevel, parentLayer, series, metric,
+                layer, zoomLevel, parentLayer, series, metric, chart,chartOrigin,chartOpener,panelOpener,trail:panelTrail.slice(),tableTop:chartScroll,
                 windowPreset,trendMode,rangeHint:dates.title,preset:all('[data-range]').find(el=>el.getAttribute('aria-pressed')==='true')?.dataset.range,
                 rangeName:dates.textContent, rangePressed:dates.getAttribute('aria-pressed')};
             clearDetailPreview();
@@ -3459,7 +3732,8 @@
             if (!detailReturn) return false;
             const {id, top, expanded, trendMode:savedGraph, filters:savedFilters, preset, rangeName, rangePressed, rangeHint}=detailReturn;
             ({selected,whole,period,windowStart,windowEnd,reference,difference,layer,zoomLevel,parentLayer,
-                series,metric,windowPreset}=detailReturn);
+                series,metric,windowPreset,chart,chartOrigin,chartOpener}=detailReturn);
+            const {trail,tableTop,panelOpener:opener}=detailReturn;
             filters.splice(0,filters.length,...savedFilters);
             detailExpanded=expanded;
             detailReturn=null;
@@ -3472,7 +3746,14 @@
             dates.title=rangeHint;
             setGraph(savedGraph);
             if (rangePressed!==null) dates.setAttribute('aria-pressed',rangePressed);
+            if (chart) {
+                space.classList.toggle('inspects-roles',layer===3);
+                text(get('[data-list-title]'),rails[layer].firstElementChild.textContent.replace('↗','').trim());
+            }
             panel('details');
+            panelTrail.splice(0,panelTrail.length,...trail);
+            panelOpener=opener;
+            chartScroll=tableTop;
             refresh();
             requestAnimationFrame(()=>{
                 if (view!=='details') return;
@@ -3501,15 +3782,20 @@
             updateDetailDisclosure();
         });
         bind('route-apply',()=>followDetailRoute(detailArmed));
-        bind('route-cancel',clearDetailPreview);
+        bind('route-cancel',()=>clearDetailPreview(true));
         bind('detail-return',returnToDetailRoute);
         function renderConnections() {
             const grouped=filters.map((key,i)=>key && shortLabel(i,key)).filter(Boolean);
             const title=grouped.join(' · ') || copy('allScope');
             text(get('[data-selection-title]'),filtered.roleGaps.size ? title+' · '+copy('filterRoleUnknown') : title);
             const holder=get('[data-paths]');
+            const focused=zoomLevel>=2 && branch.some(([dim])=>!filters[dim]);
+            const route=get('[data-depth-route]');
+            route.hidden=!focused;
+            if (focused) text(route,branch.map(([dim,key])=>shortLabel(dim,key)).join(' → '));
             const paths=new Map();
             for (const {keys,value} of filtered.records) {
+                if (focused && !branch.every(([dim,key])=>keys[dim]===key)) continue;
                 const id=JSON.stringify(keys);
                 if (!paths.has(id)) paths.set(id,{id:'route:'+id,keys,amount:0});
                 paths.get(id).amount+=value;
@@ -3618,9 +3904,11 @@
                     if (detailFocus?.id===row.id) detailFocus=null;
                     applyDetailPreview();
                 };
-                el.onclick=event=>{
+                el.onclick=()=>{
                     detailPreview(row);
-                    if (event.detail===0) get('[data-route-apply]').focus({preventScroll:true});
+                    const apply=get('[data-route-apply]');
+                    apply.focus({preventScroll:true});
+                    get('[data-route-preview]').scrollIntoView({block:'nearest',behavior:motion()?'smooth':'instant'});
                 };
             });
         }
@@ -3628,6 +3916,7 @@
             stop();
             metric=key;
             toggle('metric',key);
+            toggle('mode',key);
             if (view==='lens') panel('brain',true);
             refresh();
         }
@@ -3638,57 +3927,91 @@
             if (view==='lens') panel('brain',true);
             else paint();
         }
-        // Calls have a source and day, but no reliable token, price or project attribution.
-        // Keep the all-time ordering stable while the shared timeline moves.
         const toolsPane=get('[data-pane="tools"]');
         const toolRows=new Map();
-        const allCalls=Object.entries(data.tools?.totals ?? {}).sort(([a,x],[b,y])=>y-x || a.localeCompare(b));
-        let inspectedTool=null, toolPeak=null;
-        const toolSlider=get('[data-tool-slider]');
-        if (toolsPane) {
+        const providerTools=data.toolSources ?? (data.tools ? {[data.source ?? 'local']:data.tools} : {});
+        const toolProviders=Object.keys(providerTools).filter(id=>Object.keys(providerTools[id].totals).length);
+        let toolProvider=toolProviders[0], inspectedTool=null, toolHistory, toolWindow;
+        const toolKey=name=>'tool:'+name;
+        const toolInk=()=>toolRows.get(inspectedTool)?.color ?? 'var(--iris)';
+        const toolScope=get('[data-tool-scope]');
+        function selectTool(name) {
+            if (view!=='tools') return;
+            stop();
+            inspectedTool=inspectedTool===name ? null : name;
+            syncToolWindow();
+            paint();
+        }
+        function setToolProvider(id) {
+            toolProvider=id;
+            const source=providerTools[id];
+            const combined=data.source==='all';
+            const allCalls=Object.entries(source.totals).sort(([a,x],[b,y])=>y-x || a.localeCompare(b));
             const total=allCalls.reduce((n,[,count])=>n+count,0);
-            const summary=get('[data-tool-summary]');
-            const action=get('[data-panel="tools"]');
-            action.hidden=summary.hidden=!total;
-            get('[data-tool-missing]').hidden=!!total;
-            if (total) {
-                text(summary.querySelector('strong'),number.format(total));
-                text(get('[data-tool-total]'),number.format(total));
-                get('[data-tools-partial]').hidden=!data.tools.partial;
-                get('[data-tools-wrapper]').hidden=!data.tools.totals['Functions Exec'];
-                summary.addEventListener('click',()=>panel('tools'));
-                toolSlider.addEventListener('input',()=>scrubTo(toolSlider.valueAsNumber));
-                toolSlider.addEventListener('click',()=>{
-                    if (whole) scrubTo(toolSlider.valueAsNumber);
+            text(get('[data-tool-total]'),number.format(total));
+            text(get('.tool-head span'),(combined ? providerNames[id]+' · ' : '')+'All tools · all time');
+            text(get('[data-tool-summary] strong'),combined ? toolProviders.map(k=>providerNames[k]).join(' / ') : number.format(total));
+            get('[data-tools-partial]').hidden=!source.partial;
+            get('[data-tools-wrapper]').hidden=!source.totals['Functions Exec'];
+            toggle('tool-provider',id);
+            toolRows.clear();
+            const list=get('[data-tool-list]');
+            list.replaceChildren();
+            for (const [name,n] of allCalls) {
+                const el=button('',name);
+                const title=document.createElement('span'), count=document.createElement('b');
+                const amount=document.createElement('strong');
+                text(title,name);
+                text(amount,number.format(n));
+                const index=toolRows.size;
+                const color='var(--'+palette[index%palette.length]+(index%12>=6?'-alt':'')+')';
+                el.style.setProperty('--tool',color);
+                el.append(title,count,amount);
+                el.addEventListener('click',event=>{
+                    selectTool(name);
+                    if (event.detail && toolsPane.scrollTop>0) {
+                        scrubber.focus({preventScroll:true});
+                        toolsPane.scrollTo({top:0,behavior:motion()?'smooth':'instant'});
+                    }
                 });
-                for (const [name,n] of allCalls) {
-                    const el=document.createElement('button');
-                    el.type='button';
-                    const title=document.createElement('span'), count=document.createElement('b');
-                    const amount=document.createElement('strong');
-                    text(title,name);
-                    text(amount,number.format(n));
-                    el.style.setProperty('--share',n/allCalls[0][1]);
-                    el.append(title,count,amount);
+                el.addEventListener('pointerenter',event=>{
+                    if (event.pointerType==='mouse') brain?.traceRoute(toolKey(name));
+                });
+                el.addEventListener('pointerleave',()=>brain?.traceRoute(null));
+                list.append(el);
+                toolRows.set(name,{el,count,amount,color});
+            }
+            inspectedTool=null;
+            toolsPane.scrollTop=0;
+        }
+        if (toolsPane) {
+            const summary=get('[data-tool-summary]');
+            get('[data-panel="tools"]').hidden=summary.hidden=!toolProvider;
+            get('[data-tool-missing]').hidden=!!toolProvider;
+            if (toolProvider) {
+                const picker=get('[data-tool-providers]');
+                picker.hidden=toolProviders.length<2;
+                for (const id of toolProviders) {
+                    const el=button(providerNames[id] ?? 'Local',id);
+                    el.dataset.toolProvider=id;
                     el.addEventListener('click',()=>{
-                        inspectedTool=inspectedTool===name ? null : name;
-                        renderTools(visibleDays());
-                        if (inspectedTool && toolsPane.scrollTop>0) {
-                            toolSlider.focus({preventScroll:true});
-                            toolsPane.scrollTo({top:0,behavior:motion()?'smooth':'instant'});
-                        }
+                        if (id===toolProvider) return;
+                        stop();
+                        setToolProvider(id);
+                        syncToolWindow();
+                        paint();
                     });
-                    get('[data-tool-list]').append(el);
-                    toolRows.set(name,{el,count,amount});
+                    picker.append(el);
                 }
-                get('[data-tool-peak]').addEventListener('click',()=>{
-                    if (toolPeak!=null) selectDay(toolPeak);
+                setToolProvider(toolProvider);
+                summary.addEventListener('click',()=>{
+                    summary.focus({preventScroll:true});
+                    panel('tools');
                 });
                 get('[data-tool-reset]').addEventListener('click',()=>{
                     const last=toolRows.get(inspectedTool);
-                    inspectedTool=null;
-                    renderTools(visibleDays());
-                    last?.el.focus();
+                    selectTool(null);
+                    last?.el.focus({preventScroll:true});
                 });
                 get('[data-tool-period]').addEventListener('click',()=>{
                     stop();
@@ -3697,66 +4020,56 @@
                 });
             }
         }
-        function renderTools(span) {
-            if (!toolsPane || !toolRows.size) return;
-            const sums=new Map();
-            for (const day of span) {
-                for (const [name,value] of Object.entries(data.tools.days[iso(day.stamp)] ?? {})) {
-                    sums.set(name,(sums.get(name) || 0)+value);
-                }
+        function syncToolWindow() {
+            if (usingToolCounts()) {
+                const {days:observed}=providerTools[toolProvider];
+                toolHistory=days.map(day=>observed[iso(day.stamp)]);
+                const start=(windowStart-first)/dayMs;
+                toolWindow=toolActivity(toolHistory.slice(start,start+period.length),inspectedTool);
             }
+            drawTrend();
+            updateRibbon();
+        }
+        function toolScene(activity) {
+            const {sums,total,count}=activity;
+            const items=[];
+            for (const [name,value] of sums) {
+                const row=toolRows.get(name);
+                if (!row) continue;
+                items.push({key:toolKey(name),value,label:name+' · '+number.format(value),
+                    swatch:swatch(row.color),activate:()=>selectTool(name)});
+            }
+            // Keep every tool's territory while a selection fades the others into the background.
+            const focus=inspectedTool ? toolKey(inspectedTool) : null;
+            const max=whole ? total : toolWindow.peak;
+            return {items,total,mode:'tools',ordinary:false,options:{
+                unit:pathUnit(max,false,pathBudget()),focusKey:focus,anchorKey:focus ?? 'all',
+                zoom:focus && count ? 1 : 0,intensity:Math.sqrt(count/Math.max(1,max))
+            }};
+        }
+        function renderTools() {
+            const activity=whole ? toolWindow : toolActivity([toolHistory[(selected-first)/dayMs]],inspectedTool);
+            const {sums,total,count}=activity;
             const scope=whole ? 'Period' : 'Day';
-            text(get('[data-tool-scope]'),scope);
+            text(toolScope,scope);
             text(get('[data-tool-period]'),whole ? 'Show day' : 'Show period');
-            for (const [name,{el,count,amount}] of toolRows) {
+            for (const [name,{el,count:cell,amount}] of toolRows) {
                 const value=sums.get(name);
-                text(count,value ? number.format(value) : '—');
+                text(cell,value ? number.format(value) : '—');
+                el.style.setProperty('--share',value ? value/total : 0);
                 el.setAttribute('aria-pressed',String(inspectedTool===name));
                 el.setAttribute('aria-label',name+', '+scope+': '+(value || 'no calls recorded')+', all time: '+amount.textContent);
             }
-            const values=period.map(day=>{
-                const counts=data.tools.days[iso(day.stamp)];
-                if (!counts) return 0;
-                return inspectedTool ? (counts[inspectedTool] || 0) : Object.values(counts).reduce((a,b)=>a+b,0);
-            });
-            const high=Math.max(...values);
-            const peak=values.indexOf(high);
-            toolPeak=high ? period[peak].stamp : null;
-            const go=get('[data-tool-peak]');
-            go.disabled=!high;
-            text(go,high ? 'Peak · '+shortDate.format(toolPeak)+' · '+number.format(high)+' ↗' : 'No calls in range');
-            text(get('[data-tool-focus]'),inspectedTool ?? 'All tools');
+            const focus=inspectedTool ?? 'All tools';
+            glideText(get('[data-tool-focus]'),focus);
             get('[data-tool-reset]').hidden=!inspectedTool;
-            const plot=get('[data-tool-signal]');
-            const index=(selected-windowStart)/dayMs;
-            const step=480/values.length;
-            // Keep each bar in place while the tool or selected day changes.
-            if (plot.childElementCount!==values.length) {
-                const bars=values.map((_,i)=>{
-                    const path=document.createElementNS(plot.namespaceURI,'path');
-                    path.setAttribute('d','M'+((i+.5)*step).toFixed(2)+' 42v-40');
-                    return path;
-                });
-                plot.replaceChildren(...bars);
-                plot.style.strokeWidth=String(Math.min(10,step*.7));
-                toolSlider.max=String(values.length-1);
-                toolSlider.style.setProperty('--step',100/values.length+'%');
-            }
-            plot.classList.toggle('is-moving',motion());
-            values.forEach((value,i)=>{
-                const bar=plot.children[i];
-                bar.style.transform='scaleY('+(high ? value/high : 0)+')';
-                bar.style.opacity=whole || index===i ? '1' : '.46';
-            });
-            const count=whole ? values.reduce((a,b)=>a+b,0) : values[index];
-            const reading=count ? number.format(count)+(count===1?' call':' calls') : 'No calls recorded';
-            toolSlider.value=String(index);
-            toolSlider.setAttribute('aria-label',(inspectedTool ?? 'All tools')+' by day');
-            toolSlider.setAttribute('aria-valuetext',whole ? 'Whole period, '+reading : fullDate.format(selected)+', '+reading);
-            text(get('[data-tool-range]'),dateSpan(period));
-            text(get('[data-tool-reading]'),(whole ? 'Period' : shortDate.format(selected))+' · '+reading);
+            text(get('[data-tool-reading]'),count ? number.format(count)+(count===1?' call':' calls') : 'No calls recorded');
+            text(get('[data-tool-calls]'),count ? number.format(count) : '—');
+            text(get('[data-tool-share]'),count ? percentage.format(count/total) : '—');
+            text(get('[data-tool-active]'),sums.size || '—');
+            scrubber.setAttribute('aria-label',focus+' by day');
+            return toolScene(activity);
         }
-
 
         function setupComparison() {
             const span=reference || visibleDays();
@@ -3784,25 +4097,65 @@
         bind('end-compare',()=>{setReference(null);get('[data-panel="lens"]').focus({preventScroll:true});});
         bind('baseline',()=>panel('lens'));
         bind('difference',value=>{difference=value;paint();});
+        // A preview follows a measured parent → child intersection without committing a filter.
+        function depthPath() {
+            const path=get('[data-depth-path]');
+            path.hidden=zoomLevel===0 || view!=='brain' || chart;
+            zoomPreview=null;
+            branch=[];
+            if (zoomLevel===0 || chart || metric!=='tokens' || baseline) {
+                if (!path.hidden) {
+                    get('[data-depth-up]').hidden=true;
+                    const current=get('[data-depth-current]');
+                    current.style.removeProperty('color');
+                    current.removeAttribute('title');
+                    text(current,titleFor(metric)+' · '+(zoomLevel===1?'Focus':'Detail'));
+                }
+                return;
+            }
+            const upper=parentLayer!==null && zoomLevel>=2 && layer!==parentLayer ? parentLayer : null;
+            branch=networkBranch(filtered,filters,upper,layer);
+            const parent=branch.find(([dim])=>dim===upper)?.[1];
+            if (!filters[layer]) zoomPreview=branch.find(([dim])=>dim===layer)?.[1] ?? null;
+            const up=get('[data-depth-up]');
+            up.hidden=!parent;
+            if (parent) glideText(up,shortLabel(upper,parent));
+            const key=filters[layer] ?? zoomPreview;
+            const current=get('[data-depth-current]');
+            const label=key ? shortLabel(layer,key) : copy(names[layer]);
+            glideText(current,label);
+            current.title=copy(names[layer])+' · '+label;
+            current.style.color=key ? hue(layer,key) : 'var(--muted)';
+            // An explicit selection already has its own removable chip.
+            path.hidden=path.hidden || (!parent && !!filters[layer]);
+        }
         function zoom(s) {
             stop();
             const n=Number(s);
             keepPivot=false;
-            const from=zoomLevel;
+            const from=zoomLevel, fromLayer=layer;
             zoomLevel=Math.min(3,Math.max(0,zoomLevel+n));
+            const moveFocus=zoomLevel===0 && (document.activeElement===get('[data-zoom="-1"]') || document.activeElement?.closest('[data-depth-path]'));
             // Inside a cluster, reveal the next measured dimension without changing its filters.
             if (from===1 && zoomLevel===2 && metric==='tokens' && !baseline) {
                 parentLayer=layer;
                 const next=[1,3,0,2].find(i=>i!==layer && !filters[i] && filtered.groups[i]?.size);
                 if (next!==undefined) layer=next;
-            } else if (from===2 && zoomLevel===1 && parentLayer!==null) {
+            } else if (from>=2 && zoomLevel<2 && parentLayer!==null) {
                 layer=parentLayer;
                 parentLayer=null;
             }
             if (zoomLevel===3) return panel('details');
+            if (layer!==fromLayer) updateRibbon();
             paint();
+            if (moveFocus) (usable(get('[data-zoom="1"]')) ? get('[data-zoom="1"]') : cortex).focus({preventScroll:true});
         }
         bind('zoom',zoom);
+        bind('depth-home',()=>zoom(-zoomLevel));
+        bind('depth-up',()=>{
+            zoom(-1);
+            get('[data-depth-home]').focus({preventScroll:true});
+        });
 
         const filterTrigger=get('[data-panel="filters"]');
         function placeFilter() {
@@ -3991,17 +4344,10 @@
                 const el=get('[data-metric="'+key+'"]');
                 el.setAttribute('aria-description',get('[data-hours-scope]').textContent);
             }
-            dialog.style.setProperty('--ink',colorFor());
+            dialog.style.setProperty('--ink',usingToolCounts() ? toolInk() : colorFor());
             for (const el of all('[data-panel]')) el.setAttribute('aria-expanded',String(view===el.dataset.panel));
             renderAnalysis(span);
-            // Camera focus is a preview. Neither the filters nor their history are changed by +/-.
-            zoomPreview=null;
-            if (zoomLevel>0 && !chart && metric==='tokens' && !baseline && !filters[layer]) {
-                let maximum=0;
-                for (const [key,n] of filtered.groups[layer]) {
-                    if (n>maximum) { maximum=n; zoomPreview=key; }
-                }
-            }
+            depthPath();
             const origin=copy(whole?'macRange':'macDay');
             const caption=view!=='brain' ? get('[data-caption]').textContent : chart ? get('[data-list-title]').textContent : origin+' · '+titleFor(metric);
             glideText(get('[data-location]'),caption);
@@ -4041,15 +4387,19 @@
             get('[data-entire]').setAttribute('aria-pressed',String(whole));
             text(get('[data-entire]'),copy(whole?'backDay':'rangeChoice'));
             inspect();
-            updateOrbits();
+            if (view==='brain') updateOrbits();
             if (view==='details') renderConnections();
-            if (view==='tools') renderTools(span);
             updateCursor();
         }
         function removeFilter(dim) {
             if (!filters[dim]) return;
             stop();
             filters[dim]=null;
+            if (!filters.some(Boolean)) {
+                zoomLevel=0;
+                parentLayer=null;
+                if (!chart) layer=stacked ? 1 : 0;
+            }
             keepPivot=true;
             focusScroll=false;
             refresh();
@@ -4073,8 +4423,7 @@
             dailyStats=seriesCache.stats;
             allReadings=dailyStats.map((stats,i)=>perDay[i].roleGaps.size && !globalModes.has(metric) ? null : stats.metrics[metric]);
             updateCalendar();
-            drawTrend();
-            updateRibbon();
+            syncToolWindow();
             paint();
         }
 
@@ -4128,7 +4477,10 @@
             if (previous===next) return;
             clearWindowRequest();
             calendarPreview=next==='year' ? (whole?windowEnd:selected) : null;
-            if (next==='year') return;
+            if (next==='year') {
+                updateCalendar();
+                return;
+            }
             if (previewCell) delete previewCell.dataset.preview;
             if (calendarRoving) calendarRoving.tabIndex=-1;
             previewCell=calendarRoving=null;
@@ -4145,11 +4497,9 @@
         function renderCalendarPreview(scroll=false) {
             if (view!=='year' || !visible()) return;
             const stamp=calendarPreview ?? selected;
-            const reading=allReadings[(stamp-first)/dayMs];
             const outside=stamp<windowStart || stamp>windowEnd;
             const date=fullDate.format(stamp);
-            const value=valid(reading) ? format(reading,metric)+' '+metricName(metric) : copy('empty');
-            text(calendarReadout,date+' · '+value+(outside ? ' · '+copy('calendarOutside') : ''));
+            text(calendarReadout,cells.get(stamp).title+(outside ? ' · '+copy('calendarOutside') : ''));
             text(get('[data-date]'),date);
             get('[data-panel="year"]').setAttribute('aria-label',date+' · '+copy('calendarPreview'));
             dialog.classList.add('has-calendar-preview');
@@ -4178,7 +4528,7 @@
             calendarGhost.style.setProperty('--preview-y',arcY(x)/1.8+'%');
             calendarGhost.dataset.before=String(stamp<windowStart);
             calendarGhost.dataset.after=String(stamp>windowEnd);
-            calendarGhost.dataset.gap=String(!valid(reading));
+            calendarGhost.dataset.gap=String(!valid(cell.reading));
         }
 
         function previewCalendar(stamp,scroll=false) {
@@ -4203,7 +4553,7 @@
             const stamp=requestDay, fromCalendar=view==='year';
             clearWindowRequest();
             selectDay(stamp,true,true);
-            if (fromCalendar) panel('brain',true);
+            if (fromCalendar) panel('brain',!panelTrail.length);
             else get('[data-dates]').focus({preventScroll:true});
         });
         stayWindow.addEventListener('click',()=>clearWindowRequest(true));
@@ -4245,7 +4595,7 @@
         function chooseCalendarDay(stamp) {
             if (view!=='year' || requestDay!==null) return;
             previewCalendar(stamp);
-            if (selectDay(stamp)) panel('brain',true);
+            if (selectDay(stamp)) panel('brain',!panelTrail.length);
         }
         const redraw=terrain(scene,points,chooseCalendarDay,()=>view==='year' ? calendarPreview ?? selected : whole ? null : selected,(grid,frame)=>{
             if (!brain || view!=='year' || !depth) return false;
@@ -4259,20 +4609,25 @@
             return ready;
         },previewCalendar,()=>whole?windowEnd:selected,signal);
         function updateCalendar() {
-            const max=Math.max(.000001,...allReadings.filter(valid));
+            const tools=usingToolCounts();
+            const readings=tools ? toolActivity(toolHistory,inspectedTool).values : allReadings;
+            const mode=tools ? (inspectedTool ?? 'All tools')+' · calls' : metric;
+            const max=Math.max(.000001,...readings.filter(valid));
             points.forEach((point,i) => {
-                const n=point.tokens=allReadings[i];
+                const n=point.tokens=readings[i];
                 const cell=cells.get(point.stamp);
                 const level=valid(n) ? Math.min(4,Math.ceil(Math.sqrt(n/max)*4)) : 'unknown';
-                if (cell.reading!==n || cell.dataset.level!==String(level) || cell.mode!==metric) {
+                if (cell.reading!==n || cell.dataset.level!==String(level) || cell.mode!==mode) {
                     cell.reading=n;
-                    cell.mode=metric;
+                    cell.mode=mode;
                     cell.dataset.level=level;
-                    cell.title=fullDate.format(point.stamp)+' · '+(valid(n) ? format(n,metric)+' '+metricName(metric) : copy('empty'));
+                    const reading=tools ? (inspectedTool ?? 'All tools')+' · '+(valid(n) ? number.format(n)+(n===1?' call':' calls') : 'No calls recorded') :
+                        valid(n) ? format(n,metric)+' '+metricName(metric) : copy('empty');
+                    cell.title=fullDate.format(point.stamp)+' · '+reading;
                     cell.setAttribute('aria-label',cell.title);
                 }
             });
-            text(get('[data-coverage]'),allReadings.filter(valid).length+' / 365 '+copy('measured').toLowerCase());
+            text(get('[data-coverage]'),readings.filter(valid).length+' / 365 '+(tools?'days with calls':copy('measured').toLowerCase()));
         }
         let ceiling, oldCurve, lastSelection;
         const trace=get('[data-trace]');
@@ -4374,7 +4729,7 @@
         }
         function followCurve(index) {
             const to=xAt(index), from=cursorX ?? to;
-            const bounds=reference?.length ? [reference[0].stamp,reference.at(-1).stamp] : [];
+            const bounds=!usingToolCounts() && reference?.length ? [reference[0].stamp,reference.at(-1).stamp] : [];
             const referenceDates=[...new Set(bounds)].filter(stamp=>stamp>=windowStart && stamp<=windowEnd);
             const refs=referenceDates.map(stamp=>({stamp,x:xAt((stamp-windowStart)/dayMs)}));
             referenceMarks.forEach((mark,i)=>{
@@ -4387,7 +4742,7 @@
             });
             const nearest=refs.reduce((a,b)=>!a || Math.abs(b.x-to)<Math.abs(a.x-to) ? b : a,null);
             const close=nearest && nearest.stamp!==selected && Math.abs(nearest.x-to)/640*(timelineWidth||320)<60;
-            const show=!whole && !trendMode;
+            const show=!whole && !trendMode && !usingToolCounts();
             dayTag.classList.toggle('is-shown',show);
             dayTag.classList.toggle('is-paired',Boolean(close));
             if (!show && document.activeElement===dayTag) scrubber.focus({preventScroll:true});
@@ -4423,7 +4778,8 @@
         ghost.style.opacity=0;
         function drawTrend() {
             const offset=(windowStart-first)/dayMs;
-            const values=allReadings.slice(offset,offset+period.length);
+            const tools=usingToolCounts();
+            const values=tools ? toolWindow.values : allReadings.slice(offset,offset+period.length);
             const known=values.filter(valid);
             const peak=known.length ? Math.max(...known) : null;
             const summary=(key,value,note='') => {
@@ -4439,7 +4795,7 @@
             summary('mean',known.length?format(sum(known)/known.length,metric):'—');
             summary('peak',format(peak,metric),peak===null ? '' : shortDate.format(period[values.indexOf(peak)].stamp));
             summary('measured',known.length+' / '+period.length);
-            readings=series==='daily' ? values : values.map((value,i) => {
+            readings=tools || series==='daily' ? values : values.map((value,i) => {
                 if (!valid(value)) return null;
                 const sample=allReadings.slice(Math.max(0,i+offset-6),offset+i+1).filter(valid);
                 return sum(sample)/sample.length;
@@ -4473,7 +4829,7 @@
                     if (!child.hidden) text(child,labels[i]);
                 });
             };
-            axis('[data-y-labels]',[ceiling,ceiling/2,0].map(n => known.length ? (metric==='cost' ? '$'+compact.format(n) : format(n,metric)) : '—'));
+            axis('[data-y-labels]',[ceiling,ceiling/2,0].map(n => known.length ? (tools ? compact.format(n) : metric==='cost' ? '$'+compact.format(n) : format(n,metric)) : '—'));
             const ticks=period.length===1 ? [0] : period.length<5 ? [0,1] : [0,.5,1];
             axis('[data-x-labels]',ticks.map(t => shortDate.format(period[Math.round(t*(period.length-1))].stamp)));
             [...get('[data-x-labels]').children].forEach((el,i)=>{el.dataset.tick=Math.round(ticks[i]*(period.length-1));});
@@ -4487,31 +4843,34 @@
             historyByGroup=period.map(day=>aggregate([day],noOwn()));
             periodVolume=Math.max(0,...period.map(day=>day.row.tokens ?? 0));
             const offset=(windowStart-first)/dayMs;
-            const values=allReadings.slice(offset,offset+period.length);
+            const tools=usingToolCounts();
+            const values=tools ? toolWindow.values : allReadings.slice(offset,offset+period.length);
             const peak=Math.max(0,...values.filter(valid));
             peakReading=peak;
             peakDay=peak>0 ? period[values.indexOf(peak)].stamp : null;
             measured=period.filter((_,i)=>valid(values[i])).map(day=>day.stamp);
             get('[data-peak]').disabled=peakDay===null;
             if (standalone) {
-                const amount=peakDay===null ? '' : format(peak,metric);
+                const amount=peakDay===null ? '' : tools ? compact.format(peak) : format(peak,metric);
                 text(get('[data-peak-value]'),amount);
                 get('[data-peak]').setAttribute('aria-label',get('[data-peak] span').textContent+
-                    (amount ? ' · '+shortDate.format(peakDay)+' · '+amount+' '+metricName(metric) : ''));
+                    (amount ? ' · '+shortDate.format(peakDay)+' · '+amount+' '+(tools?'calls':metricName(metric)) : ''));
             }
             play.disabled=period.length<2;
-            text(get('[data-token-days]'),measured.length+' / '+period.length+' '+copy('measured').toLowerCase());
+            text(get('[data-token-days]'),measured.length+' / '+period.length+' '+(tools?'days with calls':copy('measured').toLowerCase()));
         }
         function updateCursor() {
             const index=(selected-windowStart)/dayMs;
             const value=readings[index];
-            const a11y=fullDate.format(selected)+' · '+(valid(value) ? format(value,metric)+' '+metricName(metric) : copy('empty'));
+            const tools=usingToolCounts();
+            const unit=tools ? 'Calls' : metricName(metric);
+            const reading=valid(value) ? format(value,tools?'turns':metric) : tools?'No calls recorded':copy('empty');
+            const a11y=fullDate.format(selected)+' · '+(valid(value) ? reading+' '+unit : reading);
             scrubber.value=index;
             for (const el of get('[data-x-labels]').children) el.classList.toggle('is-current',!whole && +el.dataset.tick===index);
             scrubber.setAttribute('aria-valuetext',a11y);
             followCurve(index);
-            glideText(get('[data-read-trend]'),(series==='rolling'?copy('rolling'):metricName(metric))+
-                (whole?'':' · '+(valid(value)?format(value,metric):copy('empty'))));
+            glideText(get('[data-read-trend]'),(!tools && series==='rolling'?copy('rolling'):unit)+(whole?'':' · '+reading));
             if (lastSelection) {
                 lastSelection.tabIndex=-1;
                 lastSelection.setAttribute('aria-pressed','false');
@@ -4644,7 +5003,7 @@
             const frame=playbackPosition(clock.cursor,now-clock.at,playbackDuration(),last);
             clock.at=now;
             clock.cursor=frame.cursor;
-            if (frame.segment!==clock.segment || (!clock.primed && brain && motion() && view==='brain')) {
+            if (frame.segment!==clock.segment || (!clock.primed && brain && motion() && ['brain','tools'].includes(view))) {
                 clock.segment=frame.segment;
                 if (clock.primed) brain?.seek(1);
                 prepareSegment(frame.segment);
@@ -4689,7 +5048,7 @@
         bind('peak',()=>{
             if (peakDay===null) return;
             selectDay(peakDay);
-            if (view!=='brain' || chart) panel('brain',true);
+            if (view!=='tools' && (view!=='brain' || chart)) panel('brain',true);
         });
         bind('day-step',dir => view==='year' ? previewCalendar((calendarPreview ?? selected)+Number(dir)*dayMs,true) : selectDay(whole ? (dir==='1'?windowStart:windowEnd) : selected+Number(dir)*dayMs));
         bind('entire',()=>{ stop(); closeDates(); whole=!whole; paint(); });
@@ -4736,7 +5095,7 @@
                 if (!wrapper.contains(event.target) && info.getAttribute('aria-expanded')==='true') showInfo(false);
             });
         }
-        function backStep(event) {
+        function backStep(event={preventDefault(){}}) {
             if (info?.getAttribute('aria-expanded')==='true') {
                 event.preventDefault();
                 showInfo(false);
@@ -4753,7 +5112,7 @@
                 return;
             }
             if (custom.hidden) {
-                if (view==='details' && clearDetailPreview() || view==='brain' && !chart && returnToDetailRoute()) {
+                if ((view==='details' && detailArmed && clearDetailPreview(true)) || (view==='brain' && !chart && returnToDetailRoute())) {
                     event.preventDefault();
                     return;
                 }
@@ -4821,8 +5180,8 @@
             });
         }
         scrubber.addEventListener('input',()=>scrubTo(Number(scrubber.value)));
-        bind('panel',name=>panel(view===name?'brain':name));
-        bind('return',()=>panel('brain'));
+        bind('panel',name=>view===name ? backStep() : panel(name));
+        bind('return',()=>backStep());
         if (standalone) {
             listen(get('.usage-close'),'click',()=>{
                 closeDates();
@@ -4843,7 +5202,7 @@
             filters.fill(null);
             zoomLevel=0;
             parentLayer=null;
-            if (!chart) layer=0;
+            if (!chart) layer=stacked ? 1 : 0;
             brain?.reset();
             filterTrigger.focus({preventScroll:true});
             get('[data-table]').scrollTop=0;
@@ -4932,10 +5291,19 @@
             brain.rebind(weekday);
             brain.onPose(followPose,channelState);
         }
+        const saved=!currentLink && sourceViews.get(data.source);
+        const resume=saved && saved.end===end && saved.filters.length===filters.length;
+        if (resume) {
+            ({selected,whole,metric,series,layer,zoomLevel,parentLayer,rateIndex}=saved);
+            filters.splice(0,filters.length,...saved.filters);
+            setGraph(saved.trendMode);
+            showRate();
+        }
         toggle('metric',metric);
         setDepth('depth');
         markMotion();
-        setPreset(stacked || selected<end-29*dayMs?'all':'30');
+        if (resume) setPreset(saved.windowPreset,saved.windowStart,saved.windowEnd);
+        else setPreset(stacked || selected<end-29*dayMs?'all':'30');
 
         const shareResult = get('[data-share-result]');
         let shareTimer;
@@ -5088,6 +5456,10 @@
             clearTimeout(settleGraph);
             clearTimeout(shareTimer);
             brain?.onPose(null);
+            if (data.source) sourceViews.set(data.source,{
+                end,selected,whole,windowStart,windowEnd,windowPreset,trendMode,metric,series,
+                filters:[...filters],layer,zoomLevel:Math.min(2,zoomLevel),parentLayer,rateIndex
+            });
             return {brain,paused};
         };
         root.hidden=false;
@@ -5132,23 +5504,26 @@
         };
     }
     const finishAssembly=standalone ? startAssembly() : null;
-    let switching=false;
-    async function switchSource(link) {
-        if (switching) return;
-        const id=new URL(link.href).searchParams.get('source');
+    const sourceViews=new Map();
+    let switching, activeSource, sourceSearch=location.search;
+    async function switchSource(link,fromHistory=false) {
+        const id=new URL(link.href).searchParams.get('source') || 'all';
         if (!/^(codex|claude|ollama|all)$/.test(id)) return;
-        switching=true;
-        link.setAttribute('aria-busy','true');
+        switching?.abort();
+        if (id===activeSource) return;
+        switching=new AbortController();
+        const {signal}=switching;
+        link.setAttribute?.('aria-busy','true');
         try {
-            const response=await fetch('usage-'+id+'.json?current',{credentials:'omit',cache:'no-store',redirect:'error'});
+            const response=await fetch('usage-'+id+'.json?current',{credentials:'omit',cache:'no-store',redirect:'error',signal});
             if (!response.ok) throw new Error();
             const data=await response.json();
-            if (!dialog.open) return;
+            if (signal.aborted || !dialog.open) return;
             if (data?.source!==id) throw new Error();
             const retained=releaseView();
-            const canvas=get('[data-brain-hit]'), from=canvas.getBoundingClientRect();
+            const hitPlane=get('[data-brain-hit]');
             const shell=template.cloneNode(true);
-            shell.querySelector('[data-brain-hit]').replaceWith(canvas);
+            shell.querySelector('[data-brain-hit]').replaceWith(hitPlane);
             shell.querySelector('[data-cortex]').remove();
             dialog.className=template.className;
             // Leave the live WebGL canvas attached while changing source controls.
@@ -5156,29 +5531,30 @@
             dialog.append(...shell.childNodes);
             delete root.dataset.split;
             root.querySelector('[data-total="hours"]').parentElement.hidden=false;
-            history.replaceState(null,'',link.href);
+            if (!fromHistory) history.pushState(null,'',link.href);
+            sourceSearch=location.search;
+            activeSource=id;
             root.dispatchEvent(new CustomEvent('usage-source',{detail:data}));
             if (!render(data,retained)) throw new Error();
             if (!reduced.matches && !retained.paused) {
-                const to=canvas.getBoundingClientRect();
-                const dx=from.x-to.x+(from.width-to.width)/2, dy=from.y-to.y+(from.height-to.height)/2;
-                if (from.width && to.width && from.height && to.height) {
-                    const scale=Math.min(from.width/to.width,from.height/to.height);
-                    canvas.animate([{transform:'translate('+dx+'px,'+dy+'px) scale('+scale+')'},{transform:'none'}],
-                        {duration:640,easing:'cubic-bezier(.22,.74,.24,1)'});
-                }
                 for (const node of all('.usage-orbit,[data-wires],.usage-transport,.usage-context'))
                     node.animate([{opacity:0},{opacity:1}],{duration:480,easing:'ease-out'});
             }
             get('[data-panel="filters"]').focus({preventScroll:true});
         } catch {
             // A stale local snapshot may have been replaced by a rescan in a second tab.
-            location.assign(link.href);
+            if (!signal.aborted) location.replace(link.href);
         } finally {
-            link.removeAttribute('aria-busy');
-            switching=false;
+            link.removeAttribute?.('aria-busy');
+            if (switching?.signal===signal) switching=null;
         }
     }
+    if (standalone && root.dataset.source) window.addEventListener('popstate',()=>{
+        if (activeSource && (switching || sourceSearch!==location.search)) {
+            sourceSearch=location.search;
+            switchSource(location,true);
+        }
+    });
     if (standalone) root.addEventListener('click',event=>{
         const link=event.target.closest('[data-sources] a');
         if (!link || event.button!==0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
@@ -5194,6 +5570,7 @@
         return response.json();
     }).then(data => {
         finishAssembly?.(!!data);
+        activeSource=data?.source;
         if (standalone && data?.source) root.dispatchEvent(new CustomEvent('usage-source',{detail:data}));
         if (!render(data)) unavailable(data === null ? '[data-empty]' : '[data-failed]');
     }).catch(() => {

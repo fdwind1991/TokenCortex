@@ -15,7 +15,7 @@ This downloads the ready-to-run application from GitHub and opens a local URL in
 To pin the release, use
 
 ```sh
-npx -y github:fdwind1991/TokenCortex#v1.2.5
+npx -y github:fdwind1991/TokenCortex#v1.3.0
 ```
 
 To explore without scanning local activity, use
@@ -48,18 +48,18 @@ npx -y github:fdwind1991/TokenCortex --data "$HOME/.codex" --data "/path/to/seco
 
 **All models** opens automatically when two or more sources have readings. With one recorded source, the app opens that source directly. Use **Filters → Sources** to switch between the combined 365-day window and individual sources. Source changes reuse the scan and the WebGL canvas. Reloading a link to a specific source respects that choice.
 
-The combined total adds recorded readings. A client and its inference server may both record the same request. Hover over, focus or tap the **ⓘ** beside Tokens to see the overlap warning and any unclassified amount. Choose an individual source for available roles, tool calls, time, tasks and price estimates.
+The combined total adds recorded readings. A client and its inference server may both record the same request. Hover over, focus or tap the **ⓘ** beside Tokens to see the overlap warning and any unclassified amount. Choose an individual source for available roles, time, tasks and price estimates. In **All models**, Tools keeps each source’s call history separate.
 
 During longer scans, the brain assembles and rotates once every 30 seconds. Drag it or use the arrow keys to adjust the angle as it turns. Press Home to reset the view. The network opens at the current angle as soon as the scan finishes. The progress bar tracks files processed. With reduced motion enabled, you can still rotate the brain manually. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested.
 
 ## Reading the network
 
 - **Read the timeline** using the coverage count and the highest measured day above the curve. Select the peak to jump to that day. The three figures below the line reflect the current scope.
-- **Models ↗** opens the full list. When space is tight the network keeps all model connections and shows fewer labels. Use **×** to return directly to the brain from a panel or breakdown. **Back** retraces one step.
-- **Select** a project, model, role or token type to trace its contribution. Drag the network to rotate it. Open **Details** for the selected breakdown and estimate coverage. The mode menu below the title changes the measure.
-- **Tools** (the terminal icon) lists recorded calls across the entire source. Choose a tool to isolate its history, show the selected period, or jump to its busiest day in the current window. The network retains its project filters. Tool counts span all projects because the recording does not reliably attribute individual calls to token measurements.
+- **Models ↗** opens the full list. When space is tight the network keeps all model connections and shows fewer labels. Use **×** to return directly to the brain from a panel or breakdown. **Back** or **Escape** retraces one step, including an open chart and its scroll position. Changing sources through **Filters** also supports browser Back and Forward.
+- **Select** a project, model, role or token type to trace its contribution. Drag the network to rotate it. Use **+** to focus on the busiest cluster and then a related part of the network. The path above the brain lets you step back. Zooming preserves the filter selection. Open **Details** for the selected breakdown and estimate coverage, then use **Follow connection** to isolate a recorded path. The mode menu below the title changes the measure.
+- **Tools** (the terminal icon) colors the brain by recorded calls. Choose a tool in the list or on the brain to highlight its region. The timeline, calendar and peak show that tool’s calls. **Call share** gives the percentage of recorded calls for that tool in the current day or period. **Copy date** copies only the date. Return to the token network to see your existing filters.
 - **Follow the flow** from projects through coloured activity points to models. Each branch has its own rhythm. An incoming pulse lights the connected fibres and travels out from the same point toward a model. After discharge, that branch fades into its next contact while the others keep moving. Keep a selection steady to see every mapped point receive a direct connection. Hover over a label or focus it with the keyboard to trace recorded relationships.
-- **Read the strength** of a flow by its width, brightness and packet frequency. Larger flows reach more points. Above a small visible minimum, stroke width and packet frequency scale with the volume fraction raised to 0.86, as does pulse strength. The reference is the peak day in range or the total in period view. Labels give exact amounts. Pulse timing illustrates aggregate usage. It does not reconstruct individual requests. Short visual links connect isolated groups within a region without adding to measured activity.
+- **Read the strength** of a flow by its width, brightness and packet frequency. Larger flows reach more points. Packet frequency and pulse strength scale with the volume fraction raised to 0.86. Stroke width levels off on busy routes. Branches share the available brightness at each junction, with a lighter touch for grouped projects. The reference is the peak day in range or the total in period view. Up to four active regions cast their colors onto nearby fibres and the background as the brain turns. These reflections add no calls or connections. Labels give exact amounts. Pulse timing illustrates aggregate usage. It does not reconstruct individual requests. Short visual links connect isolated groups within a region without adding to measured activity.
 - **Explore time** with the day arrows, play button and curved scrubber. Tap the date to open the activity calendar. The 365-day window ends on the latest usage reading or confirmed tool call in the local time zone. Tool-only days do not add token measurements. The overview includes all recorded sessions with usable evidence.
 - **Interpret the numbers** using the on-screen legend. Agent time sums observed task durations, including work in parallel. Tasks and time refer to all projects. A dash means unavailable. Missing days stay distinct from measured zeroes.
 
@@ -73,7 +73,7 @@ During longer scans, the brain assembles and rotates once every 30 seconds. Drag
 
 ### Tool coverage
 
-Open **Tools** from the toolbar or **Overview** to see all projects in the current source, independently of network filters. Select a tool to isolate its history. Drag across the bars, use the arrow keys or jump to **Peak** to move the shared timeline. **Show period** compares the current range against the complete archive.
+Open **Tools** from the toolbar or **Overview**. In **All models**, switch between available providers in the panel. Tool counts span all projects in that source. The records do not reliably connect individual calls to project or model token costs. A region’s size reflects its share of recorded calls. The selection highlights that region and dims the others. **Active tools** counts distinct tools across the selected day or period. Drag the timeline, use the arrow keys or jump to the highest daily count. **Show period** compares the current range against the complete archive.
 
 The viewer collects structured Codex calls and Claude Code assistant tool blocks with a stable call ID and timestamp. Each attempted call counts once, regardless of its outcome. Duplicate records and tool results do not add calls. A source must also have usable usage readings. Older calls can contribute to the all-time column outside the 365-day network window. A dash means no calls were found. No reliable call history is available from the supported Ollama records.
 

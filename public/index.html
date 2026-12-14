@@ -77,6 +77,11 @@
                     </button>
                     <button data-day-step="1" aria-label="Next day"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
                 </div>
+                <nav data-depth-path aria-label="Network focus" hidden>
+                    <button type="button" data-depth-home>Brain</button>
+                    <button type="button" data-depth-up hidden></button>
+                    <span data-depth-current aria-current="step"></span>
+                </nav>
                 <div class="usage-scope">
                     <div data-crumbs></div>
                     <button data-panel="filters" aria-controls="usage-filters" aria-label="Filters"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18l-7 9v7l-4-2v-5Z"/></svg><span>Filters</span><b data-filter-count aria-hidden="true" hidden></b></button>
@@ -124,6 +129,7 @@
                             <button data-zoom="1" aria-label="Explore">+</button>
                             <button data-spin><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7.2 7.2 0 0 1 13-3l1 2m0-5v5h-5M4 14l2 3a7.2 7.2 0 0 0 13-3M4 19v-5h5"/><path/></svg></button>
                         </div>
+                        <span data-tool-marker hidden aria-hidden="true"></span>
                         <p id="usage-tap"><span>Tap to focus · drag to rotate</span></p>
                     </div>
                     <div class="usage-inspect" hidden>
@@ -176,20 +182,18 @@
                     </div>
                     <div data-pane="tools" class="usage-tools" hidden>
                         <div class="tool-head">
-                            <div><strong data-tool-total></strong><span>All time · all projects</span></div>
+                            <div><strong data-tool-total></strong><span>Calls · all time</span></div>
                             <button type="button" data-tool-period></button>
                         </div>
+                        <div data-tool-providers role="group" aria-label="Tool source" hidden></div>
                         <div class="tool-signal">
-                            <div><strong data-tool-focus></strong><button data-tool-reset hidden aria-label="Show all tools">×</button><button data-tool-peak></button></div>
-                            <div class="tool-plot">
-                                <svg data-tool-signal viewBox="0 0 480 44" preserveAspectRatio="none" aria-hidden="true"></svg>
-                                <input type="range" min="0" step="1" data-tool-slider aria-label="Tool calls by day">
-                            </div>
-                            <small><span data-tool-range></span><span data-tool-reading></span></small>
+                            <strong data-tool-focus></strong>
+                            <button data-tool-reset hidden aria-label="Show all tools">×</button>
+                            <span data-tool-reading></span>
                         </div>
                         <div class="tool-columns"><span>Tool</span><span data-tool-scope></span><span>All time</span></div>
                         <div data-tool-list></div>
-                        <p>Counts include attempts across all projects in this source, regardless of network filters. A dash means no calls were recorded.</p>
+                        <p>Each colour shows a tool across all projects in this source. Area shows its share of calls, including attempts. A dash means no calls were recorded. Project filters only apply outside Tools.</p>
                         <p data-tools-wrapper hidden>Functions Exec counts wrapper calls. Nested operations are not inferred from code.</p>
                         <p data-tools-partial hidden>Some records are incomplete. Counts may be low.</p>
                     </div>
@@ -379,6 +383,7 @@
                             </div>
                             <p data-classification hidden></p>
                             <h3><span>Recorded connections</span></h3>
+                            <p data-depth-route hidden></p>
                             <div data-paths></div>
                             <p data-no-paths hidden><span>No recorded connections for this selection.</span></p>
                             <div class="usage-route-preview" data-route-preview hidden>
@@ -493,7 +498,12 @@
                     </div>
                     <button data-graph aria-label="Trend" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5m0 14h18M6 14l4-5 4 3 6-7"/></svg></button>
                 </div>
-                <div class="usage-quantities">
+                <div class="tool-metrics" data-tool-metrics hidden>
+                    <output><strong data-tool-calls></strong><span>Calls</span></output>
+                    <output><strong data-tool-share></strong><span>Call share</span></output>
+                    <output><strong data-tool-active></strong><span>Active tools</span></output>
+                </div>
+                <div class="usage-quantities" data-usage-metrics>
                     <div class="usage-token-total">
                         <button data-metric="tokens"><span><span>Tokens</span><em data-selection-label hidden> · <span>Selection</span></em></span><strong></strong></button>
                         <div data-reading-info hidden>
