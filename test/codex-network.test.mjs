@@ -414,3 +414,22 @@ test('energy travels in graph order, never across missing fibres, and rests at t
         assert.ok(level(at-.036,at)<level(at+.036,at));
     }
 });
+
+test('5.41B vs 220M produces distinct strokes, wave energy and fan sizes across the same range', () => {
+    const scale=runInNewContext(existing('routeScale')+'\nrouteScale');
+    const profile=runInNewContext(existing('flowProfile')+'\nflowProfile');
+    const targets=runInNewContext(existing('cortexTargets')+'\ncortexTargets');
+    const strong=scale(5410,7350), weak=scale(220,7350);
+    const a=profile(strong), b=profile(weak);
+    assert.ok(a.width>6*b.width && b.width>.5);
+    assert.ok(a.pulse>12*b.pulse && b.pulse>0);
+    assert.ok(a.rate>4*b.rate && a.density>3*b.density);
+    assert.equal(profile(0).pulse,0);
+    const points=Array.from({length:20},(_,i)=>[i/20,i/20,i/20]);
+    const anchors=new Map([['x',{active:new Set(points.keys())}]]);
+    for (const vertical of [false,true]) for (const outward of [false,true]) {
+        const fan=p=>targets(points,anchors,new Map([['x',1]]),vertical,outward,.5,p);
+        assert.ok(fan(strong).length>=4*fan(weak).length);
+        assert.ok(fan(1).length<=13);
+    }
+});

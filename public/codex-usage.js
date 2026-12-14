@@ -830,7 +830,7 @@
             if (weight>0 && ids?.size) groups.push({ids,weight,used:0});
         }
         const targets=new Set();
-        const count=power>0 ? 1+Math.round(power*(vertical ? 9 : 12)) : 0;
+        const count=power>0 ? 1+Math.round(power**1.65*(vertical ? 9 : 12)) : 0;
         const axis=vertical ? 1 : 0, cross=1-axis;
         const sign=(outward ? 1 : -1)*(vertical ? -1 : 1);
         for (let j=0;j<count;j++) {
@@ -889,6 +889,20 @@
         return Math.sqrt(Math.min(1,value/ceiling));
     }
 
+
+    // Power is sqrt(share). A second square root used to compress a 25:1
+    // contrast down to just over 2:1 at the synapses. Keep a fine, readable
+    // minimum stroke but let large transfers carry most of the light.
+    function flowProfile(power) {
+        const load=power**1.72;
+        return {
+            width:.39+5.25*load,
+            opacity:.52+.48*power,
+            pulse:load,
+            rate:.28+3.46*load,
+            density:.48+2.56*load,
+        };
+    }
 
     async function brainRenderer(surface,weekday,region=surface) {
         const gl = surface.getContext('webgl',{alpha:true,antialias:true,depth:false});
@@ -983,7 +997,7 @@
                 // Only vertices of the active partition receive a packet. The
                 // same value lights the coloured point and its incident fibres.
                 float impulse=firing*(1.-morph)*(1.-yearMix);
-                float reservoir=charge*activity*(1.-yearMix);
+                float reservoir=charge*activity*(1.-yearMix)*(.42+.58*flowAmount);
                 float glow = clamp(crest+.84*proximity+impulse,0.,1.);
                 float core = mix(.91-.16*paper,1.,point)*(.82+.18*flowAmount);
                 // Separate the rear hemisphere and the brighter, camera-facing crests.
@@ -1020,7 +1034,7 @@
                         alpha*=1.-smoothstep(.08,shape<.5 ? .32 : .54,yearMix);
                     }
                 }
-                float flash=clamp(.17*reservoir+.8*impulse,0.,1.);
+                float flash=clamp(.21*reservoir+.92*impulse,0.,1.);
                 vec3 tint=mix(tone.rgb,vec3(.99),min(1.,shine+flash*(1.-paper)));
                 pigment=vec4(tint*(1.-.3*flash*paper),alpha);
                 gl_Position = vec4(xy,0.,1.);
@@ -1029,7 +1043,7 @@
                 gl_PointSize = ratio*(shape>1.5 ? mix(2.1,size,lit) : 1.4+depth);
                 gl_PointSize = mix(gl_PointSize,ratio*(shape>1.5 ? 7.5 : 1.4+depth)*(.52+.48*chartOnly),morph);
                 gl_PointSize = mix(gl_PointSize,ratio*10.,travel);
-                gl_PointSize = (gl_PointSize+ratio*(impulse*17.+reservoir*3.))*pointQuality;
+                gl_PointSize = (gl_PointSize+ratio*(impulse*19.+reservoir*4.))*pointQuality;
             }`);
         shader(gl.FRAGMENT_SHADER,`
             precision mediump float;
@@ -1044,15 +1058,17 @@
                     float d=abs(stream.x), u=fract(stream.y+.1);
                     float peak=(1.-smoothstep(.01,.095,abs(u-.1)))*stream.w;
                     float tail=smoothstep(.02,.1,u)*(1.-smoothstep(.1,.56,u))*stream.w;
-                    float width=stream.z*(1.+.18*peak+.12*tail+.64*energy);
+                    // A dense moving core and a softer, wider bow at the front
+                    // of the wave. In light mode preserve a coloured ink edge.
+                    float width=stream.z*(1.+.38*peak+.18*tail+(2.2-.45*energy)*energy);
                     float line=1.-smoothstep(width-.5,width+.5,d);
-                    float light=1.-smoothstep(.1,width*3.1+1.,d);
-                    float core=1.-smoothstep(.0,.68*width+.46,d);
-                    float corona=1.-smoothstep(.0,stream.z*4.5+3.,d);
-                    float a=clamp(line*(.63+.32*tail)+light*(.12+.32*peak+.26*tail),0.,1.);
-                    vec3 ink=mix(pigment.rgb,vec3(.99),min(1.,core*(.06+.55*tail+.87*peak))*(1.-.16*paper));
-                    ink=mix(ink,vec3(1.),min(.96,core*energy));
-                    a=min(1.,a+corona*energy*.68)*pigment.a;
+                    float core=1.-smoothstep(.0,.69*width+.48,d);
+                    float halo=1.-smoothstep(.0,stream.z*5.+2.5,d);
+                    float ridge=smoothstep(.35,.7,width)*(1.-smoothstep(.0,.33*width+.18,abs(d-.74*width)));
+                    float shine=min(1.,.51*tail+.93*peak+1.35*energy);
+                    float a=line*(.55+.28*core+.21*shine)+halo*halo*(.14+.62*shine+.5*energy);
+                    vec3 ink=mix(pigment.rgb,vec3(.99),min(.99,core*(.13+1.25*shine)+.26*ridge*shine)*(1.-.39*paper));
+                    a=clamp(a,0.,1.)*pigment.a;
                     gl_FragColor=vec4(ink*a,a);
                     return;
                 }
@@ -1251,11 +1267,15 @@
                     const alpha=edge.alpha*(1-paintedMorph*10);
                     // Integrate speed instead of multiplying an absolute clock by
                     // a changing speed, which would jump on every new reading.
-                    const rate=.46+power*2.35;
+                    const {rate,density,opacity,pulse,width:span}=flowProfile(power);
                     if (active) edge.phase=(edge.phase+elapsed*.001*rate)%1;
                     const packet=active && edge.lit && !edge.distant ? living : 0;
+                    // Let the opposing side recede while this side fires. This
+                    // changes light only, never the measured width or the tip set.
+                    const counter=Math.max(0,-sign*Math.sin(chargeClock*2*Math.PI));
+                    const presence=1-.57*packet*counter*counter;
                     const phase=edge.phase;
-                    const force=packet*alpha*Math.sqrt(power);
+                    const force=packet*alpha*pulse;
                     const landing=dim===0 ? .272 : .694;
                     // Inbound fronts charge deeper branches. Outbound fronts
                     // travel back to their model tips before leaving the brain.
@@ -1264,8 +1284,8 @@
                         const strength=force*waveLevel(chargeClock,at);
                         if (strength>.004) for (const id of ids) fire(id,strength);
                     });
-                    const pitch=(vertical ? 73 : 171)*device/(.7+power*1.76);
-                    const width=device*(.51+power*2.45);
+                    const pitch=(vertical ? 73 : 171)*device/density;
+                    const width=device*span;
                     const rgb=edge.rgb;
                     // A larger trunk separates sooner into a wider fan. Its ends
                     // rotate with the exact vertices that already carry this activity.
@@ -1285,10 +1305,21 @@
                     const reach=Math.min(vertical ? h*.112 : w*.23,nearest)*(.72-.42*power);
                     const forkX=vertical ? x0 : x0+sign*reach;
                     const forkY=vertical ? y0+sign*reach : y0;
-                    const split=branches.length>1 ? .74 : 1;
-                    ribbon(x0,y0,forkX,forkY,segments,width,width*split,null);
-                    const strand=branches.length===1 ? width : Math.max(.69*device,width/Math.sqrt(branches.length));
-                    for (const {id,x,y} of branches) ribbon(forkX,forkY,x,y,twigs,strand,.48*device,id);
+                    // Distribute the fibres across the trunk instead of making
+                    // all of them converge on one white dot at the split.
+                    const split=branches.length>1 ? .85 : 1;
+                    // Overlap and feather the fork in travelled pixels, with
+                    // phase zero still at the shared cross section.
+                    const overlap=Math.min(reach*.49,3+width*4);
+                    const extension=sign*overlap;
+                    ribbon(x0,y0,forkX+(vertical?0:extension),forkY+(vertical?extension:0),segments,width,width*split,null);
+                    branches.sort((a,b)=>vertical ? a.x-b.x : a.y-b.y);
+                    const strand=Math.max(.5*device,width/Math.sqrt(branches.length));
+                    for (let i=0;i<branches.length;i++) {
+                        const {id,x,y}=branches[i];
+                        const spread=width*split*((2*i+1)/branches.length-1);
+                        ribbon(forkX+(vertical?spread:0),forkY+(vertical?0:spread),x,y,twigs,strand,(.36+.45*power)*device,id);
+                    }
 
                     function ribbon(ax,ay,bx,by,steps,startWidth,endWidth,vertex) {
                         const trunk=vertex===null;
@@ -1306,7 +1337,7 @@
                         if (!trunk && packet) {
                             const arrival=phase-sign*length/pitch;
                             const cycle=Math.abs(arrival-Math.round(arrival));
-                            const strength=packet*alpha*(.22+.78*power)*Math.max(0,1-cycle*4);
+                            const strength=packet*presence*alpha*(.06+.94*pulse)*Math.max(0,1-cycle*4);
                             fire(vertex,strength);
                         }
                         // Duplicate the outer vertices between neighbouring strips
@@ -1317,22 +1348,27 @@
                             const t=j/steps;
                             const taper=startWidth+(endWidth-startWidth)*(trunk ? t**4 : t);
                             // Thin and submerge the filament as it enters the mesh.
-                            const immersion=trunk ? 1 : .29+.71*(1-t)**2;
-                            const fromLabel=trunk ? .23*t : .23+.77*t;
+                            const immersion=trunk ? 1 : .30+.7*(1-t)**2;
+                            const distance=samples[k+2];
+                            const blendAt=trunk ? (length-distance)/overlap : distance/overlap;
+                            const join=Math.min(1,Math.max(0,blendAt));
+                            const cap=trunk ? Math.min(1,distance/(width*2.7)) : 1;
+                            const feather=cap*join*join*(3-2*join);
+                            const fromLabel=trunk ? .23*distance/reach : .23+.77*t;
                             const surge=force*waveLevel(chargeClock,landing-sign*(1-fromLabel)*.205);
                             const extent=taper*5.2+3;
                             const norm=extent/Math.max(.001,Math.hypot(vx,vy));
-                            const remaining=length-samples[k+2];
+                            const remaining=trunk ? reach-distance : -distance;
                             for (let side=-1;side<=1;side+=2) {
                                 const a=written;
                                 routeStrip[a]=2*(samples[k]-side*vy*norm)/fullWidth-1;
                                 routeStrip[a+1]=1-2*(samples[k+1]+side*vx*norm)/fullHeight;
                                 routeStrip[a+2]=side*extent;
                                 routeStrip[a+3]=rgb[0]; routeStrip[a+4]=rgb[1]; routeStrip[a+5]=rgb[2];
-                                routeStrip[a+6]=alpha*Math.min(1,immersion+.35*surge);
-                                routeStrip[a+7]=phase+sign*(trunk ? remaining : remaining-length)/pitch;
+                                routeStrip[a+6]=feather*presence*opacity*alpha*Math.min(1,immersion+.52*surge);
+                                routeStrip[a+7]=phase+sign*remaining/pitch;
                                 routeStrip[a+8]=taper;
-                                routeStrip[a+9]=packet;
+                                routeStrip[a+9]=packet*presence*(.24+.76*power);
                                 routeStrip[a+10]=surge;
                                 written+=stride;
                                 if ((!j && side===-1) || (j===steps && side===1)) {

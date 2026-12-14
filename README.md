@@ -15,7 +15,7 @@ This downloads the ready-to-run application from GitHub and opens a local URL in
 To pin the release, use
 
 ```sh
-npx -y github:fdwind1991/TokenCortex#v1.1.0
+npx -y github:fdwind1991/TokenCortex#v1.1.1
 ```
 
 To explore without scanning local activity, use
@@ -52,7 +52,7 @@ By default, the first available source opens in the order Codex, Claude Code, Ol
 
 - **Select** a project, model, role or token type to trace its contribution. Drag the network to rotate it. Open **Details** for the selected breakdown and estimate coverage. The mode menu below the title changes the measure.
 - **Tools** (the terminal icon) lists recorded calls across the entire source. Choose a tool to isolate its history, show the selected period, or jump to its busiest day in the current window. The network retains its project filters. Tool counts span all projects because the recording does not reliably attribute individual calls to token measurements.
-- **Follow the flow** from project labels into the coloured activity points and back out towards models. Larger flows fan out to more of the active vertices. Line width and pulse frequency reflect volume on a square-root scale relative to the peak day in the range or the total in period view. One cycle gathers energy along project branches, lights the active fibres and releases toward models. Direction and timing illustrate aggregate activity and do not reconstruct individual requests. Hover over a label or focus it with the keyboard to trace recorded relationships.
+- **Follow the flow** from project labels into the coloured activity points and back out towards models. Larger flows fan out to more of the active vertices. Width above a fine minimum stroke, pulse strength and frequency above idle scale with the volume fraction raised to 0.86. The reference is the peak day in range, or the total in period view. Read exact amounts at the labels. One cycle gathers energy along project branches, lights the active fibres and releases toward models. Direction and timing illustrate aggregate activity and do not reconstruct individual requests. Hover over a label or focus it with the keyboard to trace recorded relationships.
 - **Explore time** with the day arrows, play button and curved scrubber. Tap the date to open the activity calendar. The 365-day window ends on the latest usage reading or confirmed tool call in the local time zone. Tool-only days do not add token measurements. The overview includes all recorded sessions with usable evidence.
 - **Interpret the numbers** using the on-screen legend. Agent time sums observed task durations, including work in parallel. Tasks and time refer to all projects. A dash means unavailable. Missing days stay distinct from measured zeroes.
 
