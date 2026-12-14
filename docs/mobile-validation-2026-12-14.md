@@ -28,7 +28,17 @@ The change is on `fix/mobile-flow-20261214`. No GitHub Actions workflow was adde
 
 Drawers make the background inert, maintain keyboard focus and restore the actual opener. Source replacement releases bindings through the existing AbortSignal lifecycle. Resizing preserves the current report or page. The visible mobile status opens the existing source diagnostics; failed clipboard access gives visible feedback.
 
-The live WebGL canvas and hit plane stay attached. Hidden mobile orbit labels no longer supply screen-edge endpoints to the renderer. The original desktop CSS files are unchanged.
+The live WebGL canvas and hit plane stay attached. The stream correction below restores the actual project and model ports on mobile. The original desktop CSS files are unchanged.
+
+## Follow-up: restore mobile streams
+
+The first mobile revision hid the source/destination rails and disabled the external channel state. This removed the top/bottom streams. An older cached script could also measure hidden ports as zero-size rectangles and draw a stray stream from the viewport origin. The reported screenshot is consistent with that mixed-asset case; it is not a captured trace from the user's device.
+
+The correction keeps real project ports above the brain and every real model port below it, with compact labels and full lists in the existing drawers. Short touch landscape uses the same vertical routing. Nonmeasurable ports are rejected, and orientation/layout changes discard only obsolete screen-coordinate trails. The pulse clocks, wave functions and shaders are retained.
+
+The static demo now places all browser assets, transitive modules and synthetic data in one content-addressed `assets/<sha256>/` directory. Publishing preserves earlier release directories and legacy root assets. Module-relative mesh/data defaults prevent a new entry script from accidentally loading a different release's dataset.
+
+Follow-up verification on macOS arm64, Node 26.7.0 and WebKit 27.2: **245 Node tests, packed installation/startup, and 29 browser journeys passed**, with no failures, skips or retries. The added stream journey observes actual WebGL strip uploads and draw calls, matching endpoints to visible DOM ports and checking advancing phases on both rails. It covers December 6, connection depth 2, the Activity timeline, day navigation, 375 × 667, 390 × 844, 844 × 390 and the return to 1280 × 800 desktop. The same canvas remains attached throughout. The earlier checks that only confirmed renderer startup were insufficient to detect missing streams.
 
 ## Executed validation
 

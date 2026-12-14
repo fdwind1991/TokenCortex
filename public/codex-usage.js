@@ -8,7 +8,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
     root.dataset.usageReady = '1';
     const standalone = root.hasAttribute('data-standalone');
     const demoAssembly = standalone && document.documentElement.hasAttribute('data-hosted-demo');
-    const meshURL = root.dataset.mesh || 'brain.points.json';
+    const meshURL = root.dataset.mesh || new URL('brain.points.json',import.meta.url);
     const dialog = root.querySelector('dialog');
     const opener = root.querySelector('[data-open]');
     const get = selector => dialog.querySelector(selector);
@@ -2824,7 +2824,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                     edge.begin=edge.end=written;
                     const {pin,dim}=edge;
                     const route=layout.routes.get(edge);
-                    if (pin.x===undefined || !edge.rgb || !route.length) continue;
+                    if (!Number.isFinite(pin.x) || !Number.isFinite(pin.y) || !edge.rgb || !route.length) continue;
                     const x0=pin.x+dx, y0=pin.y+dy;
                     const sign=dim===0 ? 1 : -1;
                     const dimmed=highlighting && !tracedEdges.has(edge);
@@ -3734,7 +3734,12 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 dirty=true;
                 schedule();
             },
-            layoutChanged() { schedule(); },
+            layoutChanged(resetChannels=false) {
+                // A reflow changes screen coordinates, not the measured route or
+                // its clock. Old screen-space trails must not cross the new UI.
+                if (resetChannels) previousEdges=afterglow=null;
+                schedule();
+            },
             rebind(firstWeekday) {
                 if (weekday!==firstWeekday) {
                     weekday=firstWeekday;
@@ -4123,6 +4128,9 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
         const space=get('.usage-space'), surface=get('[data-cortex]'), wires=get('[data-wires]');
         const cortex=get('[data-brain-hit]') ?? surface;
         const compactScene=matchMedia('(max-width:760px) and (min-height:576px), (max-width:760px) and (orientation:portrait)');
+        const mobileScene=matchMedia(MOBILE_QUERY);
+        const phoneScene=()=>standalone && mobileScene.matches;
+        const verticalScene=()=>phoneScene() || compactScene.matches;
         const pathBudget=()=>compactScene.matches || innerHeight<576 ? 990 : 1900;
         const wideScene=matchMedia('(min-width:1000px) and (min-height:576px)');
         const svgTag=tag=>document.createElementNS(wires.namespaceURI,tag);
@@ -4246,8 +4254,9 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             shown.add(edge);
         }
         function channelState() {
-            if (mobile?.active || !geometry || view!=='brain' || chart || !edges.length) return null;
-            return {geometry,edges,vertical:compactScene.matches,layer:projection.primary ?? layer,
+            if (!geometry || geometry.w<=0 || geometry.h<=0 || geometry.vertical!==verticalScene() ||
+                view!=='brain' || chart || !edges.length) return null;
+            return {geometry,edges,vertical:geometry.vertical,layer:projection.primary ?? layer,
                 records:projection.ordinary ? (projection.work ?? filtered).records : null,
                 ceiling:projection.ceiling ?? (whole ? context.tokens : periodVolume)};
         }
@@ -4384,7 +4393,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 const totals=dist.groups[dim];
                 const roleLimit=wideScene.matches?3:1;
                 const limit=dim===1 ? totals.size : dim===3 && standalone ? roleLimit :
-                    compactScene.matches || dim>=2 || innerHeight<576 ? 3 : 4;
+                    verticalScene() || dim>=2 || innerHeight<576 ? 3 : 4;
                 const selection=filters[dim], focus=single(selection);
                 const projected=grouped && layer===dim;
                 const preview=dim===layer && projection.ordinary ? zoomPreview : null;
@@ -4427,11 +4436,12 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                     } else projectHub.el.removeAttribute('title');
                 }
                 if (dim===1) {
-                    rail.classList.toggle('many-models',ids.length>(compactScene.matches ? 3 : 7));
-                    rail.classList.toggle('dense-models',ids.length>5);
+                    rail.classList.toggle('many-models',ids.length>(verticalScene() ? 3 : 7));
+                    const dense=ids.length>(phoneScene() ? 4 : 5);
+                    rail.classList.toggle('dense-models',dense);
                     const summary=rail.querySelector('[data-model-summary]');
                     if (summary) {
-                        summary.hidden=!compactScene.matches || ids.length<=5;
+                        summary.hidden=!verticalScene() || !dense;
                         if (!summary.hidden) {
                             const key=focus || ids[0];
                             const title=label(dim,key);
@@ -4461,12 +4471,15 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                         }
                         // Keep the distinguishing version visible in a narrow rail.
                         // Full model and provider stay in title, aria and selection.
-                        const title=compactScene.matches && ids.length>5
+                        const title=verticalScene() && ids.length>5
                             ? pin.fullName.replace(/^gpt-(?=[0-9])/i,'').replace(/^claude-/i,'')
                             : pin.fullName;
                         if (pin.name.textContent!==title) pin.name.textContent=title;
                     }
                     pin.el.inert=false;
+                    // Dense mobile destinations stay real, measured ports; the
+                    // full-size Models control exposes their accessible list.
+                    if (dim===1) pin.el.tabIndex=phoneScene() && ids.length>4 ? -1 : 0;
                     pin.el.classList.add('is-present');
                     const included=matchesFilter(selection,key);
                     pin.el.classList.toggle('is-muted',dim!==3 && !included);
@@ -4543,7 +4556,9 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 if (!visible() || chart) return;
                 const box=space.getBoundingClientRect(), c=cortex.getBoundingClientRect();
                 const full=surface.getBoundingClientRect();
-                if (standalone && !compactScene.matches) {
+                if (verticalScene()) {
+                    rails[1].classList.remove('inline-models','sampled-models');
+                } else if (standalone) {
                     // Budget for one or two lines using the actual remaining height.
                     const rail=rails[1], n=Number(rail.style.getPropertyValue('--n'));
                     const expanded=rail.classList.contains('has-reasoning');
@@ -4558,27 +4573,39 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                         }
                     }
                 }
-                geometry={left:c.left-box.left,top:c.top-box.top,w:c.width,h:c.height,
-                    dx:box.left-full.left,dy:box.top-full.top};
+                const nextGeometry={left:c.left-box.left,top:c.top-box.top,w:c.width,h:c.height,
+                    dx:box.left-full.left,dy:box.top-full.top,vertical:verticalScene()};
+                let resetChannels=!geometry || geometry.vertical!==nextGeometry.vertical ||
+                    ['left','top','w','h','dx','dy'].some(key=>Math.abs(geometry[key]-nextGeometry[key])>.5);
+                geometry=nextGeometry;
                 for (const edge of edges) {
                     const {pin}=edge;
                     edge.rgb=displayRGB(getComputedStyle(pin.dot).backgroundColor);
                     // In portrait, converge on the model above the labels.
                     // Landscape has room for a separate landing for each level.
-                    const dot=edge.effort && compactScene.matches ? pins[1].get(edge.key).dot : pin.dot;
+                    const dot=edge.effort && verticalScene() ? pins[1].get(edge.key).dot : pin.dot;
                     const d=dot.getBoundingClientRect();
-                    if (edge.effort && !compactScene.matches) {
+                    const measurable=dot.isConnected && d.width>0 && d.height>0 &&
+                        [d.left,d.top,d.width,d.height].every(Number.isFinite) &&
+                        getComputedStyle(dot).visibility!=='hidden';
+                    if (!measurable) {
+                        pin.x=pin.y=undefined;
+                        resetChannels=true;
+                        continue;
+                    }
+                    if (edge.effort && !verticalScene()) {
                         const bounds=efforts.getBoundingClientRect();
                         const y=d.top+d.height/2;
                         if (y<bounds.top || y>bounds.bottom) {
-                            pin.x=undefined;
+                            pin.x=pin.y=undefined;
+                            resetChannels=true;
                             continue;
                         }
                     }
                     pin.x=d.left+d.width/2-box.left;
                     pin.y=d.top+d.height/2-box.top;
                 }
-                brain?.layoutChanged();
+                brain?.layoutChanged(resetChannels);
                 followPose(pose);
                 if (performance.now()<magneticUntil) scheduleLayout();
             });
@@ -4610,6 +4637,11 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
         }
         observe(cortex,scheduleLayout);
         listen(compactScene,'change',()=>{if (visible()) paint();});
+        listen(mobileScene,'change',()=>{
+            geometry=null;
+            brain?.layoutChanged(true);
+            if (visible()) paint();
+        });
         listen(wideScene,'change',()=>{if (visible()) paint();});
         space.addEventListener('transitionend',scheduleLayout);
         observe(get('.usage-context'),()=>{ brain?.resize(); scheduleLayout(); });
@@ -7869,7 +7901,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
     if (standalone) document.addEventListener('click',event=>{
         if (event.target.closest('[data-reload]')) location.reload();
     });
-    fetch(root.dataset.source || 'usage.json', {
+    fetch(root.dataset.source || new URL('usage.json',import.meta.url), {
         cache:'no-store',
         credentials:'omit', referrerPolicy:'no-referrer', redirect:'error',
         signal:standalone ? undefined : AbortSignal.timeout(6000)
