@@ -3,7 +3,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { browserSummary, environmentMetadata, packageMetadata, repositoryRoot, run, runNpm, sandbox, writeReport } from './check-support.mjs';
+import { browserSummary, environmentMetadata, nodeTestSummary, packageMetadata, repositoryRoot, run, runNpm, sandbox, writeReport } from './check-support.mjs';
 import { smokePackage } from './smoke-package.mjs';
 
 const {values} = parseArgs({options:{report:{type:'string'},browser:{type:'string'},'skip-browser':{type:'boolean'},help:{type:'boolean',short:'h'}}});
@@ -28,11 +28,11 @@ if (values.help) {
             let passed = result.code===0 && !result.timedOut && !result.outputLimit;
             let summary;
             if (summarize) {
-                try { summary = await summarize(); }
+                try { summary = await summarize(result); }
                 catch (error) { passed=false;summary={reportError:error.message}; }
-                if (summary.unexpected>0 || summary.errors>0) passed=false;
+                if (summary.unexpected>0 || summary.errors>0 || summary.fail>0 || summary.cancelled>0) passed=false;
             }
-            const status = !passed ? 'failed' : summary?.skipped>0 ? 'passed_with_skips' : 'passed';
+            const status = !passed ? 'failed' : summary?.skipped>0 || summary?.todo>0 ? 'passed_with_skips' : 'passed';
             report.checks.push({name,command,status,exitCode:result.code,
                 signal:result.signal,timedOut:result.timedOut,durationMs:result.durationMs,log,...(summary ? {summary} : {})});
             console.log(`${name}: ${status}${summary?.skipped ? ` (${summary.skipped} skipped)` : ''}`);
@@ -45,8 +45,8 @@ if (values.help) {
     };
     try {
         await writeReport(path,report);
-        await commandCheck('node-tests','node --test',()=>run(process.execPath,['--test'],{
-            cwd:repositoryRoot,env:isolated.env,timeout:180000}));
+        await commandCheck('node-tests','node --test --test-reporter=tap',()=>run(process.execPath,['--test','--test-reporter=tap'],{
+            cwd:repositoryRoot,env:isolated.env,timeout:180000}),result=>nodeTestSummary(result.stdout));
         const packageReport = join(dirname(path),'package-smoke.json');
         try {
             console.log('Checking packed installation…');

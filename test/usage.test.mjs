@@ -17,6 +17,7 @@ const count = ({total, input, read = 0, output = 0, reasoning = 0, write = 0, ho
         reasoning_output_tokens:reasoning,cache_write_input_tokens:write}}},hour);
 const serialize = rows => rows.map(row=>JSON.stringify(row)+'\n').join('');
 const DAY = '2024-01-09';
+const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
 
 async function fixture(t) {
     const home = await realpath(await mkdtemp(join(tmpdir(),'tokencortex-synthetic-')));
@@ -569,16 +570,27 @@ test('follows configured top roots but does not follow descendant links', async 
     const sessionRoot=join(fixtureRoot,'moved-sessions');
     const archiveRoot=join(fixtureRoot,'moved-archives');
     for (const dir of [actual,sessionRoot,archiveRoot]) await mkdir(dir);
-    await symlink(actual,local,'dir');
-    await symlink(sessionRoot,join(actual,'sessions'),'dir');
-    await symlink(archiveRoot,join(actual,'archived_sessions'),'dir');
+    await symlink(actual,local,directoryLinkType);
+    await symlink(sessionRoot,join(actual,'sessions'),directoryLinkType);
+    await symlink(archiveRoot,join(actual,'archived_sessions'),directoryLinkType);
     await logfile(fixtureRoot,'outside.jsonl',[meta('blocked'),count({total:999,input:999})]);
-    await symlink(join(fixtureRoot,'outside.jsonl'),join(sessionRoot,'blocked.jsonl'));
-    await symlink(fixtureRoot,join(sessionRoot,'blocked-folder'),'dir');
+    await symlink(fixtureRoot,join(sessionRoot,'blocked-folder'),directoryLinkType);
     await logfile(sessionRoot,'found.jsonl',[meta('found'),count({total:2,input:2})]);
     await logfile(archiveRoot,'archive.jsonl',[meta('archive'),count({total:3,input:3})]);
     const result=await readUsage(local);
     assert.equal(result.tokens,5);
+    await t.test('file links cannot import activity from outside the resolved stores',async t=>{
+        try {
+            await symlink(join(fixtureRoot,'outside.jsonl'),join(sessionRoot,'blocked.jsonl'),'file');
+        } catch (error) {
+            if (!['EPERM','EACCES','ENOTSUP'].includes(error.code)) throw error;
+            t.skip(`File symlinks unavailable (${error.code}); this file-link boundary check was not verified.`);
+            return;
+        }
+        const linked=await readUsage(local);
+        assert.equal(linked.tokens,5);
+        assert.deepEqual(linked,result);
+    });
 });
 
 test('rescans updated or removed files, preserves measured zero, and leaves disk unchanged', async t=>{

@@ -12,6 +12,7 @@ const DAY = '2026-09-20';
 const PRIOR_DAY = '2026-09-19';
 const SECRET = 'FIXTURE-NOT-FOR-OUTPUT';
 const encode = rows => rows.map(row=>JSON.stringify(row)+'\n').join('');
+const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
 
 async function temporary(t) {
     const dir = await realpath(await mkdtemp(join(tmpdir(),'tokencortex-source-fixture-')));
@@ -83,9 +84,9 @@ test('readSources combines Codex roots and verified archive links without adding
     const archived=await make(dir,'relocated-archive');
     const alias=await make(dir,'alias-home');
     const second=await make(dir,'second','sessions');
-    await symlink(active,join(primary,'sessions'),'dir');
-    await symlink(archived,join(primary,'archived_sessions'),'dir');
-    await symlink(active,join(alias,'sessions'),'dir');
+    await symlink(active,join(primary,'sessions'),directoryLinkType);
+    await symlink(archived,join(primary,'archived_sessions'),directoryLinkType);
+    await symlink(active,join(alias,'sessions'),directoryLinkType);
     await write(active,'arbitrary-rollout.jsonl',codex('private-session-A',11));
     await write(archived,'active-session-copy.jsonl.gz',codex('private-session-A',11));
     await write(archived,'reimport-with-different-meta-id.jsonl',codex('private-session-import',11));
@@ -93,8 +94,7 @@ test('readSources combines Codex roots and verified archive links without adding
     await write(second,'second-path.jsonl',codex('private-session-C',23,3));
     const outside=await make(dir,'outside');
     await write(outside,'broken-boundary.jsonl',codex('excluded-private-id',9999,6));
-    await symlink(outside,join(active,'linked-child'),'dir');
-    await symlink(join(outside,'broken-boundary.jsonl'),join(active,'linked-file.jsonl'));
+    await symlink(outside,join(active,'linked-child'),directoryLinkType);
     const auto=await make(dir,'auto-home','.codex','sessions');
     await write(auto,'not-selected.jsonl',codex('automatic-store-id',762,9));
     const privateClaude=await make(dir,'auto-home','.claude','projects');
@@ -121,6 +121,18 @@ test('readSources combines Codex roots and verified archive links without adding
     for(const text of [dir,SECRET,'private-session-A','private-session-B','private-session-C','private-session-import','excluded-private-id']) {
         assert.ok(!JSON.stringify(result).includes(text));
     }
+    await t.test('file links cannot import activity from outside the configured stores',async t=>{
+        try {
+            await symlink(join(outside,'broken-boundary.jsonl'),join(active,'linked-file.jsonl'),'file');
+        } catch (error) {
+            if (!['EPERM','EACCES','ENOTSUP'].includes(error.code)) throw error;
+            t.skip(`File symlinks unavailable (${error.code}); this file-link boundary check was not verified.`);
+            return;
+        }
+        const linked=await readSources(roots);
+        assert.equal(linked.codex.tokens,53);
+        assert.deepEqual(linked,result);
+    });
 });
 
 test('Codex, Claude Code and Ollama remain separate even with coincident timestamps or duplicate exports',async t=>{

@@ -137,6 +137,8 @@ The verification and package commands accept `--report <path>`. The benchmark al
 
 Browser binaries are installed development tools, never user profiles. `TOKENCORTEX_CHROMIUM_PATH` can explicitly select an existing Chromium executable for constrained test hosts. Missing browsers fail verification; they are not silently skipped. The Windows automated shutdown check proves process termination, closed HTTP endpoints and port reuse. Pressing Ctrl+C in a real Windows console remains a separate manual check.
 
+For an explicitly scoped Safari-engine check on macOS, use `npm run verify -- --browser webkit`. See [the 1.3.8 validation record](docs/validation-1.3.8.md) for executed environments, browser limitations and benchmark observations. A passing run on one operating system is not a Windows certification.
+
 To build the GitHub Pages demo from a checkout, run `node scripts/build-demo.mjs demo-site` with a new output directory. Publish only its contents at the root of `gh-pages`. The export uses the built-in synthetic generator and a fixed list of browser assets. It requires no scan or server. The public snapshot is updated separately from local releases.
 
 [MIT](LICENSE) for original code. The adapted brain geometry and its render are based on [Brain for Blender by Anderson Winkler](https://brainder.org/research/brain-for-blender/) under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). Inter is distributed under SIL OFL 1.1. See [third-party notices](THIRD_PARTY.md).

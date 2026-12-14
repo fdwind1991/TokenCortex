@@ -62,6 +62,23 @@ export function environmentMetadata() {
     return {platform:process.platform,arch:process.arch,node:process.version};
 }
 
+export function nodeTestSummary(tap) {
+    const counts = {};
+    // Only the final top-level TAP summary counts; nested subtest summaries
+    // are indented, and diagnostic output can contain earlier summaries.
+    for (const match of tap.matchAll(/^# (tests|pass|fail|skipped|cancelled|todo) (\d+)\r?$/gm)) {
+        counts[match[1]] = Number(match[2]);
+    }
+    for (const key of ['tests','pass','fail','skipped']) {
+        if (!Number.isSafeInteger(counts[key])) throw new Error('Missing or invalid Node TAP count: '+key);
+    }
+    for (const key of ['cancelled','todo']) {
+        counts[key] ??= 0;
+        if (!Number.isSafeInteger(counts[key])) throw new Error('Invalid Node TAP count: '+key);
+    }
+    return counts;
+}
+
 export function browserSummary(report) {
     const stats = report?.stats;
     const counts = {};

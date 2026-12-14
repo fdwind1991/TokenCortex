@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { browserSummary, isolatedEnvironment, repositoryRoot, run, sandbox } from '../scripts/check-support.mjs';
+import { browserSummary, isolatedEnvironment, nodeTestSummary, repositoryRoot, run, sandbox } from '../scripts/check-support.mjs';
 
 test('verification children isolate all supported provider and configuration homes while retaining OS executables', async t => {
     const isolated = await sandbox('tokencortex-env-test-');
@@ -85,4 +85,15 @@ test('browser report summaries retain capability skips and their reasons', () =>
     assert.equal(summary.skipped,1);
     assert.deepEqual(summary.skippedTests,[{title:'browser.spec.mjs › restores a WebGL context',project:'chromium',reasons:['WebGL unavailable on this host']}]);
     assert.throws(()=>browserSummary({stats:{expected:5}}),/Invalid browser report/);
+});
+
+test('Node TAP summaries retain final counts and platform skips, including Windows line endings', () => {
+    const summary = nodeTestSummary([
+        'TAP version 13', '# tests 1', '# pass 1', '# fail 0', '# skipped 0',
+        '    # tests 90', '    # skipped 80',
+        'ok 1 - ordinary fixture', 'ok 2 - file symlink security # SKIP Windows Developer Mode unavailable',
+        '1..2', '# tests 2', '# suites 0', '# pass 1', '# fail 0', '# cancelled 0', '# skipped 1', '# todo 0', '# duration_ms 12'
+    ].join('\r\n')+'\r\n');
+    assert.deepEqual(summary,{tests:2,pass:1,fail:0,skipped:1,cancelled:0,todo:0});
+    assert.throws(()=>nodeTestSummary('# tests 2\n# pass 1\n# fail 0\n'),/Node TAP count: skipped/);
 });
