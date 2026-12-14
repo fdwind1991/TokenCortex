@@ -91,12 +91,62 @@
     .codex-usage[data-standalone] dialog .usage-universe {
         grid-area:3/1; min-height:0; min-width:0; overflow:hidden;
     }
-    .codex-usage[data-standalone] dialog .usage-space { margin-top:0; min-height:0 }
-    .codex-usage[data-standalone] dialog .usage-universe > [data-analysis],
-    .codex-usage[data-standalone] dialog .usage-space :is(.usage-orbit,[data-wires],[data-ranks],#usage-tap) { display:none!important }
-    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-space .usage-core {
-        inset:0!important; margin:0!important; transition:none;
+    .codex-usage[data-standalone] dialog .usage-space {
+        --mobile-port-top:4.25rem; --mobile-port-bottom:4.25rem;
+        margin-top:0; min-height:0;
     }
+    .codex-usage[data-standalone] dialog .usage-universe > [data-analysis],
+    .codex-usage[data-standalone] dialog .usage-space :where(.usage-orbit,[data-wires],[data-ranks],#usage-tap) { display:none!important }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-space .usage-core {
+        inset:var(--mobile-port-top) 0 var(--mobile-port-bottom)!important; margin:0!important; transition:none;
+    }
+    /* Keep the actual data ports above and below the same live brain. Their
+       labels are compact; every model retains its own physical endpoint. */
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-space .usage-orbit:is([data-orbit="0"],[data-orbit="1"]) {
+        display:grid!important; position:absolute; inset:0 0 auto; width:100%; height:3.5rem;
+        margin:0; grid-template-columns:4.5rem minmax(0,1fr); grid-template-rows:1fr;
+        column-gap:.2rem; align-items:stretch; transform:none; transition:none;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-space .usage-orbit[data-orbit="1"] {
+        inset:auto 0 0;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-space [data-wires] { display:block!important }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) > [data-expand] {
+        position:relative; justify-self:stretch; align-self:stretch; min-width:0; min-height:2.75rem;
+        padding:.2rem .15rem; text-align:left; font-size:.75rem; line-height:1.2;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-nodes {
+        position:relative; width:100%; height:100%; margin:0; overflow:visible;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin {
+        position:absolute; left:calc(100% * var(--slot) / var(--n)); top:0;
+        width:calc(100% / var(--n)); height:100%; min-height:2.75rem;
+        display:flex; flex-flow:column nowrap; justify-content:center; align-items:center;
+        padding:.2rem .15rem .65rem; gap:.1rem; text-align:center; font-size:.75rem;
+        transform:none; transition:opacity .2s;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin > span {
+        display:block; flex:0 0 auto; max-width:100%; font-size:inherit; line-height:1.25;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin > b {
+        display:block; flex:0 0 auto; max-width:100%; font-size:.72rem; line-height:1.2;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin > small { display:none }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin > i,
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="0"] .usage-other-port:not([hidden]) {
+        display:block; position:absolute; inset:auto auto .15rem 50%; width:.42rem; height:.42rem;
+        margin:0; transform:translateX(-50%);
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin { padding:.65rem .15rem .2rem }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin > i { inset:.15rem auto auto 50% }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].dense-models .usage-pin { pointer-events:none }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].dense-models .usage-pin > :not(i) { display:none }
+    .codex-usage[data-standalone] dialog .usage-space [data-model-summary] {
+        position:absolute; inset:.65rem 0 auto 4.7rem; width:auto; height:2.75rem; min-height:2.75rem;
+        padding:.25rem .4rem; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+        font-size:.75rem; line-height:1.3; text-align:center;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-model-reasoning] { display:none!important }
     .codex-usage[data-standalone] dialog .usage-space .usage-canvas-tools {
         left:auto; right:.15rem; bottom:.45rem; transform:none;
         display:flex; flex-direction:row; gap:.4rem; padding:0;
