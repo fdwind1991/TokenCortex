@@ -1002,3 +1002,45 @@ test('combined project rankings only attribute matching Codex buckets and reject
         tokens:10, models:[['codex:gpt-5.4',10]], roles:[['worker',10]], unattributed:0,
     });
 });
+
+test('model focus reuses the exact project vertices, edges and pulse tours even when ports reorder', () => {
+    const {mesh,plan,contacts}=runInNewContext(
+        ['cortexMesh','modelPlan','routeScale','cortexTargets','cortexContacts'].map(existing).join('\n')+
+        '\n({mesh:cortexMesh,plan:modelPlan,contacts:cortexContacts})');
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const {points,partition}=mesh(positions);
+    const weights=new Map([['p1',1],['p2',.6],['p3',.01]]);
+    const records=[['p1','a',320],['p1','b',119],['p1','a',11],['p2','a',128],
+        ['p2','c',218],['p3','b',1],['p3','c',1]].map(([p,m,value])=>({keys:[p,m],value}));
+    function plot(vertical,model=null) {
+        const scope=records.filter(({keys})=>!model||keys[1]===model);
+        const nodes=[...weights.keys()].map(key=>({key,
+            value:scope.reduce((n,r)=>n+(r.keys[0]===key?r.value:0),0)})).filter(node=>node.value);
+        const layout=partition(nodes,1000,4,weights,plan(model?[...records].reverse():records,model));
+        const ports=[...nodes.map(({key},i)=>({key:key==='p3'&&!model?null:key,slot:model ? .85 : i/4,dim:0})),
+            ...(model?[model]:['a','b','c']).map((key,i)=>({key,slot:model ? .2 : i/3,dim:1}))];
+        const {paths,ids}=contacts(points,layout.anchors,ports,scope,0,vertical,1000);
+        const tours=key=>[...ids.get(ports.find(port=>port.dim===1 && port.key===key))]
+            .map(id=>[...paths.get(id).tour]).sort(([a],[b])=>a-b);
+        return {...layout,tours};
+    }
+    for (const vertical of [true,false]) {
+        const overview=plot(vertical);
+        for (const model of ['a','b','c']) {
+            const focus=plot(vertical,model);
+            assert.deepEqual(focus.tours(model),overview.tours(model));
+            assert.ok(focus.tours(model).length);
+            const ids=new Set(focus.tours(model).flat());
+            for (const [key,anchor] of focus.anchors) {
+                assert.ok(anchor.active.has(anchor.core));
+                assert.deepEqual([...anchor.active].sort(),[...overview.anchors.get(key).routes.get(model).active].sort());
+                for (const id of anchor.active) {
+                    assert.ok(overview.anchors.get(key).active.has(id));
+                    assert.ok(ids.delete(id));
+                }
+            }
+            assert.equal(ids.size,0);
+            for (const id of focus.graph.keys()) assert.ok(overview.graph.has(id));
+        }
+    }
+});

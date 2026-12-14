@@ -32,6 +32,18 @@ test('demo has a reproducible year, useful peaks, gaps and observed zero days', 
     assert.ok(data.partial);
 });
 
+test('the opening 30 days have uninterrupted activity and tool calls', () => {
+    const data = demoUsage();
+    const end = Date.parse(data.date);
+    for (let offset = 0; offset < 30; offset++) {
+        const date = new Date(end - offset * 86400000).toISOString().slice(0,10);
+        const row = data.days[date];
+        assert.ok(row.tokens > 0 && row.hours > 0 && row.turns > 0, date);
+        assert.ok(Object.keys(row.agents).length && Object.keys(row.models).length, date);
+        assert.ok(sum(Object.values(data.tools.days[date])) > 0, date);
+    }
+});
+
 test('project vectors, model vectors, roles and totals reconcile exactly', () => {
     const data = demoUsage(), projects = new Set(), seenModels = new Set(), seenRoles = new Set();
     assert.equal(Object.keys(data.projectContext).length,5);

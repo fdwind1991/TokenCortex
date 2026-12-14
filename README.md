@@ -1,8 +1,8 @@
 # <img src="public/mark.svg" width="32" alt=""> TokenCortex
 
-Explore local **Codex**, **Claude Code** and **Ollama** activity in one viewer. Rotate the WebGL brain, select a project or a model, follow its token mix and agent roles, then replay the timeline or compare days in the 3D calendar.
+Explore local **Codex**, **Claude Code** and **Ollama** activity in one viewer. The app and browser demo always open in dark mode, regardless of your system theme. Rotate the WebGL brain, select a project or a model, follow its token mix and agent roles, then replay the timeline or compare days in the 3D calendar.
 
-[**Try the interactive demo ↗**](https://fdwind1991.github.io/TokenCortex/) · Explore a synthetic year in your browser. The demo has no access to your local sessions.
+[**Try the interactive demo ↗**](https://fdwind1991.github.io/TokenCortex/) · Explore a synthetic year in your browser. The last 30 days have continuous activity so you can replay them without gaps. The demo has no access to your local sessions.
 
 ![TokenCortex showing synthetic activity in the interactive network](docs/network.png)
 
@@ -17,7 +17,7 @@ This downloads the ready-to-run application from GitHub and opens a local URL in
 To pin the release, use
 
 ```sh
-npx -y github:fdwind1991/TokenCortex#v1.3.1
+npx -y github:fdwind1991/TokenCortex#v1.3.2
 ```
 
 To explore without scanning local activity, use
@@ -58,7 +58,7 @@ During longer scans, the brain assembles and rotates once every 30 seconds. Drag
 
 - **Read the timeline** using the coverage count and the highest measured day above the curve. Select the peak to jump to that day. The three figures below the line reflect the current scope.
 - **Models ↗** opens the full list. When space is tight the network keeps all model connections and shows fewer labels. Use **×** to return directly to the brain from a panel or breakdown. **Back** or **Escape** retraces one step, including an open chart and its scroll position. Changing sources through **Filters** also supports browser Back and Forward.
-- **Select** a project, model, role or token type to trace its contribution. Drag the network to rotate it. Use **+** to focus on the busiest cluster and then a related part of the network. The path above the brain lets you step back. Zooming preserves the filter selection. Open **Details** for the selected breakdown and estimate coverage, then use **Follow connection** to isolate a recorded path. The mode menu below the title changes the measure.
+- **Select** a project, model, role or token type to trace its contribution. In the project view, a model filter isolates its existing points and pulse paths. Drag the network to rotate it. Use **+** to focus on the busiest cluster and then a related part of the network. The path above the brain lets you step back. Zooming preserves the filter selection. Open **Details** for the selected breakdown and estimate coverage, then use **Follow connection** to isolate a recorded path. The mode menu below the title changes the measure.
 - **Projects ↗** opens the project ranking. Each project lists up to two leading models and agent roles, ranked by their share of its tokens for the selected day or period. Other filters still apply. In All models only recorded Codex roles are attributed. A separate figure shows tokens with missing role data.
 - **All roles** opens the agent breakdown. Hover over a role or focus its row with the keyboard to preview its activity in the chart and timeline. Move away to restore the previous selection. Click, tap or press Enter to return to the brain with the role applied alongside your other filters. Global measurements such as hours stay at their original scope.
 - **Tools** (the terminal icon) colors the brain by recorded calls. Choose a tool in the list or on the brain to highlight its region. The timeline, calendar and peak show that tool’s calls. **Call share** gives the percentage of recorded calls for that tool in the current day or period. **Copy date** copies only the date. Return to the token network to see your existing filters.

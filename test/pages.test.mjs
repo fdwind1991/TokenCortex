@@ -25,6 +25,8 @@ test('Pages exports only the built-in demo and shared public assets into a fresh
     assert.deepEqual(JSON.parse(await readFile(join(site,'usage.json'),'utf8')), JSON.parse(JSON.stringify(demoUsage())));
     const html = await readFile(join(site,'index.html'),'utf8');
     assert.match(html, /data-hosted-demo/);
+    assert.match(html, /<meta name="color-scheme" content="dark">/);
+    assert.match(html, /<meta name="theme-color" content="#050506">/);
     assert.match(html, /<title>TokenCortex · Demo<\/title>/);
     assert.doesNotMatch(html, /Counting local files|Reading local activity|Show detected sources|local Codex sessions/);
     assert.throws(build, /EEXIST/);

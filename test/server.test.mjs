@@ -33,6 +33,21 @@ test('loopback, per-run address, fixed files, no cross-site reads', async t => {
     assert.doesNotMatch(await (await fetch(url)).text(), /TokenCortex · Demo/);
 });
 
+test('both local entry points declare the dark palette before loading styles', async t => {
+    for (const demo of [false, true]) {
+        const app = await serve({demo, load:demo ? demoUsage : () => null});
+        t.after(app.close);
+        const html = await (await fetch(app.url)).text();
+        const head = html.split('<link rel="stylesheet"')[0];
+        assert.match(head, /<meta name="color-scheme" content="dark">/);
+        assert.match(head, /<meta name="theme-color" content="#050506">/);
+        const css = await (await fetch(app.url + 'local.css')).text();
+        assert.match(css, /:root\s*\{\s*color-scheme:\s*dark;/);
+        assert.match(css, /--bg:\s*#050506;/);
+        assert.doesNotMatch(css, /prefers-color-scheme|light-dark\(/);
+    }
+});
+
 test('busy port falls back, demo includes all assets and closes', async t => {
     const first = await serve({load: () => null});
     t.after(first.close);
