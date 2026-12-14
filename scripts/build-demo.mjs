@@ -9,7 +9,7 @@ const output = process.argv[2];
 if (!output || process.argv.length !== 3) throw new Error('Usage: node scripts/build-demo.mjs <new-directory>');
 const source = path => new URL('../' + path, import.meta.url);
 const assets = [
-    'mark.svg', 'local.css', 'codex-usage.css', 'codex-pricing.js', 'codex-usage.js', 'dashboard-core.mjs',
+    'mark.svg', 'local.css', 'codex-usage.css', 'mobile.css', 'codex-pricing.js', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs',
     'progress.js', 'brain.points.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf', 'Inter-LICENSE.txt'
 ];
 const github = 'https://github.com/fdwind1991/TokenCortex';

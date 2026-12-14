@@ -1,4 +1,5 @@
 import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-core.mjs';
+import {createMobileLayout, MOBILE_QUERY} from './mobile-layout.mjs';
 
 (() => {
     const root = document.querySelector('[data-usage]');
@@ -3840,6 +3841,12 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             badge.setAttribute('aria-label',health.label+'. '+scan+' Open source status.');
             badge.toggleAttribute('data-incomplete',health.incomplete || health.attention);
         }
+        const mobileStatus=get('[data-mobile-status]');
+        if (mobileStatus) {
+            mobileStatus.hidden=!(health.incomplete || health.attention);
+            mobileStatus.textContent=health.label+' · View sources ↗';
+            mobileStatus.setAttribute('aria-label',health.label+'. Open source status.');
+        }
         for (const field of document.querySelectorAll('[data-scan-stamp]')) field.textContent=scan;
         const build=get('[data-build-info]');
         if (build) { build.hidden=!health.version; build.textContent=health.version ? 'TokenCortex '+health.version : ''; }
@@ -3881,6 +3888,7 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
         // Source changes keep the live GPU surface. Release only bindings which outlive
         // the replaced source labels (document, retained controls and observers).
         const lifetime=new AbortController(), {signal}=lifetime;
+        let mobile=null;
         const listen=(target,type,fn,options={})=>target.addEventListener(type,fn,{...options,signal});
         const observe=(node,fn)=>{
             const observer=new ResizeObserver(fn);
@@ -4220,7 +4228,7 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             shown.add(edge);
         }
         function channelState() {
-            if (!geometry || view!=='brain' || chart || !edges.length) return null;
+            if (mobile?.active || !geometry || view!=='brain' || chart || !edges.length) return null;
             return {geometry,edges,vertical:compactScene.matches,layer:projection.primary ?? layer,
                 records:projection.ordinary ? (projection.work ?? filtered).records : null,
                 ceiling:projection.ceiling ?? (whole ? context.tokens : periodVolume)};
@@ -4623,12 +4631,13 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             stop();
             const entering=!chart;
             if (entering) {
-                chartOpener=rails[dim].querySelector('[data-expand]');
+                chartOpener=mobile?.active ? mobile.chartOpener() : rails[dim].querySelector('[data-expand]');
                 chartOrigin={layer,parentLayer,filters:filters.slice()};
             }
             layer=dim;
             parentLayer=null;
             chart=true;
+            mobile?.sync();
             focusScroll=true;
             space.classList.add('has-chart');
             get('.usage-canvas-tools').inert=true;
@@ -4694,7 +4703,7 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
                         trigger:document.activeElement,preview:view==='year' ? calendarPreview : null});
                 }
             } else if (view==='brain' && name!=='brain') {
-                panelOpener=zoomLevel===3 && name==='details' ? get('[data-zoom="1"]') : get('[data-panel="'+name+'"]');
+                panelOpener=mobile?.active ? mobile.openerFor(name) : zoomLevel===3 && name==='details' ? get('[data-zoom="1"]') : get('[data-panel="'+name+'"]');
             }
             if (restore) name=restore.name;
             if (name==='project' && (!reportRoute || !single(filters[reportRoute.dim]))) name='brain';
@@ -4714,7 +4723,7 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             stop();
             const previous=view;
             if (name!=='brain') showWindowNotice('');
-            if (name==='filters' && !restore) filterOpener=document.activeElement;
+            if (name==='filters' && !restore) filterOpener=mobile?.active ? mobile.openerFor(name) : document.activeElement;
             if (chart && previous==='brain' && !back) chartScroll=get('[data-table]').scrollTop;
             const returningToChart=!overview && back && previous!=='brain' && chart;
             if (chart && back && !returningToChart) {
@@ -4730,6 +4739,7 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             if (back && zoomLevel===3) zoomLevel=2;
             if (previous==='tools') brain?.traceRoute(null);
             view=name;
+            mobile?.sync();
             calendarPanel(previous,name,restore?.preview);
             get('.usage-transport').inert=name==='year';
             if (previous==='details' && name!=='details') clearDetailPreview();
@@ -5584,6 +5594,12 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             const split=!baseline && metric==='cache' && valid(amount);
             const reading=baseline ? deltaText(d,metric)+suffix+(globalModes.has(metric) && scoped ? ' · '+copy('allScope') : '') :
                 display+(qualifier?' · '+qualifier:'');
+            mobile?.setReading({
+                value:baseline ? deltaText(d,metric)+suffix : display,
+                unit:titleFor(metric),
+                scope:[...new Set([demoAssembly ? 'Demo' : '',baseline ? 'Period comparison' :
+                    scoped && !globalModes.has(metric) || workFocus ? 'Selection' : 'All projects',qualifier].filter(Boolean))].join(' · '),
+            });
             text(primaryReading,split ? copy('shortRead')+' '+display : reading);
             primaryReading.style.color=d ? deltaColors[d.status] : split ? hue(2,'cacheRead') : 'var(--ink)';
             primaryReading.setAttribute('aria-label',(split ? copy('cacheRead') : titleFor(metric))+' · '+reading);
@@ -6368,6 +6384,7 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             fitCrumbs();
         }
         function paint() {
+            mobile?.sync();
             const span=visibleDays();
             context=aggregate(span,none);
             filtered=aggregate(span,filters);
@@ -7247,6 +7264,11 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
                 clearWindowRequest(true);
                 return;
             }
+            if (custom.hidden && mobile?.isOpen) {
+                event.preventDefault();
+                mobile.close();
+                return;
+            }
             if (custom.hidden) {
                 if ((view==='details' && detailArmed && clearDetailPreview(true)) || (view==='brain' && !chart && returnToDetailRoute())) {
                     event.preventDefault();
@@ -7444,7 +7466,7 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             showRate();
         }
         toggle('metric',metric);
-        setDepth('depth');
+        setDepth(standalone && matchMedia(MOBILE_QUERY).matches ? 'flat' : 'depth');
         markMotion();
         if (resume) setPreset(saved.windowPreset,saved.windowStart,saved.windowEnd);
         else setPreset(stacked || selected<end-29*dayMs?'all':'30');
@@ -7453,16 +7475,17 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
         let shareTimer;
         function lockHandoffHeader(locked) {
             if (!standalone) get('.usage-masthead').inert=locked;
-            else for (const control of all('.usage-masthead button:not([data-home])')) control.inert=locked;
+            else for (const control of all('.usage-masthead button:not([data-home]):not([data-mobile-home])')) control.inert=locked;
         }
         function hideHandoff(restore=false) {
             handoff.hidden=true;
             delete handoff.dataset.expired;
             get('.usage-deck').inert=false;
             lockHandoffHeader(false);
-            if (restore) (share.disabled ? get('[data-panel="year"]') : share).focus({preventScroll:true});
+            if (restore) (mobile?.active ? mobile.openerFor('share') : share.disabled ? get('[data-panel="year"]') : share).focus({preventScroll:true});
         }
         function showHandoff(expired) {
+            mobile?.close(false);
             stop();
             closeDates();
             handoff.toggleAttribute('data-expired',!!expired);
@@ -7516,6 +7539,7 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             if (link?.[1] && link[1]!==iso(selected)) showHandoff(link[1]);
         }
         function resetHome() {
+            mobile?.close(false);
             stop();
             clearRolePreview();
             hideHandoff();
@@ -7554,10 +7578,11 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             toggle('metric',metric);
             toggle('mode',metric);
             panel('brain',true);
-            if (!depth) setDepth('depth');
+            const homeDepth=!mobile?.active;
+            if (depth!==homeDepth) setDepth(homeDepth ? 'depth' : 'flat');
             setPreset('all');
             if (readLink()) history.replaceState(history.state,'',location.pathname+location.search);
-            get('[data-home]').focus({preventScroll:true});
+            get(mobile?.active ? '[data-mobile-home]' : '[data-home]').focus({preventScroll:true});
         }
         if (standalone) listen(get('[data-home]'),'click',async event=>{
             const home=event.currentTarget;
@@ -7654,6 +7679,19 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
             if (event.target!==dialog) return;
             const box=dialog.getBoundingClientRect();
             if (event.clientX<box.left || event.clientX>box.right || event.clientY<box.top || event.clientY>box.bottom) dialog.close();
+        });
+        if (standalone) mobile=createMobileLayout({
+            dialog,signal,
+            state:()=>({view,chart,hasRoles,hasTools:!get('[data-panel="tools"]').hidden,canShare:!whole,
+                filterCount:filters.flatMap(selectionKeys).length}),
+            onPanel:name=>view===name ? backStep() : panel(name),
+            onChart:dim=>{
+                if (view!=='brain') panel('brain',true);
+                showChart(dim);
+            },
+            onHome:()=>get('[data-home]').click(),
+            onShare:()=>share.click(),
+            beforeClose:()=>{closeDates();stop();if (info) showInfo(false);},
         });
         releaseView=()=>{
             stop();
@@ -7787,7 +7825,9 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
                 for (const node of all('.usage-orbit,[data-wires],.usage-transport,.usage-context'))
                     node.animate([{opacity:0},{opacity:1}],{duration:480,easing:'ease-out'});
             }
-            (get(home ? '[data-home]' : '[data-panel="filters"]')).focus({preventScroll:true});
+            const mobile=matchMedia(MOBILE_QUERY).matches;
+            get(mobile ? home ? '[data-mobile-home]' : '.usage-mobile-header [data-mobile-panel="filters"]' :
+                home ? '[data-home]' : '[data-panel="filters"]').focus({preventScroll:true});
         } catch {
             // A stale local snapshot may have been replaced by a rescan in a second tab.
             if (!signal.aborted && !home) location.replace(link.href);
