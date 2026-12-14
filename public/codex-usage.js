@@ -1087,8 +1087,8 @@
             return lines;
         }
 
-        // Use the same nominal scale throughout the timeline. A route that
-        // needs more lines than it owns is fitted locally in projectLayout.
+        // A paired scene supplies the resolution of the original measurement.
+        // Each route then fits its own unfiltered peak to its available lines.
         // Unpaired breakdowns retain the single project scale.
         const unitFloors=new WeakMap();
         function projectUnit(weights,peaks,unit,plan) {
@@ -1190,9 +1190,9 @@
             const atlas=mapProjects(weights);
             const regions=new Int32Array(points.length).fill(-1);
             const graph=new Map(), counts=new Map(), anchors=new Map(), effortEntries=[];
-            // The overview shows the reserved extent of each recorded pair as
-            // context. Only measured prefixes enter the graph and pulse paths.
-            const coverage=plan?.overview ? new Map() : undefined;
+            // Keep the full territory of each matching pair across filters.
+            // Only measured prefixes enter the graph and pulse paths.
+            const coverage=plan?.nodes ? new Map() : undefined;
             nodes.forEach(({key,value},index)=>{
                 const area=atlas.get(key);
                 if (!area || !(value>0)) return;
@@ -1200,7 +1200,7 @@
                 const {distances}=area;
                 const active=new Set(), routes=models ? new Map() : undefined;
                 let measured=0;
-                function grow(route,amount,members,peak=0,parent=amount) {
+                function grow(route,amount,members,peak=0,parent=amount,channel) {
                     if (!(amount>0)) return;
                     members.add(route.ids[0]);
                     const lines=route.lines ??= growProject(route,key);
@@ -1209,16 +1209,22 @@
                     // filtered today. A crowded pair must never coarsen the
                     // resolution of unrelated projects. Reasoning inherits
                     // the very same limit at its fixed detail magnification.
-                    const budget=(value,nominal,scale)=>{
-                        const quota=value/Math.max(nominal,peak*scale/lines.length);
+                    const budget=(value,nominal,maximum)=>{
+                        const quota=value/Math.max(nominal,maximum/lines.length);
                         return Math.min(lines.length,Math.round(quota+4*Number.EPSILON*quota));
                     };
-                    let count=budget(amount,unit,plan?.effortScale ?? 1);
-                    // Even near a floating-point rounding boundary, reasoning
-                    // is strictly a prefix of the same (possibly role-scoped)
-                    // parent. Compare integer budgets, not fractional shares.
-                    if (plan?.effortScale)
-                        count=Math.min(count,budget(parent,plan.parentUnit,1));
+                    const baseUnit=plan?.parentUnit ?? unit;
+                    let count=budget(parent,baseUnit,peak);
+                    // Each additional filter narrows the existing prefix. A
+                    // small token type is compared to its own peak, without
+                    // allocating any edges outside either parent selection.
+                    for (const slice of plan?.limits ?? []) {
+                        const value=slice.projects.get(key)?.volumes.get(channel) ?? 0;
+                        const maximum=slice.pairPeaks.get(key)?.get(channel) ?? 0;
+                        count=Math.min(count,budget(value,baseUnit,maximum));
+                    }
+                    const maximum=plan?.slicePeaks?.get(key)?.get(channel) ?? peak*(plan?.effortScale ?? 1);
+                    count=Math.min(count,budget(amount,unit,maximum));
                     for (let i=0;i<count;i++) {
                         const edge=lines[i];
                         graph.set(edge.id,edge);
@@ -1237,13 +1243,14 @@
                         if (!(amount>0)) continue;
                         const route=areas.get(other) ?? {ids:[area.ids[seed(String(other))%area.ids.length]],lines:[]};
                         const members=new Set();
-                        const parent=plan.parents?.projects.get(key)?.volumes.get(other) ?? total;
-                        grow(route,amount,members,plan.pairPeaks?.get(key)?.get(other),parent);
+                        const peak=plan.pairPeaks?.get(key)?.get(other);
+                        grow(route,amount,members,peak,total,other);
                         if (coverage && !area.shared && !route.shared && areas.has(other)) {
                             const owner={project:key,model:other};
                             for (const id of route.ids) coverage.set(points[id],owner);
                         }
-                        const reading={active:members,share:amount/models.total,value:amount};
+                        const strength=Math.sqrt(Math.min(1,amount/(peak || total)));
+                        const reading={active:members,share:amount/models.total,value:amount,strength};
                         routes.set(other,reading);
                         const raw=plan.efforts?.get(other)?.get(key);
                         if (raw?.size) {
@@ -2263,7 +2270,7 @@
                         } else {
                             float shade=mix(.35+.22*flowAmount,.49,paper)+.52*surfaceLight;
                             alpha*=mix(1.,shade,response);
-                            tint=mix(tint,field/max(.001,light),response*min(.38,.96*surfaceLight));
+                            tint=mix(tint,field/max(.001,light),response*min(.14,.96*surfaceLight));
                         }
                     } else {
                         float reflection=response*activity*surfaceLight;
@@ -3422,6 +3429,23 @@
                 }
             }
             lastLayout.tints=tints;
+            // Under reasoning, tint the surrounding tissue from the nearest
+            // measured level on this pair. No additional effort is assigned.
+            lastLayout.effortInk=undefined;
+            if (tints?.size && lastLayout.physical.coverage) {
+                const ink=lastLayout.effortInk=new Map();
+                for (const [id,color] of tints) ink.set(points[id],color);
+                for (const [p,{project,model}] of lastLayout.physical.coverage) {
+                    if (ink.has(p)) continue;
+                    const route=lastLayout.physical.anchors.get(project).routes.get(model);
+                    let best=Infinity;
+                    for (const {active} of route.efforts?.values() ?? []) {
+                        const id=active.values().next().value, q=points[id];
+                        const d=(p[0]-q[0])**2+(p[1]-q[1])**2+(p[2]-q[2])**2;
+                        if (d<best) { best=d; ink.set(p,tints.get(id)); }
+                    }
+                }
+            }
             lastLayout.colors=colors;
             if (anchorKey==='all') { centroid=null; centroidKey=anchorKey; }
             else if (anchorKey!==null && cameraChanged && !options.keepPivot) setCentroid(anchorKey);
@@ -3463,25 +3487,27 @@
             surfaceTransition=Boolean(lastLayoutBefore?.physical?.coverage && !coverage);
             if (baseChanged) {
                 const [faceInk,lineInk,pointInk]=cortexAnatomy(base[0]<.5);
-                // Only fibres within a recorded pair share its tint. Anatomical
-                // boundaries and faces stay neutral, including during hover.
-                const ink=(layout,p,other,alpha)=>{
-                    const map=other===null ? null : layout?.physical?.coverage;
-                    const owner=map?.get(p);
-                    const color=owner && (!other || owner===map.get(other)) &&
-                        layout.colors.get(layout.focus ? owner.model : owner.project);
-                    return color ? [...color.slice(0,3),other ? .34 : .39] : [...base.slice(0,3),alpha];
+                // The two ends of an anatomical line may belong to different
+                // routes. Interpolate their own colours across the boundary
+                // without adding a connection to either measured route.
+                const ink=(layout,p,alpha,kind)=>{
+                    const owner=kind && layout.physical?.coverage?.get(p);
+                    const color=owner && (layout.effortInk?.get(p) ?? layout.colors.get(layout.focus ? owner.model : owner.project));
+                    if (!color) return [...base.slice(0,3),alpha];
+                    const route=layout.physical.anchors.get(owner.project).routes.get(owner.model);
+                    const gain=.52+.48*route.strength;
+                    return [...color.slice(0,3),gain*(kind==='line' ? .37 : .39)];
                 };
-                const fixed=(p,alpha,other)=>{
-                    const to=ink(lastLayout,p,other,alpha);
-                    const from=lastLayoutBefore ? ink(lastLayoutBefore,p,other,alpha) : to;
+                const fixed=(p,alpha,kind)=>{
+                    const to=ink(lastLayout,p,alpha,kind);
+                    const from=lastLayoutBefore ? ink(lastLayoutBefore,p,alpha,kind) : to;
                     return [...p,...from,...to,-1.125,...noChart,...noChart,-1,...slots(p)];
                 };
                 staticVertices=new Float32Array([
-                    ...triangles.flatMap(p => fixed(p,faceInk,null)),
-                    ...outline.flatMap((p,i) => fixed(p,lineInk,outline[i^1]))
+                    ...triangles.flatMap(p => fixed(p,faceInk)),
+                    ...outline.flatMap(p => fixed(p,lineInk,'line'))
                 ]);
-                staticPoints=new Float32Array(points.flatMap(p => fixed(p,pointInk)));
+                staticPoints=new Float32Array(points.flatMap(p => fixed(p,pointInk,'point')));
             }
             lastBase=base;
             const seen=new Set(), activeVertices=[], activeDots=[], next=new Map(), nextRendered=new Map();
@@ -5186,21 +5212,42 @@
             if (chart && view!=='project' || reference || !['hours','turns'].includes(metric)) return null;
             return work.select(span,metric,filters);
         }
+        // Project and model filters remove entire pairs. Role and token type
+        // narrow a pair, so cache its own reference for the current time range.
+        const sliceProfiles=new Map();
+        function filterProfile(mode,mix,role,source) {
+            const matches=({keys})=>matchesFilter(role,keys[3]) && (!mix || keys[2]===mix);
+            if (whole) return projectProfile([{records:source.records.filter(matches)}]).pairPeaks;
+            const key=JSON.stringify([mode,mix,role]);
+            if (!sliceProfiles.has(key)) {
+                if (sliceProfiles.size>=8) sliceProfiles.delete(sliceProfiles.keys().next().value);
+                const profile=projectProfile(period,day=>
+                    (mode==='tokens' ? day.records : work.records(day,mode)).filter(matches));
+                sliceProfiles.set(key,profile.pairPeaks);
+            }
+            return sliceProfiles.get(key);
+        }
         function routePlan(source,scope,mode,span) {
-            // Period totals and daily peaks share territories but have different
-            // units. Filtering can reduce a route, never change that unit.
+            // Every view uses the same territories. Bound each slice by its
+            // own period reference and by the unfiltered route's prefix.
             const profile=whole ? projectProfile([source]) : periodProfiles[mode];
             const subset=filters[3] || mode==='tokens' && filters[2] ? scope.records : null;
             const plan=modelPlan(source.records,filters[1],0,subset,atlasProfile.pairs,profile.pairPeaks);
             plan.nodes=Array.from(scope.groups[0],([key,value])=>({key,value})).sort((a,b)=>a.key.localeCompare(b.key));
             const split=[];
+            if (subset) {
+                const mix=mode==='tokens' ? filters[2] : null, role=filters[3];
+                plan.slicePeaks=filterProfile(mode,mix,role,source);
+                if (mix && role) {
+                    plan.limits=[[mix,null],[null,role]].map(([type,agent])=>{
+                        const parent=source.records.filter(({keys})=>matchesFilter(agent,keys[3]) && (!type || type===keys[2]));
+                        return modelPlan(parent,null,0,null,null,filterProfile(mode,type,agent,source));
+                    });
+                }
+            }
             if (mode==='tokens' && filters[2]==='reasoning') {
                 plan.efforts=new Map();
                 plan.effortScale=periodProfiles.effortScale;
-                if (filters[3]) {
-                    const records=source.records.filter(({keys})=>matchesFilter(filters[3],keys[3]));
-                    plan.parents=modelPlan(records,null);
-                }
                 for (const model of scope.groups[1].keys()) {
                     const selection=[filters[0],model,'reasoning',filters[3]];
                     const measured=scope.groups[1].size===1 ? scope : aggregate(span,selection);
@@ -5214,16 +5261,18 @@
                     plan.efforts.set(model,byProject);
                 }
             }
-            plan.overview=mode==='tokens' && whole && !filters.some(Boolean) && !reference;
-            plan.signature=JSON.stringify([plan.signature,plan.nodes,split,plan.effortScale,plan.parents?.signature,plan.overview]);
+            plan.signature=JSON.stringify([mode,plan.signature,plan.nodes,split,plan.effortScale,
+                plan.limits?.map(limit=>limit.signature),plan.slicePeaks && [...plan.slicePeaks].map(([key,row])=>[key,[...row]])]);
             plan.focus=primary;
-            return {plan,peaks:profile.peaks};
+            // Do not round the volume per line up to the next tick on a chart.
+            // The route's connected mesh is its budget. The smallest possible
+            // reading remains a single token, one task or one millisecond.
+            return {plan,peaks:profile.peaks,unit:mode==='hours' ? 1/3600000 : 1};
         }
         function workScene(span,scope) {
             const reference=filters[0] || filters[1] || filters[3] ? work.select(span,metric,none) : scope;
-            const {plan,peaks}=routePlan(reference,scope,metric,span);
+            const {plan,peaks,unit}=routePlan(reference,scope,metric,span);
             const ceiling=whole ? current.metrics[metric] : peakReading;
-            const unit=pathUnit(ceiling || 0,metric==='turns',pathBudget());
             const items=Array.from(scope.groups[primary],([key,value])=>({
                 key,value,swatch:swatch(clusterColor(key)),
                 activate:()=>choose(primary,key),label:shortLabel(primary,key)+' · '+format(value,metric)
@@ -5312,7 +5361,7 @@
             let plan, spatial, peaks;
             if (clustered) {
                 const reference=filters.some(Boolean) ? aggregate(span,none) : scope;
-                ({plan,peaks}=routePlan(reference,scope,'tokens',span));
+                ({plan,peaks,unit:lineUnit}=routePlan(reference,scope,'tokens',span));
                 spatial=Array.from(scope.groups[primary],([key,value])=>({
                     key,value,swatch:swatch(clusterColor(key)),activate:()=>choose(primary,key)
                 }));
@@ -6857,6 +6906,7 @@
             const previous=selected;
             selected=Math.max(start,Math.min(finish,selected));
             period=days.slice((start-first)/dayMs,(finish-first)/dayMs+1);
+            sliceProfiles.clear();
             periodProfiles.tokens=projectProfile(period);
             // Give reasoning up to 10× more detail. The largest observed
             // share across every project/model/role bounds the magnification:

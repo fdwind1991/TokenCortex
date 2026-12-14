@@ -299,7 +299,7 @@ test('the integer budget of the selected parent caps reasoning even at large tok
         const plan=modelPlan(rows(role ? peak : volume),null,0,rows(value),atlas.pairs,atlas.pairPeaks);
         if (detail) {
             plan.effortScale=reasoning/volume;
-            if (role) plan.parents=modelPlan(rows(volume),null);
+            if (role) plan.limits=[modelPlan(rows(volume),null,0,null,null,atlas.pairPeaks)];
         }
         const unit=mesh.projectUnit(atlas.weights,atlas.peaks,2e9,plan);
         return mesh.partition([{key:'p',value}],value,unit,atlas.weights,plan);
@@ -334,7 +334,7 @@ test('Details reports the scoped average per visible line for tokens, hours and 
     }
 });
 
-test('Home colors the same full annual tissue in both focusses without changing measured anatomy',t=>{
+test('paired views color exactly the measured territories at every scope and retain measured anatomy',t=>{
     const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
     const mesh=cortexMesh(positions);
     const days=Object.values(demoUsage().days).map(row=>({
@@ -357,45 +357,204 @@ test('Home colors the same full annual tissue in both focusses without changing 
     }
 
     const keyOf=({project,model})=>JSON.stringify([project,model]);
-    const render=(span,focus,overview)=>{
+    const render=(span,focus,{projects,models,role,mix,paired=true}={})=>{
         const readings=span.flatMap(day=>day.records);
+        const included=({keys:[project,model]})=>(!projects || projects.includes(project)) &&
+            (!models || models.includes(model));
+        const selectParts=(agent,component)=>span.flatMap(({row,records})=>records.filter(included).flatMap(({keys})=>{
+            const [project,model]=keys;
+            const parts=agent ? row.agents?.[project]?.[model]?.[agent] : row.projects[project][model];
+            const value=parts ? component==null ? parts.reduce((sum,n)=>sum+n,0) : parts[component] : 0;
+            return value>0 ? [{keys,value}] : [];
+        }));
+        const slice=role || mix!=null ? selectParts(role,mix) : null;
+        const visible=slice ?? readings.filter(included);
         const profile=projectProfile([{records:readings}]);
-        const nodes=dim=>[...projectProfile([{records:readings}],undefined,dim).peaks]
+        const nodes=dim=>[...projectProfile([{records:visible}],undefined,dim).peaks]
             .map(([key,value])=>({key,value})).sort((a,b)=>a.key.localeCompare(b.key));
-        const plan=modelPlan(readings,null,0,null,atlas.pairs,profile.pairPeaks);
-        plan.nodes=nodes(0);
-        plan.focus=focus;
-        if (overview) plan.overview=true;
-        const unit=mesh.projectUnit(atlas.weights,profile.peaks,2e8,plan);
-        const layout=mesh.partition(nodes(focus),readings.reduce((sum,item)=>sum+item.value,0),unit,atlas.weights,plan);
-        return {layout,positive:new Set(readings.filter(({value})=>value>0).map(({keys})=>JSON.stringify(keys)))};
+        const plan=modelPlan(readings,models ?? null,0,slice,atlas.pairs,profile.pairPeaks);
+        if (slice) plan.slicePeaks=projectProfile([{records:visible}]).pairPeaks;
+        if (role && mix!=null) {
+            plan.limits=[[null,mix],[role,null]].map(([agent,component])=>{
+                const parent=selectParts(agent,component);
+                return modelPlan(parent,null,0,null,null,projectProfile([{records:parent}]).pairPeaks);
+            });
+        }
+        if (paired) {
+            plan.nodes=nodes(0);
+            plan.focus=focus;
+        }
+        const unit=mesh.projectUnit(atlas.weights,profile.peaks,1,plan);
+        assert.equal(unit,1);
+        const layout=mesh.partition(nodes(focus),visible.reduce((sum,item)=>sum+item.value,0),unit,atlas.weights,plan);
+        return {layout,positive:new Set(visible.filter(({value})=>value>0).map(({keys})=>JSON.stringify(keys)))};
     };
 
-    let annual;
-    for (const scope of [days,days.slice(-30)]) {
-        const projectHome=render(scope,0,true), modelHome=render(scope,1,true);
-        const coverage=projectHome.layout.physical.coverage;
+    const vertices=layout=>new Set([...layout.anchors.values()].flatMap(({active})=>[...active]));
+    const pairedFilters={projects:['p001','p002'],models:['gpt-6.1-sol','codex-auto-review']};
+    let annual, annualLayout, selected;
+    for (const [label,scope,filters] of [
+        ['Year',days,{}],
+        ['30 days',days.slice(-30),{}],
+        ['Projects and models',days,pairedFilters],
+        ['Projects, models and role',days,{...pairedFilters,role:'main'}],
+        ['Projects, models, role and mix',days,{...pairedFilters,role:'main',mix:3}],
+    ]) {
+        const projects=render(scope,0,filters), models=render(scope,1,filters);
+        const {layout}=projects, coverage=layout.physical.coverage;
         assert.ok(coverage instanceof Map);
-        assert.deepEqual(modelHome.layout.physical.coverage,coverage);
-        assert.deepEqual(new Set([...coverage.values()].map(keyOf)),projectHome.positive);
-        if (scope===days) {
+        assert.deepEqual(models.layout.physical.coverage,coverage);
+        assert.deepEqual(new Set([...coverage.values()].map(keyOf)),projects.positive);
+        if (!annual) {
             assert.equal(coverage.size,2129);
             assert.ok(mesh.points.every(point=>coverage.has(point)));
             annual=coverage;
+            annualLayout=layout;
         } else {
-            const expected=new Map([...annual].filter(([,owner])=>projectHome.positive.has(keyOf(owner))));
-            assert.ok(expected.size<annual.size,'the restricted period must have inactive territories');
+            const expected=new Map([...annual].filter(([,owner])=>projects.positive.has(keyOf(owner))));
+            assert.ok(expected.size>0 && expected.size<annual.size);
+            assert.ok([...expected.keys()].every(point=>coverage.has(point)));
             assert.deepEqual(coverage,expected);
+            assert.ok(isSubset(vertices(layout),vertices(annualLayout)));
+            assert.ok(isSubset(new Set(layout.graph.keys()),new Set(annualLayout.graph.keys())));
         }
-        for (const [focus,home] of [[0,projectHome],[1,modelHome]]) {
-            const {layout}=home, ordinary=render(scope,focus,false).layout;
-            assert.equal(ordinary.physical.coverage,undefined);
-            for (const key of ['graph','regions','anchors','counts']) assert.deepEqual(layout[key],ordinary[key]);
-            assert.deepEqual(layout.physical.landmarks,ordinary.physical.landmarks);
-            for (const [project,anchor] of layout.physical.anchors) for (const [model,{active}] of anchor.routes) {
-                for (const vertex of active) assert.deepEqual(coverage.get(mesh.points[vertex]),{project,model});
-            }
+        if (filters===pairedFilters) selected=projects;
+        if (filters.role) {
+            if (filters.mix!=null) assert.ok(projects.positive.size<selected.positive.size,'the mix must remove a pair');
+            const eligible=vertex=>coverage.has(mesh.points[vertex]);
+            const expectedEdges=new Set([...selected.layout.graph].filter(([,edge])=>eligible(edge.a)&&eligible(edge.b)).map(([id])=>id));
+            const expectedVertices=new Set([...vertices(selected.layout)].filter(eligible));
+            assert.deepEqual(new Set(layout.graph.keys()),expectedEdges);
+            assert.deepEqual(vertices(layout),expectedVertices);
         }
-        t.diagnostic(`${scope.length} days: ${coverage.size} colored tissue points, ${projectHome.layout.graph.size} measured links`);
+        const ordinary=render(scope,0,{...filters,paired:false}).layout;
+        assert.equal(ordinary.coverage,undefined);
+        assert.equal(ordinary.physical,undefined);
+        for (const key of ['graph','regions','anchors','counts']) assert.deepEqual(layout.physical[key],ordinary[key]);
+        assert.deepEqual(models.layout.physical.landmarks,layout.physical.landmarks);
+        assert.deepEqual(new Set(models.layout.graph.keys()),new Set(layout.graph.keys()));
+        assert.deepEqual(vertices(models.layout),vertices(layout));
+        for (const [project,anchor] of layout.anchors) for (const [model,{active}] of anchor.routes) {
+            for (const vertex of active) assert.deepEqual(coverage.get(mesh.points[vertex]),{project,model});
+        }
+        t.diagnostic(`${label}: ${coverage.size} colored points, ${vertices(layout).size} measured active points, ${layout.graph.size} measured links`);
     }
+});
+
+test('route planning fits each filtered reading to its own peak and both parent territories',t=>{
+    const getFunction=(name,indent=4)=>{
+        const pad=' '.repeat(indent);
+        const match=source.match(new RegExp('^'+pad+'function '+name+'\\([\\s\\S]*?^'+pad+'}','m'));
+        assert.ok(match,'Missing '+name);
+        return match[0];
+    };
+    const {usageIndex,workIndex,matchesFilter}=new Function(`
+        const mixKeys=['freshInput','cacheRead','output','reasoning','cacheWrite','uncategorized'];
+        const valid=n=>Number.isFinite(n)&&n>=0;
+        const epoch=date=>Date.parse(date+'T00:00:00Z');
+        ${['matchesFilter','usageIndex','workIndex'].map(name=>getFunction(name)).join('\n')}
+        return {usageIndex,workIndex,matchesFilter};
+    `)();
+    const sums=values=>values.reduce((sum,value)=>sum+value,0);
+    function reading(tokenRows,work) {
+        const row={tokens:0,hours:sums(work.map(entry=>entry[3]))/3600000,turns:sums(work.map(entry=>entry[4])),
+            projects:{},agents:{},work};
+        for (const [project,model,role,input,output] of tokenRows) {
+            ((row.agents[project] ??= {})[model] ??= {})[role]=[input,0,output,0,0,0];
+            const cells=(row.projects[project] ??= {})[model] ??= [0,0,0,0,0,0];
+            cells[0]+=input;
+            cells[2]+=output;
+            row.tokens+=input+output;
+        }
+        return row;
+    }
+    const rows=[
+        reading([['p','m','main',100,180],['p','m','developer',580,20],['p','n','main',300,50],['q','m','main',280,40]],
+            [['p','m','main',80000,80],['p','m','developer',150000,150],['p','n','main',120000,120],['q','m','main',140000,140]]),
+        reading([['p','m','main',500,30],['p','m','developer',100,980],['p','n','main',330,50],['q','m','main',300,70]],
+            [['p','m','main',100000,100],['p','m','developer',155000,155],['p','n','main',125000,125],['q','m','main',115000,115]]),
+        reading([['p','m','main',0,2],['p','n','main',300,100],['q','m','main',280,70]],
+            [['p','m','main',1,1],['p','n','main',130000,130],['q','m','main',145000,145]]),
+        reading([['p','m','main',0,160],['p','m','developer',300,450],['p','n','main',300,100],['q','m','main',280,70]],
+            [['p','m','main',75000,75],['p','m','developer',130000,130],['p','n','main',130000,130],['q','m','main',145000,145]]),
+    ];
+    const {days,aggregate}=usageIndex({days:Object.fromEntries(rows.map((row,i)=>['2026-03-1'+i,row]))});
+    const mesh=cortexMesh(positions);
+    const atlas=projectProfile(days);
+    const work=workIndex(days);
+    const route=new Function('projectProfile','modelPlan','matchesFilter','period','work','atlasProfile',`
+        const periodProfiles={
+            tokens:projectProfile(period),
+            hours:projectProfile(period,day=>work.records(day,'hours')),
+            turns:projectProfile(period,day=>work.records(day,'turns')),
+        };
+        const sliceProfiles=new Map();
+        let filters,whole,primary;
+        ${getFunction('filterProfile',8)}
+        ${getFunction('routePlan',8)}
+        return (source,scope,mode,span,state)=>{
+            ({filters,whole,primary}=state);
+            return routePlan(source,scope,mode,span);
+        };
+    `)(projectProfile,modelPlan,matchesFilter,days,work,atlas);
+
+    const none=[null,null,null,null], parentFilter=['p','m',null,null];
+    const roleFilter=['p','m',null,'main'], mixFilter=['p','m','output',null], joint=['p','m','output','main'];
+    function draw(span,filters,{whole=false,mode='tokens',focus=0}={}) {
+        const select=selection=>mode==='tokens'?aggregate(span,selection):work.select(span,mode,selection);
+        const ref=select(none), scope=select(filters);
+        const {plan,peaks,unit}=route(ref,scope,mode,span,{filters,whole,primary:focus});
+        assert.equal(unit,mode==='hours'?1/3600000:1);
+        const nodes=[...scope.groups[focus]].map(([key,value])=>({key,value})).sort((a,b)=>a.key.localeCompare(b.key));
+        const count=mode==='tokens'?scope.tokens:scope.total;
+        const layout=mesh.partition(nodes,count,mesh.projectUnit(atlas.weights,peaks,unit,plan),atlas.weights,plan);
+        return {plan,layout,count};
+    }
+    const visible=layout=>new Set([...layout.graph.keys()]);
+    const whole=draw(days,parentFilter,{whole:true});
+    const full=whole.layout.physical.coverage;
+    const annualRecords=aggregate(days,none).records;
+    const saturated=modelPlan(annualRecords,'m',0,null,atlas.pairs);
+    const saturatedMesh=mesh.partition([{key:'p',value:whole.count}],whole.count,1,atlas.weights,saturated);
+    const capacity=saturatedMesh.graph.size;
+    assert.ok(capacity>20);
+    assert.deepEqual(visible(whole.layout),visible(saturatedMesh));
+    const yearJoint=draw(days,joint,{whole:true});
+    assert.deepEqual(yearJoint.layout.physical.coverage,full);
+    assert.deepEqual(visible(yearJoint.layout),visible(whole.layout));
+
+    const quota=(amount,peak)=>Math.round(amount/Math.max(1,peak/capacity));
+    const expectedDaily=[[0,quota(200,1010)],[1,quota(30,180)],[3,quota(160,530)]];
+    for (const [index,expected] of expectedDaily) {
+        const span=[days[index]];
+        const filtered=draw(span,joint);
+        const parents=[parentFilter,mixFilter,roleFilter].map(selection=>draw(span,selection));
+        assert.equal(filtered.plan.slicePeaks.get('p').get('m'),180);
+        assert.equal(filtered.plan.limits[0].pairPeaks.get('p').get('m'),1010);
+        assert.equal(filtered.plan.limits[1].pairPeaks.get('p').get('m'),530);
+        assert.equal(filtered.layout.graph.size,expected);
+        assert.ok(expected>0&&expected<capacity);
+        for (const {layout} of parents) {
+            assert.ok(isSubset(visible(filtered.layout),visible(layout)));
+            assert.ok(isSubset(pair(filtered.layout,'p','m'),pair(layout,'p','m')));
+        }
+        assert.deepEqual(filtered.layout.physical.coverage,full);
+        const modelView=draw(span,joint,{focus:1}).layout;
+        assert.deepEqual(modelView.physical.coverage,full);
+        assert.deepEqual(visible(modelView),visible(filtered.layout));
+    }
+
+    for (const mode of ['turns','hours']) {
+        const workYear=draw(days,roleFilter,{whole:true,mode});
+        assert.deepEqual(workYear.layout.physical.coverage,full);
+        assert.equal(workYear.layout.graph.size,capacity);
+        const ordinary=draw([days[0]],parentFilter,{mode});
+        const narrowed=draw([days[0]],roleFilter,{mode});
+        assert.ok(narrowed.layout.graph.size>0&&narrowed.layout.graph.size<capacity);
+        assert.ok(isSubset(visible(narrowed.layout),visible(ordinary.layout)));
+        assert.deepEqual(narrowed.layout.physical.coverage,full);
+        assert.equal(draw([days[2]],roleFilter,{whole:true,mode}).layout.graph.size,1);
+    }
+    assert.equal(draw([days[2]],joint,{whole:true}).layout.graph.size,2);
+    t.diagnostic(`paired capacity ${capacity}; daily joint ${expectedDaily.map(([,count])=>count).join('/')} links; tiny tokens/tasks/hours 2/1/1 links`);
 });

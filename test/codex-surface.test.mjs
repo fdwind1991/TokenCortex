@@ -7,17 +7,21 @@ const anatomy = source.match(/^    function cortexAnatomy\([\s\S]*?^    }/m)?.[0
 const buffers = source.match(/^            if \(baseChanged\) \{[\s\S]*?^            }/m)?.[0];
 assert.ok(anatomy && buffers, 'Missing anatomy buffer setup');
 
-const staticBuffers = new Function('base','home','focus','split', `
+const staticBuffers = new Function('base','home','focus','split','effort', `
     ${anatomy}
     const baseChanged=true, point=[0,0,0], end=[.1,0,0], triangles=[point], outline=[point,end], points=[point];
     const owner={project:'p',model:'m'};
-    const coverage=home ? new Map([[point,owner],[end,split ? {...owner,project:'q'} : owner]]) : undefined;
-    const lastLayout={focus,physical:{coverage},colors:new Map([['p',[1,0,0,1]],['m',[0,1,0,1]]])};
+    const coverage=home ? new Map([[point,owner],[end,split ? {project:'q',model:'n'} : owner]]) : undefined;
+    if (home==='partial') coverage.delete(end);
+    const anchors=new Map([['p',{routes:new Map([['m',{strength:1}]])}],['q',{routes:new Map([['n',{strength:.5}]])}]]);
+    const colors=new Map([['p',[1,0,0,1]],['m',[0,1,0,1]],['q',[0,0,1,1]],['n',[0,1,1,1]]]);
+    const effortInk=effort && new Map([[point,[1,0,1,1]]]);
+    const lastLayout={focus,physical:{coverage,anchors},colors,effortInk:effortInk || undefined};
     const lastLayoutBefore=null;
     const noChart=[0,0,0], slots=()=>[0,0];
     let staticVertices, staticPoints;
     ${buffers}
-    return [staticVertices.slice(0,21),staticVertices.slice(21,42),staticPoints];
+    return [staticVertices.slice(0,21),staticVertices.slice(21,42),staticPoints,staticVertices.slice(42,63)];
 `);
 
 test('static faces, outlines and unmeasured points have quiet neutral ink in both themes', () => {
@@ -53,15 +57,29 @@ test('hover subdues inactive anatomy while faces remain neutral and soft backdro
     assert.match(source,/gl\.uniform1f\(shape,4\);\s*gl\.drawArrays\(gl\.TRIANGLES,routeOffset,written\/stride\);/);
 });
 
-test('Home tints every owned point and only anatomy lines within its pair, keeping all faces neutral',()=>{
+test('Home tints both ends of all lines even at pair boundaries and keeps the faces neutral',()=>{
     const base=[.7,.7,.7,1], neutral=base.slice(0,3).map(Math.fround);
     for (const focus of [0,1]) for (const split of [false,true]) {
-        const [face,line,point]=staticBuffers(base,true,focus,split);
+        const [face,line,point,end]=staticBuffers(base,true,focus,split);
         const color=focus ? [0,1,0] : [1,0,0];
         assert.deepEqual([...face.slice(7,10)],neutral);
-        assert.deepEqual([...line.slice(7,10)],split ? neutral : color);
+        assert.deepEqual([...line.slice(7,10)],color);
+        assert.deepEqual([...end.slice(7,10)],split ? (focus ? [0,1,1] : [0,0,1]) : color);
+        if (split) assert.ok(end[10]<line[10]);
         assert.deepEqual([...point.slice(7,10)],color);
         assert.ok(point[10]<.4 && point[10]>.2);
         assert.ok(line[10]<point[10]);
+    }
+});
+
+test('a filtered boundary only lights the matching end, including its reasoning colour',()=>{
+    const base=[.7,.7,.7,1];
+    for (const focus of [0,1]) {
+        const [face,line,point,end]=staticBuffers(base,'partial',focus,true,true);
+        assert.deepEqual([...line.slice(7,10)],[1,0,1]);
+        assert.deepEqual([...point.slice(7,10)],[1,0,1]);
+        assert.deepEqual([...face.slice(7,10)],base.slice(0,3).map(Math.fround));
+        assert.deepEqual([...end.slice(7,10)],base.slice(0,3).map(Math.fround));
+        assert.ok(end[10]<.11);
     }
 });
