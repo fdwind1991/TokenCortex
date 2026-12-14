@@ -20,8 +20,8 @@ test('Pages exports only the built-in demo and shared public assets into a fresh
     build();
     const site = join(cwd,'site');
     const files = ['.nojekyll', 'LICENSE', 'THIRD_PARTY.md', 'index.html', 'usage.json'];
-    const assets = ['codex-pricing.js', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs', 'codex-usage.css', 'mobile.css', 'local.css', 'mark.svg',
-        'progress.js', 'brain.points.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf', 'Inter-LICENSE.txt'];
+    const assets = ['codex-pricing.js', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs', 'brain-anatomy.mjs', 'codex-usage.css', 'mobile.css', 'local.css', 'mark.svg',
+        'progress.js', 'brain.points.json', 'brain.surface.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf', 'Inter-LICENSE.txt'];
     assert.deepEqual((await readdir(site)).sort(), [...files, ...assets].sort());
     for (const asset of assets) assert.deepEqual(await readFile(join(site,asset)), await readFile(new URL('../public/'+asset,import.meta.url)));
     assert.deepEqual(JSON.parse(await readFile(join(site,'usage.json'),'utf8')), JSON.parse(JSON.stringify({...demoUsage(), schemaVersion:1, version})));

@@ -1,5 +1,6 @@
 import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-core.mjs';
 import {createMobileLayout, MOBILE_QUERY} from './mobile-layout.mjs';
+import {loadBrainAnatomy} from './brain-anatomy.mjs';
 
 (() => {
     const root = document.querySelector('[data-usage]');
@@ -2433,6 +2434,7 @@ import {createMobileLayout, MOBILE_QUERY} from './mobile-layout.mjs';
         const buffer = gl.createBuffer();
         const rendererEvents=new AbortController();
         let disposed=false, finishIntroduction;
+        let anatomy=null;
         gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
         for (const [attribute,width,offset] of [['pos',3,0],['before',4,12],['after',4,28],['phase',1,44],['chartBefore',3,48],['chartAfter',3,60],['flowAndDays',3,72]]) {
             const loc = gl.getAttribLocation(program,attribute);
@@ -3169,6 +3171,12 @@ import {createMobileLayout, MOBILE_QUERY} from './mobile-layout.mjs';
             gl.uniform1f(morphUniform,morph);
             paintedMorph=morph;
             paintedProgress=t;
+            // The denser surface shares the camera, but never enters the data
+            // mesh or the pulse shader. It fades away before either chart morph.
+            const anatomyFade=Math.max(0,1-morph/.32)*Math.max(0,1-yearMix/.23)*(1-opening)*(1-.86*traceAmount);
+            anatomy?.draw({angle:[viewYaw,viewPitch],fit,camera:viewCamera,
+                ratio:Math.sqrt(pixelWidth*pixelHeight/(fullWidth*fullHeight)),
+                paper:lastBase[0]<.5,opacity:anatomyFade,compact,slow:averageFrame>35});
             drawCurrents(elapsed,active);
             gl.uniform1f(shape,0);
             if (yearMix<.32 && (!compact || paintedMorph<.15)) gl.drawArrays(gl.TRIANGLES,0,triangles.length);
@@ -3680,6 +3688,14 @@ import {createMobileLayout, MOBILE_QUERY} from './mobile-layout.mjs';
             resize();
             return lastLayout.counts;
         }
+        surface.dataset.anatomyState='loading';
+        loadBrainAnatomy(gl,mesh,rendererEvents.signal).then(layer=>{
+            if (disposed || signal?.aborted || gl.isContextLost()) { layer?.dispose(); return; }
+            anatomy=layer;
+            surface.dataset.anatomyState=layer ? 'ready' : 'fallback';
+            dirty=true;
+            schedule();
+        });
         return {
             year(grid,projection,returning=false) {
                 returningFromYear(returning && yearMix>.48 && running && !reduced.matches);
@@ -3785,6 +3801,8 @@ import {createMobileLayout, MOBILE_QUERY} from './mobile-layout.mjs';
                 if (frame!==null) cancelAnimationFrame(frame);
                 frame=null;
                 renderYear?.dispose?.();
+                anatomy?.dispose();
+                anatomy=null;
                 gl.deleteBuffer(buffer);
                 gl.deleteProgram(program);
             }

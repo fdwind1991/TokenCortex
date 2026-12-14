@@ -10,7 +10,7 @@ if (!output || process.argv.length !== 3) throw new Error('Usage: node scripts/b
 const source = path => new URL('../' + path, import.meta.url);
 const assets = [
     'mark.svg', 'local.css', 'codex-usage.css', 'mobile.css', 'codex-pricing.js', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs',
-    'progress.js', 'brain.points.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf', 'Inter-LICENSE.txt'
+    'brain-anatomy.mjs', 'progress.js', 'brain.points.json', 'brain.surface.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf', 'Inter-LICENSE.txt'
 ];
 const github = 'https://github.com/fdwind1991/TokenCortex';
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";
