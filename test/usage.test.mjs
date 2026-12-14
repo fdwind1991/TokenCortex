@@ -295,6 +295,31 @@ test('deduplicates archive copies by session and duplicated imports by exact evi
     assert.equal(result.days[DAY].turns,null);
 });
 
+test('reads valid exported Codex records when their type follows lengthy metadata',async t=>{
+    const home=await fixture(t);
+    await logfile(home,'sessions/regular.jsonl',[
+        meta('regular',{source:'cli',cwd:'/synthetic/regular'}),model('gpt-5.5'),count({total:100,input:100}),
+    ]);
+    const records=[
+        meta('exported',{source:'cli',cwd:'/synthetic/exported'}),
+        event('task_started',{turn_id:'exported-turn'}),
+        model('gpt-5.5','exported-turn'),
+        count({total:200,input:200,turn:'exported-turn'}),
+        event('task_complete',{turn_id:'exported-turn',duration_ms:1000}),
+        {type:'response_item',timestamp:at(),payload:{type:'function_call',name:'functions.exec_command',call_id:'exported-call'}},
+    ];
+    await logfile(home,'sessions/exported.jsonl',records.map(row=>({
+        export_metadata:'synthetic metadata '.repeat(60),...row,
+    })));
+    const result=await readUsage(home);
+    assert.equal(result.tokens,300);
+    assert.equal(result.partial,false);
+    assert.equal(result.days[DAY].tokens,300);
+    assert.equal(result.days[DAY].turns,1);
+    assert.equal(result.days[DAY].hours,1000/3600000);
+    assert.deepEqual(result.tools.totals,{Terminal:1});
+});
+
 test('records only measured reasoning with a verified effort tied to that Codex turn', async t=>{
     const home = await fixture(t);
     const context = (turn_id,hour,fields) => ({

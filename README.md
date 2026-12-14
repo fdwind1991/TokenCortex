@@ -14,7 +14,7 @@ npx -y github:fdwind1991/TokenCortex
 
 This downloads the ready-to-run application from GitHub and opens a local URL in your default browser. Keep the terminal open. Reload the page to rescan, and press **Ctrl+C** in the terminal to stop. If the browser does not open, use the printed URL on the same computer.
 
-To pin the release, use
+The last published release is **v1.3.7**. To pin that release, use
 
 ```sh
 npx -y github:fdwind1991/TokenCortex#v1.3.7
@@ -28,7 +28,7 @@ npx -y github:fdwind1991/TokenCortex --demo
 
 **Requirements** — Node.js 22.15+ on the 22 line or 23.8+ for [built-in Zstandard support](https://nodejs.org/api/zlib.html#zlibcreatezstddecompressoptions), npm 10+ with npx, Git 2.x on PATH for GitHub package resolution, and a modern browser. WebGL enables the 3D network. A text breakdown remains available without it. GitHub access is needed for the download. No build, third-party runtime packages, API key, Python or PHP required.
 
-**Checked environment** — macOS on Apple silicon, Node.js 24.19.0 and 26.7.0, npm 11.17.0 and 11.19.0, Git 2.54.0. Browser testing used Chromium and WebKit, including emulated mobile viewports. No physical phone or other operating system was tested.
+**Platforms** — The same start command works in macOS Terminal and Windows PowerShell or Command Prompt. Put paths containing spaces in quotes. The local verification command below checks the current machine and records its operating system and Node.js version. Windows process cleanup is tested separately from POSIX signal handling: Node's `child.kill('SIGINT')` on Windows does not simulate pressing Ctrl+C in a console. An actual Windows run is still required before claiming Windows has been verified.
 
 | Option | Effect |
 | --- | --- |
@@ -40,6 +40,7 @@ npx -y github:fdwind1991/TokenCortex --demo
 | `--no-open` | Print the private URL without launching a browser. |
 | `--port 4321` | Prefer port 4321. A busy port falls back to a free port. |
 | `--demo` | Use the built-in synthetic year. Incompatible with source or directory options. |
+| `--version`, `-v` | Print the installed application version without scanning or starting a server. |
 | `--help` | Show CLI usage. |
 
 Directory flags restrict the scan to the supplied stores. To add another provider’s defaults, list every enabled provider with `--source`. For example, to combine two Codex homes and include automatic Claude Code discovery, run
@@ -54,9 +55,11 @@ The combined total adds recorded readings. A client and its inference server may
 
 During longer scans, the brain assembles and rotates once every 30 seconds. Drag it or use the arrow keys to adjust the angle as it turns. Press Home to reset the view. The network opens at the current angle as soon as the scan finishes. The progress bar tracks files processed. With reduced motion enabled, you can still rotate the brain manually. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested. The browser demo and `--demo` show the rotating brain assembling for about five seconds while the sample data loads. With reduced motion or without WebGL, the demo skips the timed introduction.
 
+The status beside **TokenCortex** opens **Overview** with the last completed scan, application version and source-by-source results. An unreadable provider remains visible even when another provider has usable activity. Empty or failed scans show diagnostic counts and **Try again**. These details contain no file paths or log contents. **Retry 3D** recovers from a failed mesh load or unavailable rendering context; the text views remain available.
+
 ## Reading the network
 
-- **Home** returns to the token network for the full year, clears date comparisons and filters, and keeps your choice of project or model colors.
+- **Home** returns to the token network for the full year, clears date comparisons and filters, and resets the tool provider, MCP/Skills group, selected tool, rows and totals together. It keeps your choice of project or model colors.
 - **Read the timeline** using the coverage count and the highest measured day above the curve. Select the peak to jump to that day. The three figures below the line reflect the current scope.
 - **Models ↗** opens the full list. When space is tight the network keeps all model connections and shows fewer labels. Use **×** to return directly to the brain from a panel or breakdown. **Back** or **Escape** retraces one step, including an open chart and its scroll position. Changing sources through **Filters** also supports browser Back and Forward.
 - **Projects ⇄ Models** beside **+** changes which labels and colors explain the same network. Projects are the default. Model focus can show the same color in several projects. Both views use the entire brain and keep every active point and connection in place. Selecting a subset keeps the original points, and the timeline continues to play during a switch. The browser remembers this one preference for the current origin when local storage is available.
@@ -70,7 +73,7 @@ During longer scans, the brain assembles and rotates once every 30 seconds. Drag
 - **Track a project** by its fixed centre in the brain. A softer tint shows the full territory of each project and model pair with activity in the selection. Home includes the full history. Lines between territories blend the two colours. Those boundaries carry no usage. The brighter points, pulses and measured lines show usage within those territories. The loaded history reserves space for each project and its recorded models using peak and cumulative shares. Tokens, completed tasks and durations use the same positions. Switching focus keeps these positions and the scale. Each pair grows from its own fixed point, even when daily rankings change. As daily volume rises, new connections light up from that centre outwards. Lower volume retracts them in reverse order. Each route uses its connected area at its peak for the selected window, down to one token, task or millisecond per line. Each selected role or token type uses its own peak within the same territory. A combination can only light points from its parent selections. Details shows the average per visible line for the current selection. The line count is rounded per pair and limited by its available mesh edges. Very small pairs can have a contact point without a full line. If there are more pairs than points, some share a contact. Use the numeric readings for exact totals. A gap leaves the area dark. Circulating pulses visit different points inside the active area. Changing the source or loading an updated history can change the layout.
 - **Select one model** to expand its reasoning effort. Colored rows show recorded settings, including Low, Medium, High, Extra high and Ultra when present. Each share uses the model's measured reasoning tokens for the selected projects, role and day or period before token-type filtering. **Unlabelled** covers measured reasoning without a known setting. **Set** means a setting was recorded without a positive token count for that level. Use **Filter** to see each level in its row color inside the original project and model area. Reasoning uses its own peak for the date range and stays inside its parent routes. Each measured level gets a distinct point on a matching route when space allows. If there are too few points, larger readings have priority. The rows still show every recorded level. No private reasoning text is displayed.
 - **Explore time** with the day arrows and interactive line chart. Play or pause on the left. Change playback speed on the right (1×, 2×, 0.5×). Select a metric below the graph to switch the chart and network together. In All models, the Views menu offers **Codex hours on timeline** when a Codex duration is recorded. The curved scrubber is available in the mode menu. Tap the date to open the activity calendar. Remove individual filter chips or reset them all in 2D or 3D while keeping the preview date. The 365-day window ends on the latest usage reading or confirmed tool call in the local time zone. Tool-only days do not add token measurements. The overview includes all recorded sessions with usable evidence.
-- **Switch the network** by selecting **Agent hours** or **Tasks** below the graph in Codex or the demo. Project and model flows show the duration or count of completed tasks. Agent roles show their share of that measure. Project, model and role filters narrow the network and the reading above it. The time and task KPIs and their timelines still cover all projects. Token-type filters only affect token readings.
+- **Switch the network** by selecting **Agent hours** or **Tasks** below the graph in Codex or the demo. Project and model flows show the duration or count of completed tasks. Agent roles show their share of that measure. Project, model and role filters narrow the network and the reading above it. The time and task KPIs and their timelines still cover all projects, as their **All projects** labels indicate. The token KPI marks an active **Selection**. Project reports show the selected project's own hours and tasks. Token-type filters only affect token readings.
 - **Interpret the numbers** using the on-screen legend. Agent time sums recorded task durations, including parallel work. A task belongs to the day it finishes. If its model cannot be identified, it uses an unknown model label. A missing duration leaves the day’s hours unavailable, while the task still counts. Project and model reports show **≥** for the measured part of an incomplete duration total. Conflicting attribution can leave tokens without a role or effort label. A dash means unavailable. Missing days stay distinct from measured zeroes.
 
 ## Local discovery and limits
@@ -96,13 +99,43 @@ TokenCortex uses a fixed list of display names. Unrecognized services and tools 
 The server binds to `127.0.0.1` on a free port. Keep the random per-run URL private. The local browser receives static application files, aggregate usage and, by default, project names. The reader opens logs read-only, ignores conversational content, and uses hashed identifiers for grouping. No telemetry, uploads, private services, account requests or external font loads. **Copy date** copies only the selected date.
 
 - Repeated cumulative Codex `token_count` readings are differenced. Session IDs, file identity and matching structured histories suppress duplicate imports. The largest observed session counter wins across copies. Ambiguous decreases are ignored and mark the series partial. Inherited history, missing metadata, oversized records and interrupted or changing files can leave gaps.
-- Codex and Claude Code show the repository name from the recorded Git remote or the final working directory name. Equal names get a distinguishing letter. Full paths and remote URLs are never sent. Missing or unsupported names use aliases. Run with `--anonymous` before screen sharing. Unknown roles, missing model associations and incomplete token splits are kept distinct. Aliases can change after a fresh scan. The reader does not crawl repositories or infer codebase sizes. Model and role names use a fixed vocabulary.
+- Codex and Claude Code show the repository name from the recorded Git remote or the final working directory name. Standard HTTPS and Git SSH forms of the same host and repository share an identity. Distinct hosts, owners, path casing and nonstandard ports stay separate. Equal names get a distinguishing letter. Full paths and remote URLs are never sent. Missing or unsupported names use aliases. Run with `--anonymous` before screen sharing. Unknown roles, missing model associations and incomplete token splits are kept distinct. Aliases can change after a fresh scan. The reader does not crawl repositories or infer codebase sizes. Model and role names use a fixed vocabulary.
 - Completed turns count once per turn ID within a session. Time requires a recorded duration or a start and completion pair. Cloud-only activity and the ChatGPT profile total are outside this dataset.
-- **API equivalent** is an estimate in USD for supported Codex models only. The [bundled rate table](public/codex-pricing.js) gives short-context rates per million tokens for fresh input, cache reads, output including reasoning, and applicable 30-minute cache writes. Each component is counted once. Unpriced models and uncertain components are excluded. Subscription fees, discounts and actual invoices can differ.
+- **API equivalent** is an estimate in USD for supported Codex models only. The [bundled rate table](public/codex-pricing.js) gives short-context rates per million tokens for fresh input, cache reads, output including reasoning, and applicable 30-minute cache writes. Overview shows its date and currency; the estimate shows price coverage where available. Each component is counted once. Unpriced models and uncertain components are excluded. Subscription fees, discounts and actual invoices can differ.
 
 ## Development and credits
 
-The distributable source lives directly in `bin/`, `lib/` and `public/`. Run `node --test` for the CLI, reader, server and visualization tests. Run `node bin/tokencortex.mjs --demo` to preview a checkout. No compilation or installation step is needed.
+The distributable source lives directly in `bin/`, `lib/` and `public/`. Run `node bin/tokencortex.mjs --demo` to preview a checkout. No compilation or runtime dependency installation is needed. The shared `public/dashboard-core.mjs` owns independently testable loading, status and renderer lifecycle rules.
+
+### Local verification on macOS and Windows
+
+No GitHub Actions workflow or Actions minutes are required. From a checkout, install the development-only browser runner once:
+
+```sh
+npm ci
+npx playwright install chromium webkit
+```
+
+Then run the complete local gate:
+
+```sh
+npm run verify
+```
+
+This runs the Node.js suite, packs the distributable, installs that tarball in a fresh cache, starts it with synthetic data, checks every public asset and the local HTTP boundaries, tests shutdown and port reuse, then runs the browser journeys in Chromium and WebKit. All activity sources and configuration homes are isolated. It does not open your browser, read your real session history or publish anything. Results and logs are saved under `artifacts/`, including the platform, Node.js version and explicit browser scope.
+
+| Command | Scope |
+| --- | --- |
+| `npm test` | Reader, CLI, server, demo export and visualization rules. |
+| `npm run smoke:package` | Fresh tarball installation, launch, assets, local boundaries, shutdown and restart. |
+| `npm run test:browser` | Real browser journeys with synthetic fixtures: Home/tool filters, providers, history, reports, missing/partial data and renderer recovery. |
+| `npm run verify -- --browser chromium` | The complete gate with Chromium explicitly selected; the report records the narrower scope. |
+| `npm run verify -- --skip-browser` | Node and package checks only; records `passed_with_skips`, never a full browser pass. |
+| `npm run benchmark -- --files 1000` | Reproducible cold, cached and appended scans, with sampled memory. |
+
+The verification and package commands accept `--report <path>`. The benchmark also accepts `--append <count>` and larger fixture sets such as `--files 12000` or `--files 50000`; these measure the local host, not a promised performance budget. Its records are synthetic, so large or heavily compressed real archives may behave differently. Reports are not committed. To test another supported Node.js version, select it using your normal version manager and rerun `npm run verify` on each target operating system.
+
+Browser binaries are installed development tools, never user profiles. `TOKENCORTEX_CHROMIUM_PATH` can explicitly select an existing Chromium executable for constrained test hosts. Missing browsers fail verification; they are not silently skipped. The Windows automated shutdown check proves process termination, closed HTTP endpoints and port reuse. Pressing Ctrl+C in a real Windows console remains a separate manual check.
 
 To build the GitHub Pages demo from a checkout, run `node scripts/build-demo.mjs demo-site` with a new output directory. Publish only its contents at the root of `gh-pages`. The export uses the built-in synthetic generator and a fixed list of browser assets. It requires no scan or server. The public snapshot is updated separately from local releases.
 

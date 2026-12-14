@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="codex-usage.css">
     <script defer src="progress.js"></script>
     <script defer src="codex-pricing.js"></script>
-    <script defer src="codex-usage.js"></script>
+    <script type="module" src="codex-usage.js"></script>
 </head>
 <body>
 <main data-status aria-labelledby="usage-loading-title">
@@ -35,6 +35,12 @@
         <p><a href="./">Show detected sources</a> or explore synthetic activity with <code>--demo</code>.</p>
     </div>
     <p data-failed role="alert" hidden>Could not load activity. Check local file permissions and that the server is running, then reload.</p>
+    <section class="usage-load-diagnostics" data-load-diagnostics hidden aria-labelledby="usage-scan-title">
+        <h2 id="usage-scan-title">Source status</h2>
+        <div data-diagnostics></div>
+        <p data-scan-stamp></p>
+        <button type="button" data-reload>Try again</button>
+    </section>
     <noscript>Enable JavaScript to view the interactive network.</noscript>
 </main>
 <div class="codex-usage" data-usage data-standalone lang="en" hidden>
@@ -47,7 +53,8 @@
     <dialog aria-labelledby="usage-title">
         <canvas data-cortex aria-hidden="true"></canvas>
         <header class="usage-masthead">
-            <div><h2 id="usage-title" tabindex="-1" autofocus><span>TokenCortex</span></h2>
+            <div><div class="usage-title-line"><h2 id="usage-title" tabindex="-1" autofocus><span>TokenCortex</span></h2>
+                <button type="button" data-data-status aria-label="Source status and last scan" hidden></button></div>
                 <button data-panel="lens" aria-label="View and compare">
                     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m2 6 8-4 8 4-8 4zM2 10l8 4 8-4M2 14l8 4 8-4"/></svg>
                     <span data-location></span><i aria-hidden="true"></i>
@@ -124,6 +131,10 @@
                                         <div class="usage-core">
                         <div data-brain-hit role="group" tabindex="0" aria-label="Brain" aria-describedby="usage-tap"></div>
                         <div data-fallback hidden></div>
+                        <div class="usage-renderer-note" data-renderer-status hidden>
+                            <span data-renderer-message role="status"></span>
+                            <button type="button" data-retry-renderer>Retry 3D</button>
+                        </div>
                         <div class="usage-recovery" hidden>
                             <span data-notice></span>
                             <button data-last-active hidden></button>
@@ -269,6 +280,13 @@
                     </div>
                     <div class="usage-about" data-pane="profile" tabindex="0" hidden>
             <p><span data-account-date hidden><span>Account measured on</span></span><span>Activity through</span> <time></time></p>
+            <div class="usage-scan-summary">
+                <p data-scan-stamp></p>
+                <p data-build-info></p>
+                <p data-pricing-info></p>
+                <button type="button" data-reload>Rescan local activity</button>
+            </div>
+            <div data-diagnostics hidden></div>
             <div class="usage-overview">
                 <section aria-labelledby="usage-account" data-profile hidden>
                     <h3 id="usage-account"><span>Account</span></h3>
@@ -546,7 +564,7 @@
                 </div>
                 <div class="usage-quantities" data-usage-metrics>
                     <div class="usage-token-total">
-                        <button data-metric="tokens"><span><span>Tokens</span><em data-selection-label hidden> · <span>Selection</span></em></span><strong></strong></button>
+                        <button data-metric="tokens"><span><span>Tokens</span><em data-selection-label hidden><span>Selection</span></em><small data-kpi-scope="tokens">All projects</small></span><strong></strong></button>
                         <div data-reading-info hidden>
                             <button type="button" data-info aria-label="About the combined total" aria-expanded="false" aria-controls="usage-reading-note" aria-describedby="usage-reading-note">
                                 <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.5V14m0-8v.4"/></svg>
@@ -554,10 +572,10 @@
                             <small id="usage-reading-note" role="tooltip" data-combined-note hidden></small>
                         </div>
                     </div>
-                                            <button data-metric="hours"><span><span>Agent hours</span></span><strong></strong></button>
-                                            <button data-metric="turns"><span><span>Tasks</span></span><strong></strong></button>
-                                        <output data-split="in" hidden><strong></strong>Input</output>
-                                        <output data-split="out" hidden><strong></strong>Output</output>
+                                            <button data-metric="hours"><span><span>Agent hours</span><small data-kpi-scope="hours">All projects</small></span><strong></strong></button>
+                                            <button data-metric="turns"><span><span>Tasks</span><small data-kpi-scope="turns">All projects</small></span><strong></strong></button>
+                                        <output data-split="in" hidden><strong></strong>Input<small data-kpi-scope="input">All projects</small></output>
+                                        <output data-split="out" hidden><strong></strong>Output<small data-kpi-scope="output">All projects</small></output>
                                         <small data-global-note aria-hidden="true"><span>All projects</span></small>
                 </div>
             </section>
