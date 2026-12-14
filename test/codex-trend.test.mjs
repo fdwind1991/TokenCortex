@@ -104,3 +104,15 @@ test('natural completion keeps the final WebGL phase until the measured scene ta
     assert.deepEqual(calls,[1,'last day','cursor 2']);
     assert.equal(context.playback,null);
 });
+
+test('playback and speed flank the timeline in keyboard order, with one metric picker below', () => {
+    const html = readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+    const transport = html.slice(html.indexOf('<div class="usage-track">'),html.indexOf('<div class="tool-metrics"'));
+    assert.match(transport,/data-play\b[\s\S]*data-trend-scrubber\b[\s\S]*data-speed\b/);
+    assert.doesNotMatch(html,/data-trend-unit\b/);
+    assert.doesNotMatch(transport,/data-metric=|data-codex-hours/);
+    const metrics = html.slice(html.indexOf('data-usage-metrics'));
+    for (const key of ['tokens','hours','turns']) {
+        assert.equal(metrics.split('data-metric="'+key+'"').length,2);
+    }
+});

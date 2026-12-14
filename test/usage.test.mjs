@@ -110,7 +110,43 @@ test('completed work attributes exact turns and preserves zero and unknown durat
     assert.equal(result.projectContext.p01.kind,'folder');
     assert.ok(!Object.hasOwn(result.days['2024-01-08'],'work'));
     assert.doesNotMatch(JSON.stringify(rows.work),/private-work-session|private-turn|fixture-private-model/);
-    assert.ok(!Object.hasOwn(combinedUsage({codex:result}).days[DAY],'work'));
+    const mixed = combinedUsage({codex:result,claude:{date:next,tokens:4,days:{
+        [DAY]:{tokens:4,models:{'claude-sonnet-4-5':[4,0,0,0,0,0]}},
+    }}});
+    assert.equal(mixed.days[DAY].tokens,4);
+    assert.equal(mixed.days[DAY].hours,null);
+    assert.equal(mixed.days[DAY].turns,null);
+    assert.ok(!Object.hasOwn(mixed.days[DAY],'work'));
+    assert.deepEqual(mixed.days[DAY].codexWork,[
+        ['codex:p01','codex:gpt-5.5','main',0,1],
+        ['codex:p01','codex:gpt-6.2-sol','main',null,2],
+        ['codex:p01','codex:turn_gap','main',150000,2],
+    ]);
+    assert.equal(mixed.days[next].tokens,null);
+    assert.deepEqual(mixed.days[next].codexWork,[['codex:p01','codex:unlisted','main',45000,1]]);
+    assert.ok(!Object.hasOwn(mixed.days['2024-01-08'],'codexWork'));
+});
+
+test('combined work ignores other providers and rejects unverified Codex breakdowns', () => {
+    const latest = '2024-01-10';
+    const tuple = ['unknown','turn_gap','other',null,1];
+    const row = {tokens:null,hours:null,turns:1,work:[tuple]};
+    const read = days => ({date:DAY,tokens:0,days});
+    const others = {date:latest,tokens:0,days:{[DAY]:row,[latest]:row}};
+    const result = combinedUsage({codex:read({[latest]:row}),claude:others,ollama:others});
+    assert.ok(!Object.hasOwn(result.days[DAY],'codexWork'));
+    assert.ok(!Object.hasOwn(result.days[latest],'codexWork'));
+    const invalid = [
+        {...row,turns:2},
+        {...row,hours:0},
+        {...row,turns:2,work:[tuple,tuple]},
+        {...row,work:[['unknown','turn_gap','private-label',null,1]]},
+        {...row,work:[['/fixture/private','turn_gap','other',null,1]]},
+        {...row,work:[['unknown','turn_gap','other',-1,1]]},
+    ];
+    for (const bad of invalid) {
+        assert.ok(!Object.hasOwn(combinedUsage({codex:read({[DAY]:bad})}).days[DAY],'codexWork'));
+    }
 });
 
 test('model attribution is conservative when identical completions have conflicting context timing',async t=>{
@@ -158,6 +194,91 @@ test('an aborted turn ignores trailing completions and can finish a verified ret
     assert.equal(data.hours,7000/3600000);
     assert.equal(data.days[DAY].turns,1);
     assert.deepEqual(data.days[DAY].work,[['p01','gpt-5.5','main',7000,1]]);
+});
+
+test('a retry keeps recorded usage without inheriting an aborted model or effort', async t => {
+    for (const withContext of [false,true]) await t.test(withContext?'fresh pre-start context':'no fresh context',async t=>{
+        const home = await fixture(t);
+        const turn = 'retry';
+        const old = model('gpt-5.3-codex',turn);
+        old.payload.effort = 'high';
+        const fresh = {...model('gpt-5.4',turn),timestamp:at(1.25)};
+        fresh.payload.effort = 'low';
+        await logfile(home,'sessions/retry-reasoning.jsonl',[
+            meta('synthetic-retry',{source:'cli'}),
+            event('task_started',{turn_id:turn}),old,
+            count({total:50,input:40,output:10,reasoning:5,turn,hour:.5}),
+            event('turn_aborted',{turn_id:turn},1),
+            ...(withContext?[fresh]:[]),
+            count({total:60,input:48,output:12,reasoning:6,turn,hour:1.5}),
+            event('task_started',{turn_id:turn},2),
+            {...old,timestamp:at(.75)}, // delayed metadata from before the abort
+            count({total:100,input:80,output:20,reasoning:10,turn,hour:2.5}),
+            event('task_complete',{turn_id:turn,duration_ms:7000},3),
+        ]);
+        const data = await readUsage(home);
+        const row = data.days[DAY];
+        assert.equal(data.tokens,100);
+        assert.equal(row.turns,1);
+        assert.equal(row.hours,7000/3600000);
+        const expected = {'gpt-5.3-codex':[48,0,6,6,0,0],[withContext?'gpt-5.4':'turn_gap']:[32,0,4,4,0,0]};
+        assert.deepEqual(row.models,expected);
+        assert.deepEqual(row.efforts,{p01:{
+            'gpt-5.3-codex':{main:{high:5}},
+            ...(withContext?{'gpt-5.4':{main:{low:4}}}:{}),
+        }});
+        assert.deepEqual(row.work,[['p01',withContext?'gpt-5.4':'turn_gap','main',7000,1]]);
+    });
+});
+
+test('unbound context can identify a running retry only when it is fresh', async t => {
+    const unbound = (name,effort,hour) => ({...model(name),timestamp:hour===null?undefined:at(hour),
+        payload:{model:name,effort}});
+    const delayed = unbound('gpt-5.3-codex','high',.75);
+    const beforeStart = unbound('gpt-5.3-codex','high',1.6);
+    const earlier = unbound('gpt-5.3-codex','high',2.1);
+    const fresh = unbound('gpt-5.4','low',2.3);
+    const tied = unbound('gpt-5.3-codex','high',2.3);
+    const untimed = unbound('gpt-5.3-codex','high',null);
+    const cases = [
+        ['none',[],false],
+        ['delayed before abort',[delayed],false],
+        ['delayed between abort and retry',[beforeStart],false],
+        ['fresh with late old and untimed context',[fresh,delayed,untimed],true],
+        ['forward timestamp order',[earlier,fresh],true],
+        ['reverse timestamp order',[fresh,earlier],true],
+        ['conflicting equal timestamps',[fresh,tied],false],
+        ['conflicting equal timestamps reversed',[tied,fresh],false],
+    ];
+    for (const [label,contexts,freshContext] of cases) await t.test(label,async t=>{
+        const home = await fixture(t);
+        const turn = 'retry';
+        const original = model('gpt-5.3-codex',turn);
+        original.payload.effort = 'high';
+        await logfile(home,'sessions/retry-unbound.jsonl',[
+            meta('synthetic-unbound-retry',{source:'cli'}),
+            event('task_started',{turn_id:turn}),original,
+            count({total:50,input:40,output:10,reasoning:5,turn,hour:.5}),
+            event('turn_aborted',{turn_id:turn},1),
+            count({total:60,input:48,output:12,reasoning:6,turn,hour:1.5}),
+            event('task_started',{turn_id:turn},2),
+            ...contexts,
+            count({total:100,input:80,output:20,reasoning:10,turn,hour:2.5}),
+            event('task_complete',{turn_id:turn,duration_ms:7000},3),
+        ]);
+        const data = await readUsage(home);
+        const row = data.days[DAY];
+        assert.equal(data.tokens,100);
+        assert.deepEqual(row.models,{
+            'gpt-5.3-codex':[48,0,6,6,0,0],
+            [freshContext?'gpt-5.4':'turn_gap']:[32,0,4,4,0,0],
+        });
+        assert.deepEqual(row.efforts,{p01:{
+            'gpt-5.3-codex':{main:{high:5}},
+            ...(freshContext?{'gpt-5.4':{main:{low:4}}}:{}),
+        }});
+        assert.deepEqual(row.work,[['p01','turn_gap','main',7000,1]]);
+    });
 });
 
 test('deduplicates archive copies by session and duplicated imports by exact evidence', async t=>{
@@ -218,6 +339,79 @@ test('records only measured reasoning with a verified effort tied to that Codex 
     assert.doesNotMatch(JSON.stringify(result),/fixture-private-value/);
 });
 
+test('exposes an explicit ultra setting separately from xhigh in Codex and Combined',async t=>{
+    const home = await fixture(t);
+    const modelName = 'gpt-6.2-sol';
+    const xhigh = model(modelName,'t1');
+    xhigh.payload.effort = 'xhigh';
+    const ultra = model(modelName,'t2');
+    ultra.payload.collaboration_mode = {settings:{reasoning_effort:'ultra'}};
+    await logfile(home,'sessions/ultra.jsonl',[
+        meta('private-effort-fixture',{source:'cli'}),
+        xhigh,count({total:100,input:80,output:20,reasoning:5,turn:'t1',hour:1}),
+        ultra,count({total:160,input:120,output:40,reasoning:16,turn:'t2',hour:2}),
+    ]);
+    const data = await readUsage(home);
+    const expected = {xhigh:5,ultra:11};
+    assert.deepEqual(data.days[DAY].efforts.p01[modelName].main,expected);
+    const all = combinedUsage({codex:data});
+    assert.deepEqual(all.days[DAY].efforts['codex:p01']['codex:'+modelName].main,expected);
+    assert.equal(all.tokens,160);
+});
+
+test('preserves verified setting-only levels separately from measured reasoning volumes',async t=>{
+    const home = await fixture(t);
+    const key = 'gpt-6.2-sol';
+    const context = (turn_id,effort,hour) => ({
+        type:'turn_context',timestamp:at(hour),payload:{turn_id,model:key,effort},
+    });
+    const missing = count({total:110,input:82,output:28,reasoning:3,turn:'missing',hour:4});
+    delete missing.payload.info.total_token_usage.reasoning_output_tokens;
+    await logfile(home,'sessions/settings.jsonl',[
+        meta('settings-fixture',{source:'cli'}),
+        context('low','low',0),count({total:20,input:15,output:5,turn:'low',hour:1}),
+        context('none','none',1),count({total:40,input:30,output:10,turn:'none',hour:2}),
+        context('low-repeat','low',2),count({total:60,input:45,output:15,turn:'low-repeat',hour:2.5}),
+        context('medium','medium',2.5),count({total:90,input:65,output:25,reasoning:3,turn:'medium',hour:3}),
+        context('missing','minimal',3),missing,
+        context('unbound','ultra',4),count({total:130,input:100,output:30,reasoning:3,hour:5}),
+    ]);
+    const data = await readUsage(home);
+    assert.deepEqual(data.days[DAY].effortSettings,{p01:{[key]:{main:['none','low']}}});
+    assert.deepEqual(data.days[DAY].efforts,{p01:{[key]:{main:{medium:3}}}});
+    const other = structuredClone(data);
+    other.days[DAY].effortSettings.p01[key].main = ['high'];
+    const mixed = combinedUsage({codex:data,claude:other});
+    assert.deepEqual(mixed.days[DAY].effortSettings,{'codex:p01':{['codex:'+key]:{main:['none','low']}}});
+    assert.deepEqual(mixed.days[DAY].efforts,{'codex:p01':{['codex:'+key]:{main:{medium:3}}}});
+    assert.ok(!Object.hasOwn(data.days['2024-01-08'],'effortSettings'));
+});
+
+test('setting-only coverage reconciles duplicate snapshots without restoring conflicts',async t=>{
+    async function readCopies(levels) {
+        const home = await fixture(t);
+        for (const [index,effort] of levels.entries()) {
+            const first = model('gpt-6.2-sol','t1');
+            first.payload.effort = effort;
+            const second = model('gpt-6.2-sol','t2');
+            second.payload.effort = index === 1 ? undefined : 'low';
+            const dir = index === 0 ? 'sessions' : 'archived_sessions';
+            await logfile(home,dir+'/copy-'+index+'.jsonl',[
+                meta('settings-archive-fixture',{source:'cli'}),
+                first,count({total:20,input:10,output:10,turn:'t1',hour:1}),
+                second,count({total:30,input:15,output:15,turn:'t2',hour:2}),
+            ]);
+        }
+        const result = await readUsage(home);
+        assert.equal(result.tokens,30);
+        assert.ok(!Object.hasOwn(result.days[DAY],'efforts'));
+        return {levels:result.days[DAY].effortSettings.p01['gpt-6.2-sol'].main,partial:result.partial};
+    }
+    assert.deepEqual(await readCopies(['none','medium','none']),{levels:['low'],partial:true});
+    assert.deepEqual(await readCopies(['medium','none',undefined]),{levels:['low'],partial:true});
+    assert.deepEqual(await readCopies([undefined,'none','none']),{levels:['none','low'],partial:false});
+});
+
 test('reconciles effort per observation across identical archived and imported copies', async t=>{
     async function readCopies(levels) {
         const home = await fixture(t);
@@ -245,6 +439,35 @@ test('reconciles effort per observation across identical archived and imported c
     assert.deepEqual(await readCopies(['high','low','high']),{levels:{medium:3},partial:true});
     assert.deepEqual(await readCopies([undefined,'high','high']),{levels:{high:4,medium:3},partial:false});
     assert.deepEqual(await readCopies(['high',undefined,undefined]),{levels:{high:4,medium:3},partial:false});
+});
+
+test('conflicting effort fields in any matching copy suppress both forms of attribution',async t=>{
+    for (const reasoning of [4,0]) {
+        for (const archiveConflict of [false,true]) {
+            const kind = reasoning ? 'reasoning' : 'setting only';
+            await t.test(kind + (archiveConflict ? ' with conflicting archive' : ' with conflicting active copy'),async t=>{
+                const home = await fixture(t);
+                for (const archived of [false,true]) {
+                    const context = model('gpt-6.2-sol','t1');
+                    context.payload.effort = 'high';
+                    if (archived === archiveConflict) context.payload.model_reasoning_effort = 'low';
+                    const dir = archived ? 'archived_sessions' : 'sessions';
+                    await logfile(home,dir+'/copy.jsonl',[
+                        meta('conflicting-effort-fixture',{source:'cli'}),
+                        context,count({total:20,input:10,output:10,reasoning,turn:'t1',hour:1}),
+                    ]);
+                }
+                const result = await readUsage(home);
+                const day = result.days[DAY];
+                assert.equal(result.tokens,20);
+                assert.equal(day.tokens,20);
+                assert.equal(day.agents.p01['gpt-6.2-sol'].main[3],reasoning);
+                assert.ok(!Object.hasOwn(day,'efforts'));
+                assert.ok(!Object.hasOwn(day,'effortSettings'));
+                assert.equal(result.partial,true);
+            });
+        }
+    }
 });
 
 test('limits effort to classified last-request reasoning when the cumulative counter jumps further', async t=>{

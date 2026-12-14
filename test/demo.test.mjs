@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { demoUsage } from '../lib/demo.mjs';
+import { combinedUsage } from '../lib/usage.mjs';
 
 const sum = numbers => numbers.reduce((a,b) => a+b,0);
 
@@ -75,8 +76,8 @@ test('project vectors, model vectors, roles and totals reconcile exactly', () =>
     assert.equal(seenModels.size,5);
     assert.deepEqual([...seenRoles].sort(),Object.keys(data.roles).sort());
     assert.equal(data.tokens,sum(Object.values(data.days).map(row => row.tokens ?? 0)));
-    const roundedDayHours = sum(Object.values(data.days).map(row => row.hours ?? 0));
-    assert.ok(Math.abs(data.hours-roundedDayHours)<.2);
+    const dayHours = sum(Object.values(data.days).map(row => row.hours ?? 0));
+    assert.ok(Math.abs(data.hours-dayHours)<1e-9);
 });
 
 test('recorded work reconciles with daily hours and tasks without filling gaps', () => {
@@ -104,20 +105,60 @@ test('recorded work reconciles with daily hours and tasks without filling gaps',
         const groups = Object.values(row.agents).flatMap(models => Object.values(models));
         assert.equal(keys.size,sum(groups.map(roles => Object.keys(roles).length)),date);
         assert.equal(turns,row.turns,date);
-        assert.equal(Number((dayMs / 3600000).toFixed(3)),row.hours,date);
+        assert.equal(dayMs / 3600000,row.hours,date);
         if (row.tokens===0) assert.deepEqual(row.work,[],date);
         totalMs += dayMs;
     }
-    assert.equal(Number((totalMs / 3600000).toFixed(3)),data.hours);
+    assert.equal(totalMs / 3600000,data.hours);
 });
 
 test('December 28 has three recorded model flows and the same visible totals', () => {
     const row = demoUsage().days['2026-12-28'];
-    assert.deepEqual([row.tokens,row.hours,row.turns],[619275285,6.533,271]);
+    assert.deepEqual([row.tokens,row.hours,row.turns],[619275285,392/60,271]);
     assert.deepEqual(row.work,[
         ['p05','gpt-5.5','frontend_specialist',9300000,97],
         ['p05','gpt-6.2-sol','main',5880000,75],
         ['p05','gpt-5.5','test_executor',3120000,27],
         ['p04','gpt-5.3-codex','main',5220000,72],
     ]);
+});
+
+test('recorded effort counts stay within their exact project, model and role reasoning', () => {
+    const data = demoUsage();
+    const allowed = new Set(['low','medium','high','ultra']);
+    for (const [date,row] of Object.entries(data.days)) {
+        if (row.tokens === null || row.tokens === 0) assert.equal(Object.hasOwn(row,'efforts'),false,date);
+        for (const [project,models] of Object.entries(row.efforts ?? {})) {
+            for (const [model,roles] of Object.entries(models)) {
+                for (const [role,levels] of Object.entries(roles)) {
+                    for (const [level,count] of Object.entries(levels)) {
+                        assert.ok(allowed.has(level) && Number.isSafeInteger(count) && count>0,date);
+                    }
+                    assert.ok(sum(Object.values(levels))<=row.agents[project][model][role][3],date);
+                }
+            }
+        }
+    }
+
+    const row = data.days[data.date];
+    const model = 'gpt-5.3-codex';
+    const totals = {};
+    for (const models of Object.values(row.efforts)) {
+        for (const levels of Object.values(models[model] ?? {})) {
+            for (const [level,count] of Object.entries(levels)) totals[level] = (totals[level] ?? 0)+count;
+        }
+    }
+    assert.deepEqual(totals,{low:12241166, high:11758504, ultra:1065394, medium:2026000});
+    assert.equal(row.models[model][3]-sum(Object.values(totals)),518616,'partial effort must remain unrecorded');
+});
+
+test('provider-qualified work reconciles with unrounded duration on every active day', () => {
+    const data=demoUsage();
+    const combined=combinedUsage({codex:data});
+    for (const [date,row] of Object.entries(data.days)) if (row.turns) {
+        const qualified=combined.days[date];
+        assert.equal(qualified.codexHours,row.hours,date);
+        assert.deepEqual(qualified.codexWork,row.work.map(([id,model,...values])=>
+            ['codex:'+id,'codex:'+model,...values]),date);
+    }
 });

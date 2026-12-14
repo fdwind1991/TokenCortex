@@ -26,6 +26,7 @@ function setup(pricing) {
         const epoch = date => Date.parse(date + 'T00:00:00Z');
         const sum = values => values.reduce((total, value) => total + value, 0);
         ${existing('estimate')}
+        ${existing('matchesFilter')}
         ${existing('usageIndex')}
         ${analytics}
         return {usageIndex, networkStats, networkDelta};
@@ -539,11 +540,195 @@ test('both sides resolve to the same active points for each recorded provider pa
     }
 });
 
+test('effort outlets reuse existing measured model contacts and retain project identity behind overflow', () => {
+    const build=runInNewContext(['routeScale','cortexTargets','cortexContacts'].map(existing).join('\n')+'\ncortexContacts');
+    const points=Array.from({length:80},(_,i)=>[i/40-1,Math.cos(i)*.65,Math.sin(i)*.32]);
+    const layerProjects=['shown','hidden-x','another-x','only-y'];
+    const span=(start,size)=>new Set(Array.from({length:size},(_,i)=>start+i));
+    const projectAnchors=new Map(layerProjects.map((key,i)=>[key,{active:span(i*16,16)}]));
+    const plannedAnchors=new Map(layerProjects.map((key,i)=>[key,{active:span(i*16,16),routes:new Map([
+        ['x',{active:span(i*16,8),share:.5}],['y',{active:span(i*16+8,8),share:.5}],
+    ])}]));
+    const modelAnchors=new Map([['x',{active:span(0,40)}],['y',{active:span(40,40)}]]);
+    const [source,hub,x,y]=['shown',null,'x','y'].map((key,i)=>({key,dim:i<2 ? 0 : 1,slot:i/4}));
+    const ports=[source,hub,x,y];
+    const effort=(level,weights,key='x')=>({key,dim:1,effort:level,weights:new Map(weights)});
+    const high=effort('high',[['only-y',90],['hidden-x',2],['shown',50]]);
+    const low=effort('low',[['hidden-x',7]]);
+    const medium=effort('medium',[['another-x',4]]);
+    const mismatch=effort('unknown',[['only-y',9],['absent',8],['shown',0]]);
+    const unavailable=effort('high',[['shown',20]],'missing-model');
+    const efforts=[high,low,medium,mismatch,unavailable];
+    const records=[['shown','x',40],['hidden-x','x',21],['another-x','x',5],['only-y','y',90],['shown','y',20],['absent','x',0]]
+        .map(([project,model,value])=>({keys:[project,model],value}));
+    for (const [layer,anchors] of [[0,projectAnchors],[0,plannedAnchors],[1,modelAnchors]]) for (const vertical of [false,true]) {
+        const base=build(points,anchors,ports,records,layer,vertical,176);
+        const expanded=build(points,anchors,[...efforts,...ports],records,layer,vertical,176);
+        const reversed=build(points,anchors,[...ports,...efforts.slice().reverse()],records,layer,vertical,176);
+        for (const port of ports) assert.deepEqual(expanded.ids.get(port),base.ids.get(port));
+        assert.deepEqual(expanded.contacts,base.contacts);
+        assert.deepEqual(expanded.paths,base.paths);
+        const pointsFor=edge=>[...expanded.ids.get(edge)];
+        for (const [edge,port,project] of [[high,source,'shown'],[low,hub,'hidden-x'],[medium,hub,'another-x']]) {
+            const [id]=pointsFor(edge);
+            assert.equal(pointsFor(edge).length,1);
+            assert.ok(base.ids.get(x).has(id) && base.ids.get(port).has(id) && base.paths.has(id));
+            if (layer===0) assert.ok(anchors.get(project).active.has(id));
+        }
+        assert.equal(new Set([high,low,medium].flatMap(pointsFor)).size,3);
+        assert.equal(pointsFor(mismatch).length,0);
+        assert.equal(pointsFor(unavailable).length,0);
+        for (const edge of efforts) assert.deepEqual(expanded.ids.get(edge),reversed.ids.get(edge));
+        const noParent=build(points,anchors,[source,hub,y,high],records,layer,vertical,176);
+        assert.equal(noParent.ids.get(high).size,0);
+    }
+});
+
+test('model clusters attach each project and its effort to its own route through shared ports', () => {
+    const build=runInNewContext(['routeScale','cortexTargets','cortexContacts'].map(existing).join('\n')+'\ncortexContacts');
+    const x='codex:gpt-5.3-codex', y='codex:gpt-5.2-codex';
+    const a='codex:visible', b='codex:hidden-a', c='codex:hidden-b', d='codex:other-model';
+    const points=Array.from({length:32},(_,i)=>[i/16-1,Math.cos(i)*.65,Math.sin(i)*.32]);
+    const route=(start,size,share)=>({active:new Set(Array.from({length:size},(_,i)=>start+i)),share});
+    const anchor=routes=>({routes,active:new Set([...routes.values()].flatMap(({active})=>[...active]))});
+    const anchors=new Map([
+        [x,anchor(new Map([[a,route(0,8,.35)],[b,route(8,8,.5)],[c,route(16,6,.15)]]))],
+        [y,anchor(new Map([[d,route(22,10,1)]]))],
+    ]);
+    const inlet=key=>({key,dim:0,slot:.5});
+    const direct=inlet(a), promoted=inlet(b), hub=inlet(null);
+    const model={key:x,dim:1,slot:.5}, other={key:y,dim:1,slot:.8};
+    const effort=(level,...weights)=>({key:x,dim:1,effort:level,weights:new Map(weights)});
+    const high=effort('high',[b,26]), low=effort('low',[c,3]), wrong=effort('unknown',[d,50]);
+    const records=[[a,x,35],[b,x,27],[b,x,23],[c,x,15],[d,y,50],[d,x,0]]
+        .map(([project,model,value])=>({keys:[project,model],value}));
+    const byProject=chart=>new Map([...chart.paths].map(([id,path])=>[id,[path.pairs[0].project,[...path.tour]]]));
+    for (const vertical of [false,true]) {
+        const chart=build(points,anchors,[direct,hub,model,other,high,low,wrong],records,1,vertical,150);
+        const alternate=build(points,anchors,[promoted,hub,model,other,low,high,wrong],records,1,vertical,150);
+        assert.deepEqual(byProject(chart),byProject(alternate));
+        const measured=new Map();
+        for (const [id,path] of chart.paths) {
+            assert.equal(path.pairs.length,1);
+            const [{source,sink,project,weight}]=path.pairs;
+            const territory=anchors.get(sink.key).routes.get(project).active;
+            assert.ok(path.tour.every(point=>territory.has(point)));
+            assert.ok(chart.ids.get(source).has(id)&&chart.ids.get(sink).has(id));
+            measured.set(project,weight);
+        }
+        assert.deepEqual([...measured.entries()].sort(),[[a,35],[b,50],[c,15],[d,50]].sort());
+        assert.equal(chart.ids.get(wrong).size,0);
+        for (const [edge,key] of [[high,b],[low,c]]) {
+            const [id]=chart.ids.get(edge);
+            assert.equal(chart.ids.get(edge).size,1);
+            assert.ok(chart.ids.get(hub).has(id)&&chart.ids.get(model).has(id));
+            assert.equal(chart.paths.get(id).pairs[0].project,key);
+            assert.deepEqual(chart.ids.get(edge),alternate.ids.get(edge));
+        }
+        const scarce=new Map([[x,anchor(new Map([[b,route(8,1,.75)],[c,route(8,1,.25)]]))]]);
+        const narrow=build(points,scarce,[hub,model,high,low],records,1,vertical,150);
+        assert.deepEqual([...narrow.ids.get(model)],[8]);
+        assert.deepEqual(narrow.ids.get(hub),narrow.ids.get(model));
+        assert.deepEqual([...narrow.paths.get(8).pairs].map(pair=>pair.project),[b,c]);
+        assert.deepEqual(narrow.ids.get(high),narrow.ids.get(low));
+    }
+});
+
+test('effort levels share a contact only after exhausting their eligible alternatives', () => {
+    const build=runInNewContext(['routeScale','cortexTargets','cortexContacts'].map(existing).join('\n')+'\ncortexContacts');
+    const points=[[-.1,-.1,0],[.1,.1,0]];
+    const anchors=new Map([['x',{active:new Set([0,1])}]]);
+    const source=key=>({key,dim:0,slot:.5});
+    const a=source('a'), b=source('b'), parent={key:'x',dim:1,slot:.5};
+    const flexible={key:'x',dim:1,effort:'high',weights:new Map([['a',8],['b',2]])};
+    const fixed={key:'x',dim:1,effort:'low',weights:new Map([['a',1]])};
+    const another={key:'x',dim:1,effort:'medium',weights:new Map([['a',1]])};
+    const records=[{keys:['a','x'],value:12},{keys:['b','x'],value:3}];
+    const preferred=build(points,anchors,[a,b,parent,flexible],records,1,false,15).ids;
+    assert.deepEqual(preferred.get(flexible),preferred.get(a));
+    const {ids}=build(points,anchors,[a,b,parent,flexible,fixed,another],records,1,false,15);
+    assert.deepEqual(ids.get(flexible),ids.get(b));
+    assert.deepEqual(ids.get(fixed),ids.get(a));
+    assert.deepEqual(ids.get(another),ids.get(a));
+    assert.equal(ids.get(parent).size,2);
+});
+
 test('pulses also reach the last point on fibres over twelve hops long', () => {
     const walk=runInNewContext(existing('waveFronts')+'\nwaveFronts');
     const chain=new Map(Array.from({length:40},(_,id)=>[id,[id-1,id+1].filter(n=>n>=0&&n<40)]));
     assert.deepEqual([...walk(chain,[0]).at(-1)],[39]);
     assert.deepEqual([...walk(chain,[39]).at(-1)],[0]);
+});
+
+test('a measured pair charges only its own territory through neighbouring fibres', () => {
+    const make=runInNewContext(['routeScale','cortexTargets','cortexContacts','waveFronts'].map(existing).join('\n')+
+        '\n({build:cortexContacts,walk:waveFronts})');
+    const points=Array.from({length:8},(_,id)=>[id/8,0,0]);
+    const left={active:new Set([0,1,2,3]),share:.5};
+    const right={active:new Set([4,5,6,7]),share:.5};
+    const links=new Map(points.map((_,id)=>[id,[id-1,id+1].filter(peer=>peer>=0 && peer<8)]));
+    const source={key:null,dim:0,slot:.5}, sink={key:'model',dim:1,slot:.5};
+    const effort={key:'model',dim:1,effort:'high',weights:new Map([['b',40]])};
+    const region={active:new Set(points.keys()),routes:new Map([['a',left],['b',right]])};
+    const rows=[{keys:['a','model'],value:60},{keys:['b','model'],value:40}];
+    const {paths,ids}=make.build(points,new Map([['model',region]]),[source,sink,effort],rows,1,false,100);
+    assert.ok(ids.get(source).size>1);
+    assert.deepEqual(ids.get(source),ids.get(sink));
+    for (const [seed,path] of paths) {
+        const [pair]=path.pairs;
+        const territory=pair.project==='a' ? left.active : right.active;
+        assert.deepEqual(new Set(make.walk(links,[seed],pair.area).flat()),territory);
+    }
+    for (const seed of ids.get(effort)) assert.equal(paths.get(seed).pairs[0].project,'b');
+});
+
+test('neural energy follows the measured pair and is conserved across terminal fan-out', () => {
+    const {build,charge}=runInNewContext(['routeScale','flowProfile','cortexTargets','cortexContacts','cortexCharge'].map(existing).join('\n')+
+        '\n({build:cortexContacts,charge:cortexCharge})');
+    const points=Array.from({length:32},(_,id)=>[id/32,0,0]);
+    const low={active:new Set([...points.keys()].slice(0,16)),share:.01};
+    const high={active:new Set([...points.keys()].slice(16)),share:.99};
+    const anchor={active:new Set(points.keys()),routes:new Map([['a',low],['b',high]])};
+    const a={key:'a',dim:0,slot:.5}, b={key:'b',dim:0,slot:.5}, zero={key:'zero',dim:0,slot:.5};
+    const sink={key:'model',dim:1,slot:.5}, effort={key:'model',dim:1,effort:'high',weights:new Map([['b',80]])};
+    const rows=[{keys:['a','model'],value:1},{keys:['b','model'],value:99},{keys:['zero','model'],value:0}];
+    const {paths,ids}=build(points,new Map([['model',anchor]]),[a,b,zero,sink,effort],rows,1,false,100);
+    assert.equal(ids.get(zero).size,0);
+    assert.ok(ids.get(b).size>1);
+    for (const [port,share] of [[a,.01],[b,.99]]) {
+        let total=0;
+        for (const seed of ids.get(port)) {
+            const path=paths.get(seed);
+            assert.ok(ids.get(sink).has(seed));
+            const inbound=charge(path,100,port);
+            assert.deepEqual(inbound,charge(path,100,sink));
+            for (const wave of inbound) total+=wave.target;
+        }
+        assert.ok(Math.abs(total-share**.86)<1e-12);
+    }
+    const seed=ids.get(b).values().next().value;
+    const path=paths.get(seed), waves=charge(path,100,b);
+    waves[0].energy=.045;
+    const reweighted=charge(path,150,sink,{waves});
+    assert.equal(reweighted[0].energy,.045);
+    assert.ok(reweighted[0].target<waves[0].target);
+    for (const seed of ids.get(effort)) {
+        assert.equal(charge(paths.get(seed),100,sink).length,1);
+    }
+});
+
+test('the deepest fibres finish charging before their release begins', () => {
+    const {arrival,direction,level}=runInNewContext(['waveArrival','waveDirection','waveLevel'].map(existing).join('\n')+
+        '\n({arrival:waveArrival,direction:waveDirection,level:waveLevel})');
+    for (const count of [1,3,4,40]) {
+        const hop=count-1, inAt=arrival(0,hop,count), outAt=arrival(1,hop,count);
+        assert.ok(outAt>inAt);
+        assert.equal(level(inAt,outAt,.54),0);
+        assert.equal(level(outAt,inAt,.54),0);
+        assert.equal(direction(inAt,.54),0);
+        assert.equal(direction(outAt,.54),1);
+    }
+    assert.equal(direction(.502,.54),-1);
 });
 
 test('each charge tour touches every mapped vertex directly from both sides with no skipped tails', () => {
@@ -669,6 +854,34 @@ test('successive charges visit new mapped tips even on a single busy route', () 
     }
 });
 
+test('a reordered or replaced tour retains the visible tips through its handoff', () => {
+    const make=runInNewContext(existing('cortexPulse')+'\ncortexPulse');
+    const first=make({tour:[0,1,2,3],power:.5},0);
+    const start=.83;
+    first.step(start);
+    assert.equal(first.id,1);
+    assert.equal(first.previous,0);
+    assert.ok(first.mix>.3 && first.mix<.5);
+    const reordered=make({tour:[0,2,1,3],power:.5},0,first,start);
+    reordered.step(start);
+    assert.deepEqual([reordered.id,reordered.previous,reordered.mix],[first.id,first.previous,first.mix]);
+
+    const replaced=make({tour:[0,2,3],power:.5},0,first,start);
+    replaced.step(start);
+    assert.equal(replaced.reveal,0);
+    assert.equal(new Map(replaced.retired).get(first.id),first.mix);
+    assert.equal(new Map(replaced.retired).get(first.previous),1-first.mix);
+    replaced.step(start+.12);
+    assert.ok(Math.abs(replaced.reveal-.5)<1e-12);
+    replaced.step(start+.241);
+    assert.equal(replaced.reveal,1);
+    assert.equal(replaced.retired,null);
+    const still=make({tour:[0,2,3],power:.5},0,first,start);
+    still.step(start,false);
+    assert.equal(still.reveal,1);
+    assert.equal(still.retired,null);
+});
+
 test('fine packets drift apart and a new reading preserves the active pulse clock', () => {
     const pulse=runInNewContext(existing('cortexPulse')+'\ncortexPulse');
     const first=pulse({tour:[37,4,91],power:.23},0);
@@ -700,6 +913,53 @@ test('reported inputs and outputs exclude uncategorized tokens and include reaso
     assert.deepEqual({...split(parts)},{input:944,output:156,unclassified:300});
     assert.deepEqual({...split(new Map([['uncategorized',300]]))},{input:null,output:null,unclassified:300});
     assert.deepEqual({...split(new Map())},{input:0,output:0,unclassified:0});
+});
+
+const effortVocabulary=source.match(/^    const effortNames=.*;$/m)?.[0];
+assert.ok(effortVocabulary,'Shared reasoning effort names must be available');
+const reasoning=new Function(effortVocabulary+'\n'+['matchesFilter','recordedSplit','modelReasoning'].map(existing).join('\n')+
+    '\nreturn modelReasoning;')();
+
+test('model effort combines measured reasoning and settings only within the selected model, project, and role', () => {
+    const model='codex:gpt-5.3-codex', project='codex:p01';
+    const span=[
+        {row:{
+            efforts:{
+                [project]:{[model]:{main:{high:21,low:44,ultra:7,invalid:500},developer:{high:500}},other:{main:{low:500}}},
+                'codex:p02':{[model]:{main:{high:500}}}
+            },
+            effortSettings:{
+                [project]:{[model]:{main:['ultra','minimal','low','unknown','constructor',['medium']],developer:['none']}},
+                'codex:p02':{[model]:{main:['xhigh']}}
+            }
+        }},
+        {row:{
+            efforts:{[project]:{[model]:{main:{high:8,medium:0}}}},
+            effortSettings:{[project]:{[model]:{main:['ultra','minimal']}}}
+        }}
+    ];
+    const scope={tokens:400,roleGaps:new Set(),groups:[null,null,new Map([['reasoning',100],['output',300]])]};
+    scope.records=[{keys:[project,model,'reasoning','main'],value:100},{keys:[project,model,'output','main'],value:300}];
+    const weights=new Map([['stale',new Map()]]);
+    const result=reasoning(span,[project,model,'reasoning','main'],scope,'all',weights);
+    assert.deepEqual(weights,new Map([['high',new Map([[project,29]])],['low',new Map([[project,44]])],
+        ['ultra',new Map([[project,7]])],['unknown',new Map([[project,20]])]]));
+    assert.deepEqual(result,{count:100,share:.25,partial:false,
+        entries:[['minimal',null],['low',44],['high',29],['ultra',7]]});
+    assert.equal(result.count-result.entries.reduce((n,[,value])=>n+(value??0),0),20);
+});
+
+test('recorded settings survive without assigning reasoning tokens or assuming coverage', () => {
+    const model='gpt-5.3-codex';
+    const span=[{row:{effortSettings:{p01:{[model]:{main:['ultra','low','low']}}}}}];
+    const scope={tokens:300,roleGaps:new Set(),groups:[null,null,new Map([['output',300]])]};
+    assert.deepEqual(reasoning(span,[null,model,null,null],scope,'codex'),{
+        count:0,share:0,partial:false,entries:[['low',null],['ultra',null]]
+    });
+    const incomplete={...scope,groups:[null,null,new Map([['uncategorized',300]])]};
+    assert.deepEqual(reasoning(span,[null,model,null,null],incomplete,'codex'),{
+        count:null,share:null,partial:false,entries:[['low',null],['ultra',null]]
+    });
 });
 
 test('tool regions, daily cursor and period share use only confirmed counts in the same source', () => {
@@ -753,10 +1013,42 @@ test('dense streams keep bounded junctions without flattening volume differences
             for (const signal of [hub,normal]) {
                 assert.ok(signal.strand<=.91 && signal.strand>0);
                 assert.ok(signal.base>0 && signal.base<=signal.crest && signal.crest<=1);
-                assert.ok(signal.joint*count<=1.00001);
             }
             assert.ok(hub.base*count<1.26);
             assert.ok(normal.base*count<7);
+        }
+    }
+});
+
+
+test('the route junction shares sample planes and preserves stem coverage during the split', () => {
+    const sample=runInNewContext(existing('streamDistance')+'\nstreamDistance');
+    const ease=runInNewContext(existing('streamEase')+'\nstreamEase');
+    for (const overlap of [.3,5,11]) {
+        const reach=30, trunkLength=reach+overlap;
+        for (const length of [48,200,510]) {
+            let last=-1;
+            for (let i=0;i<=22;i++) {
+                const at=sample(i,22,length,overlap,false);
+                assert.ok(at>last);
+                last=at;
+                if (i<=4) assert.ok(Math.abs(at-(sample(28+i,32,trunkLength,overlap,true)-reach))<1e-10);
+            }
+            assert.ok(Math.abs(last-length)<1e-10);
+        }
+        assert.equal(ease(-1,overlap),0);
+        assert.equal(ease(overlap+1,overlap),1);
+        for (const visibility of [[1],[1,.63,.37],Array(80).fill(.7)]) {
+            const count=visibility.reduce((sum,n)=>sum+n,0);
+            for (const base of [.12,.4,.8,.96]) for (let i=0;i<=32;i++) {
+                const join=ease(i*overlap/32,overlap);
+                const trunk=1-(1-base)**(1-join);
+                const composite=visibility.reduce((ink,tip)=>{
+                    const branch=1-(1-base)**(join*tip/count);
+                    return branch+ink*(1-branch);
+                },trunk);
+                assert.ok(Math.abs(composite-base)<1e-10);
+            }
         }
     }
 });
@@ -779,6 +1071,87 @@ test('reflected light follows measured vertices, selection and missing days', ()
     const crowd=Array.from({length:20},(_,i)=>({key:i,value:10}));
     const mapped=new Map(crowd.map(({key})=>[key,{active:new Set([0])}]));
     assert.equal(lights(crowd,mapped,points,200,null).length,4);
+});
+
+test('a label trace keeps only the measured pair, including effort and a shared project port', () => {
+    const matches=runInNewContext(existing('tracePathMatches')+'\ntracePathMatches');
+    const a={}, hub={};
+    const x={key:'x'}, y={key:'y'};
+    const direct={key:'a',pin:a}, hidden={key:null,pin:hub};
+    const trace=(region,model,project,port)=>new Map([[region,new Map([[model,new Map([[project,port]])]])]]);
+    for (const [layer,region] of [[0,'a'],[1,'x']]) {
+        const selected=trace(region,'x','a',a);
+        assert.ok(matches(selected,layer,region,[{source:direct,sink:x}]));
+        assert.ok(!matches(selected,layer,region,[{source:direct,sink:y}]));
+        assert.ok(!matches(selected,layer,region,[{source:hidden,sink:x}]));
+    }
+    const selected=trace('x','x','hidden-a',hub);
+    const pair={project:'hidden-a',source:hidden,sink:x};
+    assert.ok(matches(selected,1,'x',[pair]));
+    assert.ok(matches(selected,1,'x',[{source:hidden,sink:x}]));
+    assert.ok(!matches(selected,1,'x',[{...pair,project:'hidden-b'}]));
+    assert.ok(!matches(selected,1,'x',[pair],new Map([['hidden-b',10],['hidden-a',0]])));
+    assert.ok(matches(selected,1,'x',[pair],new Map([['hidden-a',5]])));
+    assert.ok(!matches(selected,1,'y',[pair]));
+});
+
+test('label hover routes through the primary cluster axis and leaves selection intact', () => {
+    const handler=source.match(/^        function traceRoute\(pin[\s\S]*?^        }/m)?.[0];
+    assert.ok(handler);
+    const run=new Function(`${handler}
+        const pin=(dim,value)=>{
+            const classes=new Set();
+            return {dim,el:{value,pressed:false,classList:{toggle(name,on){on?classes.add(name):classes.delete(name);}}},classes};
+        };
+        const a=pin(0,'a'), hidden=pin(0,'hidden'), projectHub=pin(0,null), x=pin(1,'x'), y=pin(1,'y');
+        const high=pin(1,'high'), low=pin(1,'low');
+        const xMarker=pin(1,'x'), yMarker=pin(1,'y');
+        const anchors=new Map([['x',xMarker.el],['y',yMarker.el]]);
+        const pins=[new Map([['a',a],['hidden',hidden]]),new Map([['x',x],['y',y]])];
+        const edges=[{dim:0,pin:a},{dim:0,pin:projectHub},{dim:1,pin:x,key:'x'},
+            {dim:1,pin:y,key:'y'},{dim:1,pin:high,key:'x',effort:'high',weights:new Map([['a',1]])},
+            {dim:1,pin:low,key:'x',effort:'low',weights:new Map([['hidden',1]])}];
+        const projection={ordinary:true,primary:1}, layer=0, view='brain', chart=false, playback=false;
+        const filtered={records:[{keys:['a','x'],value:5},{keys:['hidden','x'],value:8},{keys:['a','y'],value:0}]};
+        const selection=[x.el.pressed,y.el.pressed,a.el.pressed];
+        let traced=null, focus;
+        const brain={traceRoute(key,contacts){focus={key,contacts};}};
+        traceRoute(a);
+        const hover={key:focus.key,project:focus.contacts.get('x').get('x').get('a')===a,
+            unrelated:[y,low,projectHub,yMarker].every(port=>port.classes.has('is-distant')),
+            linked:![high,xMarker].some(port=>port.classes.has('is-distant'))};
+        traceRoute();
+        return {hover,reset:focus.contacts===null&&edges.every(({pin})=>!pin.classes.has('is-distant')),
+            selected:[x.el.pressed,y.el.pressed,a.el.pressed].every((v,i)=>v===selection[i]), volume:filtered.records[0].value};`)();
+    assert.deepEqual(run,{hover:{key:'x',project:true,unrelated:true,linked:true},reset:true,selected:true,volume:5});
+});
+
+test('vertex and particle trace shade eases in both directions and snaps with reduced motion', () => {
+    const shaderMask=source.match(/^        function shadeTrace\([\s\S]*?^        }/m)?.[0];
+    assert.ok(shaderMask);
+    const sample=new Function(`${shaderMask}
+        const gl={uniform1f(){}};
+        const traceUniform=0, signals=new Float32Array(6), traceDimming=new Float32Array(2);
+        const vertexSlots=new Map([[0,[0]],[1,[1]]]), movingSlots=[[2,0,1]];
+        let traceAmount=0;
+        const tracedPoints=new Set();
+        return (focus,active)=>{
+            tracedPoints.clear();
+            if (focus) tracedPoints.add(0);
+            signals.fill(0);
+            shadeTrace(16,active);
+            return {amount:traceAmount,shades:[signals[1],signals[3],signals[5]]};
+        };`)();
+    const entering=sample(true,true);
+    assert.ok(entering.amount>0 && entering.amount<1);
+    assert.equal(entering.shades[0],0);
+    assert.equal(entering.shades[1],entering.shades[2]);
+    for (let i=0;i<45;i++) sample(true,true);
+    assert.deepEqual(sample(true,true),{amount:1,shades:[0,1,1]});
+    const leaving=sample(false,true);
+    assert.ok(leaving.amount>0 && leaving.amount<1 && leaving.shades[1]<1);
+    assert.deepEqual(sample(true,false),{amount:1,shades:[0,1,1]});
+    assert.deepEqual(sample(false,false),{amount:0,shades:[0,0,0]});
 });
 
 test('a project expands from the same nucleus as neighbours change rank, enter and leave', () => {
@@ -879,7 +1252,6 @@ test('one project scale reserves growth up to staggered peaks in a busy history'
 });
 
 test('model reasoning uses generated output, scoped effort levels and measured days only', () => {
-    const details = new Function(existing('recordedSplit')+existing('modelReasoning')+'return modelReasoning')();
     const model = 'gpt-5.3-codex';
     const high = [200,300,75,25,0,0], low = [100,10,5,5,0,0];
     const day = reading(2, 1, [['p01',model,'main',high],['p02',model,'review',low]]);
@@ -889,7 +1261,7 @@ test('model reasoning uses generated output, scoped effort levels and measured d
     const {days,aggregate} = setup().usageIndex({days:{'2026-03-01':day,'2026-03-02':next,'2026-03-03':MISSING}});
     function result(span,project,role) {
         const scope = [project,model,null,role];
-        return details(span,scope,aggregate(span,scope),'codex');
+        return reasoning(span,scope,aggregate(span,scope),'codex');
     }
     assert.deepEqual(result(days,'p01','main'),{count:25,share:.25,partial:false,entries:[['high',25]]});
     assert.deepEqual(result(days,'p01',null).entries,[['low',5],['high',25]]);
@@ -899,14 +1271,13 @@ test('model reasoning uses generated output, scoped effort levels and measured d
 });
 
 test('combined reasoning separates providers and never assigns a missing effort or missing measurement', () => {
-    const details = new Function(existing('recordedSplit')+existing('modelReasoning')+'return modelReasoning')();
     const codex = [10,0,10,3,0,0], plain = [10,0,10,0,0,0], incomplete = [0,0,0,0,0,20];
     const row = {tokens:83,projects:{'codex:p01':{'codex:a':codex,'codex:b':plain,'codex:d':incomplete},
         'claude:p01':{'claude:a':plain}},efforts:{'codex:p01':{'codex:a':{main:{xhigh:3}}}}};
     const {days,aggregate} = setup().usageIndex({days:{'2026-03-01':row}});
     function result(model) {
         const scope = [null,model,null];
-        return details(days,scope,aggregate(days,scope),'all');
+        return reasoning(days,scope,aggregate(days,scope),'all');
     }
     assert.deepEqual(result('codex:a'),{count:3,share:3/13,partial:false,entries:[['xhigh',3]]});
     assert.deepEqual(result('codex:b'),{count:0,share:0,partial:false,entries:[]});
@@ -932,15 +1303,14 @@ test('small currents keep a moving cue while dense fans narrow inside the trunk'
         assert.ok(large.neck<.75*large.width && large.width<2.22);
         for (const hub of [false,true]) for (const lanes of [.05,1,1.5,2,5,12,100]) {
             const stream = ink(busy.width,lanes,device,hub);
-            assert.ok(stream.neck<=stream.width && stream.spread>=0);
-            assert.ok(stream.spread+stream.strand<=stream.neck+1e-10);
+            assert.ok(stream.strand<=stream.neck&&stream.neck<=stream.width);
         }
     }
 });
 
 test('project rankings retain scoped token shares and distinguish unknown roles', () => {
     const {usageIndex} = setup();
-    const breakdown = new Function('mixKeys', existing('projectBreakdown')+';return projectBreakdown;')(
+    const breakdown = new Function('mixKeys', ['matchesFilter','projectBreakdown'].map(existing).join('\n')+';return projectBreakdown;')(
         ['freshInput','cacheRead','output','reasoning','cacheWrite','uncategorized']);
     const first = reading(null,null,[
         ['p01','gpt-5.3-codex','main',[20,0,10,0,0,0]],
@@ -972,7 +1342,7 @@ test('project rankings retain scoped token shares and distinguish unknown roles'
 
 test('combined project rankings only attribute matching Codex buckets and reject over-allocation', () => {
     const manifest = ['freshInput','cacheRead','output','reasoning','cacheWrite','uncategorized'];
-    const breakdown = new Function('mixKeys', existing('projectBreakdown')+';return projectBreakdown;')(manifest);
+    const breakdown = new Function('mixKeys', ['matchesFilter','projectBreakdown'].map(existing).join('\n')+';return projectBreakdown;')(manifest);
     const {usageIndex} = setup();
     const vector = (input,output=0) => [input,0,output,0,0,0];
     const record = reading(null,null,[
@@ -1046,7 +1416,7 @@ test('model focus reuses the exact project vertices, edges and pulse tours even 
 });
 
 test('hours and tasks weight shared project-model routes by completions, independently of tokens', () => {
-    const workIndex = new Function('valid',existing('workIndex')+';return workIndex')(n=>Number.isFinite(n)&&n>=0);
+    const workIndex = new Function('valid',['matchesFilter','workIndex'].map(existing).join('\n')+';return workIndex')(n=>Number.isFinite(n)&&n>=0);
     const {days}=setup().usageIndex({days:{
         '2026-12-01':{...MISSING,hours:3,turns:9,work:[
             ['p01','a','main',7200000,1],['p01','b','main',3600000,2],['p02','b','review',0,6]
@@ -1079,4 +1449,58 @@ test('hours and tasks weight shared project-model routes by completions, indepen
     assert.equal(work.select(period,'hours',filters).total,2);
     const modelPlan=new Function(existing('modelPlan')+';return modelPlan')();
     assert.deepEqual([...modelPlan(tasks.records,null).projects.get('p02').volumes],[['b',6],['a',1]]);
+});
+
+test('a changing contact has a gradual tail on both 30 and 60 Hz displays', () => {
+    const make=runInNewContext(existing('cortexPulse')+'\ncortexPulse');
+    for (const hz of [30,60]) {
+        const lane=make({tour:[17,18,19],power:1},0);
+        let last=0, prior, longest=0, transitions=0;
+        for (let frame=0;frame<6*hz;frame++) {
+            lane.step(frame/hz);
+            if (prior===1 && lane.mix<1) { last=frame; transitions++; }
+            if (prior<1 && lane.mix===1) longest=Math.max(longest,(frame-last)/hz);
+            if (prior!==undefined && prior<1) {
+                assert.ok(lane.mix>=prior && lane.mix-prior<5.4/hz);
+            }
+            prior=lane.mix;
+        }
+        assert.ok(transitions>=4 && longest>=.30 && longest<.55);
+    }
+});
+
+test('both clustering directions isolate the union of original subregions', () => {
+    const {mesh,plan,profile}=runInNewContext(
+        ['cortexMesh','modelPlan','projectProfile'].map(existing).join('\n')+
+        '\n({mesh:cortexMesh,plan:modelPlan,profile:projectProfile})');
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const {partition}=mesh(positions);
+    for (const dim of [0,1]) {
+        const records=['a','b','c'].map((key,i)=>({keys:dim ? [key,'root'] : ['root',key],value:200-i*30}));
+        const {weights}=profile([{records}],undefined,dim);
+        const area=selected=>partition([{key:'root',value:510}],510,4,weights,plan(records,selected,dim)).anchors.get('root');
+        const full=area(null);
+        const chosen=area(['c','a']);
+        assert.deepEqual([...chosen.active].sort(),[...full.routes.get('a').active,...full.routes.get('c').active].sort());
+        assert.ok(chosen.active.size<full.active.size && chosen.active.has(chosen.core));
+    }
+});
+
+test('a token subcategory narrows the active lines inside each original territory', () => {
+    const {mesh,plan}=runInNewContext(
+        ['cortexMesh','modelPlan'].map(existing).join('\n')+'\n({mesh:cortexMesh,plan:modelPlan})');
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const {partition}=mesh(positions);
+    for (const primary of [0,1]) {
+        const records=[{keys:['project','model','output'],value:990},{keys:['project','model','reasoning'],value:10}];
+        const key=records[0].keys[primary], other=records[0].keys[1-primary];
+        const weights=new Map([[key,1]]);
+        const scene=(value,subset)=>partition([{key,value}],value,5,weights,plan(records,other,primary,subset));
+        const full=scene(1000,null), part=scene(10,[records[1]]);
+        assert.equal(full.counts.get(key),200);
+        assert.equal(part.counts.get(key),2);
+        for (const id of part.anchors.get(key).active) assert.ok(full.anchors.get(key).active.has(id));
+        for (const id of part.graph.keys()) assert.ok(full.graph.has(id));
+        assert.deepEqual([...part.anchors.get(key).routes.get(other).active],[...part.anchors.get(key).active]);
+    }
 });

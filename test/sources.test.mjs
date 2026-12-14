@@ -450,7 +450,7 @@ test('combined preserves only recorded Codex reasoning under provider-qualified 
         tokens:20,projects:{p01:{[model]:[8,0,6,6,0,0]}},
         agents:{p01:{[model]:{main:[8,0,6,6,0,0]}}},
         efforts:{p01:{[model]:{main:{
-            medium:4,xhigh:2,'fixture-unrecognized':1,high:1,none:[0,0,0,1,0,0],
+            medium:4,xhigh:2,'fixture-unrecognized':1,none:[0,0,0,1,0,0],
         },developer:{low:1}}}},
     };
     const provider = () => ({date,tokens:20,days:{[date]:reading}});
@@ -464,12 +464,31 @@ test('combined preserves only recorded Codex reasoning under provider-qualified 
     assert.ok(!Object.hasOwn(data.days['2024-01-08'],'efforts'));
 });
 
+test('combined preserves recorded reasoning but excludes the overlapping effort bucket in either order', () => {
+    const date = '2024-01-09', model = 'gpt-6.2-sol';
+    const parts = [8,0,6,6,0,0], developer = [2,0,2,1,0,0];
+    const entries = [['medium',4],['xhigh',2],['fixture-unrecognized',1],['high',1],['none',[0,0,0,1,0,0]]];
+    for (const effort of [entries,[...entries].reverse()]) {
+        const recording = {
+            tokens:25, projects:{p01:{[model]:[10,0,8,7,0,0]}},
+            agents:{p01:{[model]:{main:parts,developer}}},
+            efforts:{p01:{[model]:{main:Object.fromEntries(effort),developer:{low:1}}}},
+        };
+        const result = combinedUsage({codex:{date,tokens:25,days:{[date]:recording}}});
+        assert.equal(result.tokens,25);
+        assert.equal(result.days[date].tokens,25);
+        assert.deepEqual(result.days[date].codexAgents['codex:p01']['codex:'+model],{main:parts,developer});
+        assert.deepEqual(result.days[date].efforts,{'codex:p01':{['codex:'+model]:{developer:{low:1}}}});
+        assert.equal(result.partial,true);
+    }
+});
+
 test('Codex-only hours and project roles stay separate in a mixed timeline', () => {
     const date = '2026-03-20', task = '2026-03-19', gap = '2026-03-18';
     const model = 'gpt-5.5', vector = [10,0,3,7,0,0];
     const day = {tokens:20,hours:0,projects:{p01:{[model]:vector}},
         agents:{p01:{[model]:{main:[5,0,1,1,0,0],developer:[5,0,2,6,0,0],
-            'fixture-unrecognized':vector,worker:vector}}}};
+            'fixture-unrecognized':vector,worker:[0,1]}}}};
     const codex = {date,tokens:20,days:{[date]:day,[task]:{tokens:null,hours:1.75},[gap]:{hours:null}}};
     const claude = {date,tokens:40,days:{[date]:{...day,hours:99},[gap]:{...day,hours:99}}};
     const result = combinedUsage({codex,claude});
@@ -486,6 +505,28 @@ test('Codex-only hours and project roles stay separate in a mixed timeline', () 
     assert.equal(result.days[date].agents,undefined);
     assert.equal(result.days[date].hours,null);
     assert.ok(!JSON.stringify(result).includes('fixture-unrecognized'));
+});
+
+test('combined excludes overlapping project roles and preserves model totals in either order', () => {
+    const date = '2026-03-20', model = 'gpt-5.5', vector = [10,0,3,7,0,0];
+    const entries = [['main',[5,0,1,1,0,0]],['developer',[5,0,2,6,0,0]],
+        ['fixture-unrecognized',vector],['worker',vector]];
+    for (const roles of [entries,[...entries].reverse()]) {
+        const day = {tokens:20,hours:0,projects:{p01:{[model]:vector}},
+            agents:{p01:{[model]:Object.fromEntries(roles)}},
+            efforts:{p01:{[model]:{main:{high:1}}}},
+            effortSettings:{p01:{[model]:{main:['high']}}},
+        };
+        const result = combinedUsage({codex:{date,tokens:20,days:{[date]:day}}});
+        assert.equal(result.tokens,20);
+        assert.equal(result.days[date].tokens,20);
+        assert.deepEqual(result.days[date].models['codex:'+model],vector);
+        assert.equal(result.days[date].codexHours,0);
+        assert.ok(!Object.hasOwn(result.days[date],'codexAgents'));
+        assert.ok(!Object.hasOwn(result.days[date],'efforts'));
+        assert.ok(!Object.hasOwn(result.days[date],'effortSettings'));
+        assert.equal(result.partial,true);
+    }
 });
 
 test('readUsage exposes persisted Codex MCP and skill calls across active and archived files',async t=>{
