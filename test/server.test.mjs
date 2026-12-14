@@ -44,7 +44,7 @@ test('busy port falls back, demo includes all assets and closes', async t => {
     assert.match(page, /github:fdwind1991\/TokenCortex --data/);
     const data = await (await fetch(second.url + 'usage.json')).json();
     assert.deepEqual(data, demoUsage());
-    for (const asset of ['local.css', 'progress.js', 'codex-usage.css', 'codex-usage.js', 'codex-pricing.js',
+    for (const asset of ['mark.svg', 'local.css', 'progress.js', 'codex-usage.css', 'codex-usage.js', 'codex-pricing.js',
         'Inter-Bold.ttf', 'Inter-Regular.ttf', 'brain.points.json']) {
         assert.equal(await get(second.url + asset), 200);
     }
@@ -90,4 +90,33 @@ test('switching data sources reuses the loaded snapshot until explicit reload', 
     assert.equal(calls,1);
     assert.deepEqual(await read('usage-codex.json'),{tokens:2});
     assert.deepEqual(await read('usage-claude.json?current'),{tokens:6});
+});
+
+test('all-models view uses the current scan, distinct namespaces and local logo', async t => {
+    const date='2026-03-19';
+    const make=source=>({source,date,tokens:22,days:{[date]:{tokens:22,models:{common:[10,5,6,1,0,0]}}}});
+    let calls=0;
+    const app=await serve({loadSources:()=>{calls++;return {codex:make('codex'),claude:make('claude')};}});
+    t.after(app.close);
+    assert.equal(await get(app.url+'?source=all'),200);
+    assert.equal(await get(app.url+'usage-all.json',{Origin:'https://invalid.example'}),403);
+    const mark=await fetch(app.url+'mark.svg');
+    assert.equal(mark.headers.get('content-type'),'image/svg+xml');
+    assert.doesNotMatch(await mark.text(),/<script|href=|onload=/i);
+    const first=await (await fetch(app.url+'usage.json')).json();
+    assert.equal(first.source,'codex');
+    assert.equal(first.combined.tokens,44);
+    const combined=await (await fetch(app.url+'usage-all.json?current')).json();
+    assert.equal(calls,1);
+    assert.equal(combined.source,'all');
+    assert.equal(combined.days[date].tokens,44);
+    assert.deepEqual(Object.keys(combined.days[date].models),['codex:common','claude:common']);
+});
+
+test('a saved combined view can reopen when only one chosen provider is still present', async t => {
+    const single={source:'claude',tokens:8,date:'2026-03-19',days:{}};
+    const app=await serve({loadSources:()=>({claude:single})});
+    t.after(app.close);
+    assert.deepEqual(await (await fetch(app.url+'usage-all.json')).json(),single);
+    assert.equal(await (await fetch(app.url+'usage-ollama.json')).json(),null);
 });

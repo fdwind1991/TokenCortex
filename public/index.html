@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>TokenCortex</title>
-    <link rel="icon" href="data:,">
+    <link rel="icon" href="mark.svg" type="image/svg+xml">
     <link rel="stylesheet" href="local.css">
     <link rel="stylesheet" href="codex-usage.css">
     <script defer src="progress.js"></script>
@@ -12,9 +12,21 @@
     <script defer src="codex-usage.js"></script>
 </head>
 <body>
-<main data-status role="status">
-    <h1>TokenCortex</h1>
-    <p data-pending>Reading local activity…</p>
+<main data-status aria-labelledby="usage-loading-title">
+    <h1 id="usage-loading-title"><img src="mark.svg" alt=""><span>TokenCortex</span></h1>
+    <div data-pending>
+        <div data-assembly aria-hidden="true">
+            <i class="assembly-axis"></i>
+        </div>
+        <div class="assembly-report">
+            <div class="assembly-reading">
+                <p id="usage-loading-label">Reading local activity</p>
+                <b data-assembly-percent aria-hidden="true">—</b>
+            </div>
+            <progress data-assembly-meter max="1" aria-labelledby="usage-loading-label"></progress>
+            <p data-assembly-count role="status" aria-atomic="true">Counting local files…</p>
+        </div>
+    </div>
     <div data-empty hidden>
         <h2>No usable activity found</h2>
         <p>Check Codex sessions or archives, Claude Code projects, or Ollama responses with recorded token counts. A list of installed models is not usage history.</p>
@@ -22,7 +34,7 @@
         <code>npx -y github:fdwind1991/TokenCortex --data /path/to/codex-home</code>
         <p><a href="./">Show detected sources</a> or explore synthetic activity with <code>--demo</code>.</p>
     </div>
-    <p data-failed hidden>Could not load activity. Check local file permissions and that the server is running, then reload.</p>
+    <p data-failed role="alert" hidden>Could not load activity. Check local file permissions and that the server is running, then reload.</p>
     <noscript>Enable JavaScript to view the interactive network.</noscript>
 </main>
 <div class="codex-usage" data-usage data-standalone lang="en" hidden>
@@ -35,7 +47,7 @@
     <dialog aria-labelledby="usage-title">
         <canvas data-cortex aria-hidden="true"></canvas>
         <header class="usage-masthead">
-            <div><h2 id="usage-title" tabindex="-1" autofocus><span>TokenCortex</span></h2>
+            <div><h2 id="usage-title" tabindex="-1" autofocus><img src="mark.svg" alt=""><span>TokenCortex</span></h2>
                 <button data-panel="lens" aria-label="View and compare">
                     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m2 6 8-4 8 4-8 4zM2 10l8 4 8-4M2 14l8 4 8-4"/></svg>
                     <span data-location></span><i aria-hidden="true"></i>
@@ -488,6 +500,7 @@
                                         <output data-split="in" hidden><strong></strong>Input</output>
                                         <output data-split="out" hidden><strong></strong>Output</output>
                                         <small data-global-note aria-hidden="true"><span>All projects</span></small>
+                                        <small data-combined-note hidden>All models · Source readings may overlap</small>
                 </div>
             </section>
         </div>

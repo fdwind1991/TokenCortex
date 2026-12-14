@@ -548,6 +548,94 @@
     }
 
     // Anatomical surface sampled from the site's Blender asset (Anderson Winkler, CC BY-SA 3.0).
+    function cortexBridges(points,anchors,graph) {
+        const owner=new Int32Array(points.length).fill(-1);
+        const parent=new Int32Array(points.length);
+        const sizes=new Int32Array(points.length).fill(1);
+        const groups=[...anchors].sort(([a],[b])=>a<b ? -1 : a>b ? 1 : 0);
+        const members=groups.map(([key,{active}],index)=>{
+            const ids=[...active].sort((a,b)=>a-b);
+            for (const id of ids) {
+                owner[id]=index;
+                parent[id]=id;
+            }
+            return ids;
+        });
+        function root(id) {
+            while (id!==parent[id]) {
+                parent[id]=parent[parent[id]];
+                id=parent[id];
+            }
+            return id;
+        }
+        // Existing measured edges have zero additional cost.
+        for (const {a,b,key} of graph.values()) {
+            const group=owner[a];
+            if (group===-1 || group!==owner[b] || groups[group]?.[0]!==key) continue;
+            let x=root(a), y=root(b);
+            if (x===y) continue;
+            if (sizes[x]<sizes[y]) [x,y]=[y,x];
+            parent[y]=x;
+            sizes[x]+=sizes[y];
+        }
+
+        const bridges=[];
+        function earlier(a,b,from,to) {
+            return a<from || (a===from && b<to);
+        }
+        for (const [index,ids] of members.entries()) {
+            if (ids.length<2) continue;
+            const key=groups[index][0];
+            const byRoot=new Map();
+            for (const id of ids) {
+                const component=root(id);
+                if (!byRoot.has(component)) byRoot.set(component,[]);
+                byRoot.get(component).push(id);
+            }
+            const parts=[...byRoot.values()], count=parts.length;
+            if (count<2) continue;
+            const inTree=new Uint8Array(count);
+            const distances=new Float64Array(count).fill(Infinity);
+            const starts=new Int32Array(count).fill(-1);
+            const ends=new Int32Array(count).fill(-1);
+            let current=0;
+
+            // Prim on the contracted graph. Compute each cross-component point pair
+            // once, keeping only the best connection for each unconnected component.
+            for (let joined=1;joined<count;joined++) {
+                inTree[current]=1;
+                const attached=parts[current];
+                let next=-1;
+                for (let i=0;i<count;i++) {
+                    if (inTree[i]) continue;
+                    let best=distances[i], from=starts[i], to=ends[i];
+                    for (const u of attached) {
+                        const [x,y,z]=points[u];
+                        for (const v of parts[i]) {
+                            const p=points[v];
+                            const dx=x-p[0], dy=y-p[1], dz=z-p[2];
+                            const distance=dx*dx+dy*dy+dz*dz;
+                            if (distance>best) continue;
+                            const a=Math.min(u,v), b=Math.max(u,v);
+                            if (distance===best && !earlier(a,b,from,to)) continue;
+                            best=distance;
+                            from=a;
+                            to=b;
+                        }
+                    }
+                    distances[i]=best;
+                    starts[i]=from;
+                    ends[i]=to;
+                    if (next<0 || best<distances[next] ||
+                        (best===distances[next] && earlier(from,to,starts[next],ends[next]))) next=i;
+                }
+                bridges.push({a:starts[next],b:ends[next],key});
+                current=next;
+            }
+        }
+        return bridges;
+    }
+
     function cortexMesh(positions) {
         const points = [], cells = new Map(), outline = [], triangles = [];
         const step = .105, radius = .32;
@@ -672,6 +760,15 @@
         }
 
         return {points,outline,triangles,partition};
+    }
+
+    function recordedSplit(groups) {
+        const value=key=>groups.get(key) ?? 0;
+        const input=value('freshInput')+value('cacheRead')+value('cacheWrite');
+        const output=value('output')+value('reasoning');
+        const unclassified=value('uncategorized');
+        // A missing breakdown is never evidence for a zero reading.
+        return {input:input || (unclassified ? null : 0),output:output || (unclassified ? null : 0),unclassified};
     }
 
     function networkStats(span, summary, dim, scoped = false) {
@@ -809,8 +906,54 @@
         return [fitAxis(x0,x1,camera[0]),fitAxis(y0,y1,camera[1]),scale+(camera[2]-scale)*ease];
     }
 
-    // Allocate a fan only among measured intersections of this label and the
-    // current partition. Never infer a pairing from independent totals.
+    // Allocate each port pair once. The same vertex ID belongs to both
+    // directions, including after camera motion and a change of partition.
+    function cortexContacts(points,anchors,edges,records,layer,vertical,ceiling,cycle=0) {
+        const ports=[new Map(),new Map()];
+        const ids=new Map(), regions=new Map();
+        for (const edge of edges) {
+            ports[edge.dim].set(edge.key,edge);
+            ids.set(edge,new Set());
+        }
+        for (const {keys,value} of records) {
+            const region=keys[layer];
+            if (!(value>0) || !anchors.has(region)) continue;
+            const source=ports[0].get(keys[0]) ?? ports[0].get(null);
+            const sink=ports[1].get(keys[1]) ?? ports[1].get(null);
+            if (!source || !sink) continue;
+            if (!regions.has(region)) regions.set(region,[]);
+            const group=regions.get(region);
+            let pair=group.find(item=>item.source===source && item.sink===sink);
+            if (!pair) {
+                pair={source,sink,weight:0,tips:0};
+                group.push(pair);
+            }
+            pair.weight+=value;
+        }
+        const contacts=new Map();
+        for (const [region,group] of regions) {
+            group.sort((a,b)=>b.weight-a.weight);
+            const total=group.reduce((sum,pair)=>sum+pair.weight,0);
+            const power=routeScale(total,ceiling);
+            const slot=group.reduce((sum,pair)=>sum+(pair.source.slot+pair.sink.slot)*pair.weight,0)/(2*total);
+            const weight=new Map([[region,total]]);
+            const shared=cortexTargets(points,anchors,weight,vertical,false,slot,power,group.length,cycle);
+            if (!shared.length) continue;
+            contacts.set(region,shared);
+            // Represent each observed pair first, then apportion spare terminals
+            // by weight. A single-vertex region is a shared junction.
+            for (let i=0;i<Math.max(group.length,shared.length);i++) {
+                const pair=group[i] ?? group.reduce((a,b)=>a.weight/(a.tips+.5)>=b.weight/(b.tips+.5)?a:b);
+                const id=shared[i%shared.length];
+                ids.get(pair.source).add(id);
+                ids.get(pair.sink).add(id);
+                pair.tips++;
+            }
+        }
+        return {ids,contacts};
+    }
+
+
     function currentWeights(dim,key,layer,records) {
         const weights=new Map();
         for (const {keys,value} of records) {
@@ -823,14 +966,14 @@
 
     // Sample existing coloured vertices across the volume of each region.
     // Work in mesh coordinates so rotating the camera never reassigns a tip.
-    function cortexTargets(points,anchors,weights,vertical,outward,slot,power) {
+    function cortexTargets(points,anchors,weights,vertical,outward,slot,power,minimum=0,cycle=0) {
         const groups=[];
         for (const [key,weight] of weights) {
             const ids=anchors.get(key)?.active;
-            if (weight>0 && ids?.size) groups.push({ids,weight,used:0});
+            if (weight>0 && ids?.size) groups.push({ids,weight,used:0,slots:[]});
         }
         const targets=new Set();
-        const count=power>0 ? 1+Math.round(power**1.65*(vertical ? 9 : 12)) : 0;
+        const count=power>0 ? Math.max(minimum,1+Math.round(power**1.65*(vertical ? 9 : 12))) : 0;
         const axis=vertical ? 1 : 0, cross=1-axis;
         const sign=(outward ? 1 : -1)*(vertical ? -1 : 1);
         for (let j=0;j<count;j++) {
@@ -841,7 +984,7 @@
             if (!group) break;
             const band=count===1 ? 0 : (j%2?1:-1)*Math.ceil(j/2)/Math.floor(count/2);
             const aim=(slot-.5)*(vertical?1.32:-.97)+band*power*(vertical ? .62:.5);
-            const depth=.27+.43*((j*.618)%1);
+            const depth=minimum ? .82*((j*.618)%1-.5) : .27+.43*((j*.618)%1);
             let best=Infinity, id;
             for (const candidate of group.ids) {
                 if (targets.has(candidate)) continue;
@@ -850,10 +993,24 @@
                 if (score<best) { best=score; id=candidate; }
             }
             if (id===undefined) break;
+            group.slots.push(targets.size);
             targets.add(id);
             group.used++;
         }
-        return [...targets];
+        const result=[...targets];
+        if (!cycle) return result;
+        // The first fan seeds a deterministic tour. Dealing consecutive batches
+        // without replacement covers N mapped vertices in ceil(N / fan) pulses.
+        // Shuffle the tail by ID to spread successive tips across the anatomy.
+        const rank=id=>Math.imul(id,0x9e3779b1)>>>0;
+        for (const {ids,used,slots} of groups) {
+            if (!used || used===ids.size) continue;
+            const rest=Array.from(ids).filter(id=>!targets.has(id)).sort((a,b)=>rank(a)-rank(b));
+            const tour=slots.map(index=>result[index]).concat(rest);
+            const start=cycle*used%tour.length;
+            slots.forEach((index,i)=>{ result[index]=tour[(start+i)%tour.length]; });
+        }
+        return result;
     }
 
 
@@ -861,7 +1018,7 @@
     // actually drew. Build each set of fronts once, then reuse it on every frame.
     function waveFronts(links,tips) {
         const seen=new Set(tips), fronts=[[...seen]];
-        while (fronts.length<12) {
+        while (fronts.at(-1).length) {
             const next=[];
             for (const id of fronts.at(-1)) for (const peer of links.get(id) ?? []) {
                 if (seen.has(peer)) continue;
@@ -938,6 +1095,7 @@
             uniform float progress, ratio, ambientTime, living, morph, flowAmount, pointQuality, yearMix;
             uniform mediump float paper;
             uniform float charge;
+            uniform vec2 assembly;
             attribute float firing;
             varying mediump vec4 stream;
             uniform mediump float shape;
@@ -1044,6 +1202,36 @@
                 gl_PointSize = mix(gl_PointSize,ratio*(shape>1.5 ? 7.5 : 1.4+depth)*(.52+.48*chartOnly),morph);
                 gl_PointSize = mix(gl_PointSize,ratio*10.,travel);
                 gl_PointSize = (gl_PointSize+ratio*(impulse*19.+reservoir*4.))*pointQuality;
+
+                // Build the same resting anatomy as the file cursor advances.
+                // No project colours or flow packets exist before the first reading.
+                if (assembly.x>0. && phase == -1. && before.a>0. && before.a<.25 && before.a==after.a) {
+                    float seed=fract(dot(pos,vec3(83.1,43.2,71.7)));
+                    float order=clamp(.5+.41*pos.x+.10*pos.y+.09*pos.z+.11*(seed-.5),.03,.97);
+                    float gap=assembly.y-order;
+                    float joined=smoothstep(-.046,.028,gap);
+                    float front=(1.-smoothstep(.0,.115,abs(gap)))*smoothstep(.0,.055,assembly.y);
+                    float trace=fract(order-.21*ambientTime);
+                    float pulse=living*joined*(1.-smoothstep(.0,.12,abs(trace-.5)));
+                    float spark=step(.78,seed);
+                    float brightness=clamp(front+.53*pulse+.24*joined*spark,0.,1.);
+                    vec3 violet=mix(vec3(.69,.58,1.),vec3(.29,.17,.74),paper);
+                    vec3 mint=mix(vec3(.38,.93,.88),vec3(.02,.43,.45),paper);
+                    vec3 tint=mix(violet,mint,smoothstep(-.65,.58,pos.y+.4*pos.z));
+                    tint=mix(tint,vec3(1.,.91,.73),brightness*(.94-.76*paper));
+                    float base=shape<.5 ? .008 : (shape<1.5 ? .084 : .31);
+                    float ink=shape<.5 ? .055 : (shape<1.5 ? .39 : .69);
+                    float opacity=(base+ink*(joined+.84*front+.29*pulse))*(.48+.52*depth);
+                    pigment=mix(pigment,vec4(tint,min(1.,opacity)),assembly.x);
+                    // The unreached points gather into their own slots. Their
+                    // underlying fibres stay in place as a faint silhouette.
+                    if (shape>1.5) {
+                        vec2 offset=vec2(.12+.26*seed,.16*sin(94.*seed+ambientTime));
+                        gl_Position.xy+=offset*fit*assembly.x*(1.-joined)*spark*living;
+                        gl_PointSize=mix(gl_PointSize,ratio*(3.3+4.*joined+brightness*(9.+spark*11.)),assembly.x);
+                        energy=mix(energy,.3+joined*.6+brightness,assembly.x);
+                    }
+                }
             }`);
         shader(gl.FRAGMENT_SHADER,`
             precision mediump float;
@@ -1203,13 +1391,63 @@
             centroidKey=anchorKey;
         }
 
-        // Up to four visible labels on each side. Stream one triangle strip into the
-        // tail of the existing mesh buffer. Arrival energy is indexed back into
-        // the coloured point and line slots so motion and pause have one clock.
-        const segments=32, twigs=22, maxPorts=8, maxTips=13;
-        const routeStrip=new Float32Array(maxPorts*(segments+2+maxTips*(twigs+2))*2*stride);
+        // Reserve for the common eight labels, growing only on layout changes.
+        const segments=32, twigs=22;
+        let routeStrip=new Float32Array(8*(segments+2+13*(twigs+2))*2*stride);
+        function routeLayout(layout,state) {
+            const {edges,vertical,records,layer,ceiling}=state;
+            const continuing=layout.vertical===vertical && layout.edges?.length===edges.length &&
+                edges.every((edge,i)=>layout.edges[i]===edge);
+            if (continuing && layout.cycle===pulseCycle && layout.records===records && layout.ceiling===ceiling) return;
+            const rotate=continuing && layout.cycle!==pulseCycle;
+            const old=rotate ? layout.routes : null;
+            layout.routes=new Map();
+            layout.cycle=pulseCycle;
+            layout.previousContacts=rotate ? layout.contacts : null;
+            layout.edges=edges;
+            layout.records=records;
+            layout.ceiling=ceiling;
+            layout.vertical=vertical;
+            const shared=records && cortexContacts(points,layout.anchors,edges,records,layer,vertical,ceiling,pulseCycle);
+            layout.contacts=shared?.contacts;
+            if (!layout.links) {
+                const links=layout.links=new Map();
+                for (const {a,b} of layout.fibres.values()) {
+                    if (!links.has(a)) links.set(a,[]);
+                    if (!links.has(b)) links.set(b,[]);
+                    links.get(a).push(b);
+                    links.get(b).push(a);
+                }
+            }
+            let size=0;
+            for (const edge of edges) {
+                const previous=old?.get(edge)?.ids;
+                const ids=shared ? [...shared.ids.get(edge)] :
+                    cortexTargets(points,layout.anchors,edge.weights,vertical,edge.dim===1,edge.slot,edge.target,0,pulseCycle);
+                const fronts=waveFronts(layout.links,ids);
+                // Keep each physical terminal fixed to its moving vertex during the
+                // handover. Never drag a live endpoint through empty space.
+                const staying=new Set(previous);
+                const branches=ids.map(id=>({id,change:previous && !staying.delete(id) ? 1 : 0}));
+                for (const id of staying) branches.push({id,change:-1});
+                layout.routes.set(edge,{ids,fronts,branches});
+                size+=(segments+2+branches.length*(twigs+2))*2*stride;
+            }
+            if (size>routeStrip.length) {
+                routeStrip=new Float32Array(2**Math.ceil(Math.log2(size)));
+                const needed=(routeOffset*stride+routeStrip.length+routeOffset)*4;
+                if (needed>capacity) {
+                    capacity=2**Math.ceil(Math.log2(needed));
+                    gl.bufferData(gl.ARRAY_BUFFER,capacity,gl.DYNAMIC_DRAW);
+                    gl.bufferSubData(gl.ARRAY_BUFFER,0,staticVertices);
+                    gl.bufferSubData(gl.ARRAY_BUFFER,staticVertices.byteLength,transformVertices.subarray(0,routeOffset*stride-staticVertices.length));
+                }
+            }
+        }
         const firing=gl.getAttribLocation(program,'firing'), chargeUniform=uniform('charge');
-        let chargeClock=0;
+        const assemblyUniform=uniform('assembly');
+        let introduction=null, handoff=null;
+        let chargeClock=0, pulseCycle=0;
         let signals=new Float32Array(0);
         const vertexSlots=new Map();
         function register(id,index) {
@@ -1226,38 +1464,36 @@
         }
         function drawCurrents(elapsed,active) {
             signals.fill(0,0,routeOffset);
-            let written=0, port=0;
+            let written=0;
             const state=channelState?.();
             const flowing=state && !yearData && !chartMode && paintedMorph<.1;
             const envelope=flowing && active ? living*luminance : 0;
-            if (envelope>0) chargeClock=(chargeClock+elapsed*(.000125+.00004*luminance))%1;
+            if (envelope>0) {
+                chargeClock+=elapsed*(.000125+.00004*luminance);
+                if (chargeClock>=1) {
+                    chargeClock-=1;
+                    pulseCycle++;
+                }
+            }
             gl.uniform1f(chargeUniform,envelope*waveLevel(chargeClock,.502));
             if (flowing) {
                 const {geometry,edges,vertical}=state;
-                const {left,top,w,h,dx,dy}=geometry;
+                const {dx,dy}=geometry;
+                // Project through the live viewport, also during the loader handoff.
+                const left=viewport[0]*fullWidth/pixelWidth, w=viewport[2]*fullWidth/pixelWidth;
+                const top=(pixelHeight-viewport[1]-viewport[3])*fullHeight/pixelHeight, h=viewport[3]*fullHeight/pixelHeight;
                 const device=Math.min(1.35,Math.max(.78,Math.min(w,h)/420));
                 const blend=active ? 1-Math.exp(-elapsed/175) : 1;
+                const layout=journey && journey.phase<.5 ? journey.layout : lastLayout;
+                routeLayout(layout,state);
+                // The outgoing wave has ended. Finish the exchange before the
+                // next surge leaves the project ports at phase .067.
+                const t=active ? Math.min(1,chargeClock/.06) : 1;
+                const transfer=layout.transfer=t*t*(3-2*t);
                 for (const edge of edges) {
-                    const {pin,dim,slot}=edge;
-                    if (port===maxPorts || pin.x===undefined || !edge.rgb) continue;
-                    const layout=journey && journey.phase<.5 ? journey.layout : lastLayout;
-                    if (edge.layout!==layout || edge.vertical!==vertical) {
-                        edge.ids=cortexTargets(points,layout.anchors,edge.weights,vertical,dim===1,slot,edge.target);
-                        if (!layout.links) {
-                            const links=layout.links=new Map();
-                            for (const {a,b} of layout.graph.values()) {
-                                if (!links.has(a)) links.set(a,[]);
-                                if (!links.has(b)) links.set(b,[]);
-                                links.get(a).push(b);
-                                links.get(b).push(a);
-                            }
-                        }
-                        edge.fronts=waveFronts(layout.links,edge.ids);
-                        edge.layout=layout;
-                        edge.vertical=vertical;
-                    }
-                    if (!edge.ids.length) continue;
-                    port++;
+                    const {pin,dim}=edge;
+                    const route=layout.routes.get(edge);
+                    if (pin.x===undefined || !edge.rgb || !route.ids.length) continue;
                     const x0=pin.x+dx, y0=pin.y+dy;
                     const sign=dim===0 ? 1 : -1;
                     const targetAlpha=edge.distant ? .1 : !edge.lit ? .16 : edge.traced ? 1 : .96;
@@ -1279,8 +1515,8 @@
                     const landing=dim===0 ? .272 : .694;
                     // Inbound fronts charge deeper branches. Outbound fronts
                     // travel back to their model tips before leaving the brain.
-                    if (force) edge.fronts.forEach((ids,index)=>{
-                        const at=landing+sign*.214*index/Math.max(3,edge.fronts.length-1);
+                    if (force) route.fronts.forEach((ids,index)=>{
+                        const at=landing+sign*.214*index/Math.max(3,route.fronts.length-1);
                         const strength=force*waveLevel(chargeClock,at);
                         if (strength>.004) for (const id of ids) fire(id,strength);
                     });
@@ -1290,16 +1526,19 @@
                     // A larger trunk separates sooner into a wider fan. Its ends
                     // rotate with the exact vertices that already carry this activity.
                     const branches=[];
-                    let nearest=Infinity;
-                    for (const id of edge.ids) {
+                    let nearest=Infinity, count=0;
+                    for (const {id,change} of route.branches) {
+                        const visibility=change===1 ? transfer : change===-1 ? 1-transfer : 1;
+                        if (!visibility) continue;
                         const px=viewCamera[0]+viewCamera[2]*projectedXY[id*2];
                         const py=viewCamera[1]+viewCamera[2]*projectedXY[id*2+1];
                         if (Math.abs(px)>1 || Math.abs(py)>1) continue;
-                        const x=dx+left+w*(1+px)/2, y=dy+top+h*(1-py)/2;
+                        const x=left+w*(1+px)/2, y=top+h*(1-py)/2;
                         const distance=sign*(vertical ? y-y0 : x-x0);
                         if (distance<1) continue;
                         nearest=Math.min(nearest,distance);
-                        branches.push({id,x,y});
+                        count+=visibility;
+                        branches.push({id,x,y,visibility});
                     }
                     if (!branches.length) continue;
                     const reach=Math.min(vertical ? h*.112 : w*.23,nearest)*(.72-.42*power);
@@ -1307,22 +1546,25 @@
                     const forkY=vertical ? y0+sign*reach : y0;
                     // Distribute the fibres across the trunk instead of making
                     // all of them converge on one white dot at the split.
-                    const split=branches.length>1 ? .85 : 1;
+                    const split=route.ids.length>1 ? .85 : 1;
                     // Overlap and feather the fork in travelled pixels, with
                     // phase zero still at the shared cross section.
                     const overlap=Math.min(reach*.49,3+width*4);
                     const extension=sign*overlap;
                     ribbon(x0,y0,forkX+(vertical?0:extension),forkY+(vertical?extension:0),segments,width,width*split,null);
                     branches.sort((a,b)=>vertical ? a.x-b.x : a.y-b.y);
-                    const strand=Math.max(.5*device,width/Math.sqrt(branches.length));
-                    for (let i=0;i<branches.length;i++) {
-                        const {id,x,y}=branches[i];
-                        const spread=width*split*((2*i+1)/branches.length-1);
-                        ribbon(forkX+(vertical?spread:0),forkY+(vertical?0:spread),x,y,twigs,strand,(.36+.45*power)*device,id);
+                    const strand=Math.max(.5*device,width/Math.sqrt(Math.max(1,count)));
+                    let position=0;
+                    for (const {id,x,y,visibility} of branches) {
+                        const spread=width*split*((2*position+visibility)/count-1);
+                        position+=visibility;
+                        ribbon(forkX+(vertical?spread:0),forkY+(vertical?0:spread),x,y,twigs,strand,(.36+.45*power)*device,id,visibility);
                     }
 
-                    function ribbon(ax,ay,bx,by,steps,startWidth,endWidth,vertex) {
+                    function ribbon(ax,ay,bx,by,steps,startWidth,endWidth,vertex,visibility=1) {
                         const trunk=vertex===null;
+                        const region=trunk ? null : layout.colors.get(layout.keys[layout.regions[vertex]]);
+                        const tint=region || rgb;
                         // Express pulse phase in travelled pixels, including bends.
                         let length=0;
                         for (let j=0;j<=steps;j++) {
@@ -1338,7 +1580,7 @@
                             const arrival=phase-sign*length/pitch;
                             const cycle=Math.abs(arrival-Math.round(arrival));
                             const strength=packet*presence*alpha*(.06+.94*pulse)*Math.max(0,1-cycle*4);
-                            fire(vertex,strength);
+                            fire(vertex,strength*visibility);
                         }
                         // Duplicate the outer vertices between neighbouring strips
                         // to keep disconnected routes in one draw without joins.
@@ -1356,6 +1598,7 @@
                             const feather=cap*join*join*(3-2*join);
                             const fromLabel=trunk ? .23*distance/reach : .23+.77*t;
                             const surge=force*waveLevel(chargeClock,landing-sign*(1-fromLabel)*.205);
+                            const tintMix=trunk ? 0 : t*t*(3-2*t);
                             const extent=taper*5.2+3;
                             const norm=extent/Math.max(.001,Math.hypot(vx,vy));
                             const remaining=trunk ? reach-distance : -distance;
@@ -1364,12 +1607,12 @@
                                 routeStrip[a]=2*(samples[k]-side*vy*norm)/fullWidth-1;
                                 routeStrip[a+1]=1-2*(samples[k+1]+side*vx*norm)/fullHeight;
                                 routeStrip[a+2]=side*extent;
-                                routeStrip[a+3]=rgb[0]; routeStrip[a+4]=rgb[1]; routeStrip[a+5]=rgb[2];
-                                routeStrip[a+6]=feather*presence*opacity*alpha*Math.min(1,immersion+.52*surge);
+                                for (let c=0;c<3;c++) routeStrip[a+3+c]=rgb[c]+(tint[c]-rgb[c])*tintMix;
+                                routeStrip[a+6]=visibility*feather*presence*opacity*alpha*Math.min(1,immersion+.52*surge);
                                 routeStrip[a+7]=phase+sign*remaining/pitch;
                                 routeStrip[a+8]=taper;
                                 routeStrip[a+9]=packet*presence*(.24+.76*power);
-                                routeStrip[a+10]=surge;
+                                routeStrip[a+10]=visibility*surge;
                                 written+=stride;
                                 if ((!j && side===-1) || (j===steps && side===1)) {
                                     routeStrip.copyWithin(written,a,a+stride);
@@ -1380,21 +1623,79 @@
                     }
                 }
             }
-            if (!written) return;
+            if (!flowing) return;
             const start=routeOffset*stride*4;
-            gl.bufferSubData(gl.ARRAY_BUFFER,start,routeStrip.subarray(0,written));
-            gl.viewport(0,0,pixelWidth,pixelHeight);
-            gl.uniform1f(shape,3);
-            gl.drawArrays(gl.TRIANGLE_STRIP,routeOffset,written/stride);
-            gl.viewport(...viewport);
+            if (written) {
+                gl.bufferSubData(gl.ARRAY_BUFFER,start,routeStrip.subarray(0,written));
+                gl.viewport(0,0,pixelWidth,pixelHeight);
+                gl.uniform1f(shape,3);
+                gl.drawArrays(gl.TRIANGLE_STRIP,routeOffset,written/stride);
+                gl.viewport(...viewport);
+            }
+            // Zoom can hide all direct tips. The internal wave continues along
+            // the mapped fibres visible through the camera, including mid-cycle.
             const signalStart=start+routeStrip.byteLength;
             gl.bufferSubData(gl.ARRAY_BUFFER,signalStart,signals.subarray(0,routeOffset));
             gl.vertexAttribPointer(firing,1,gl.FLOAT,false,0,signalStart);
             gl.enableVertexAttribArray(firing);
         }
 
+        // The scan borrows the live camera, program, buffer and static mesh.
+        // Leave the actual partition empty until the reader returns a dataset.
+        function beginAssembly(status) {
+            const events=new AbortController();
+            const {signal}=events;
+            const repaint=()=>resize();
+            introduction={status,level:0,tick:0};
+            load([],0);
+            status.addEventListener('assembly-progress',repaint,{signal});
+            document.addEventListener('visibilitychange',repaint,{signal});
+            reduced.addEventListener('change',repaint,{signal});
+            matchMedia('(prefers-color-scheme: dark)').addEventListener('change',repaint,{signal});
+            return success=>{
+                events.abort();
+                if (success && introduction.tick && !reduced.matches)
+                    handoff={box:surface.getBoundingClientRect(),level:introduction.level,start:0};
+                introduction=null;
+                gl.uniform2f(assemblyUniform,0,0);
+                if (frame!==null) cancelAnimationFrame(frame);
+                frame=null;
+                dirty=true;
+            };
+        }
+        function assemble(now) {
+            if (document.hidden || gl.isContextLost() || !surface.clientWidth || !surface.clientHeight) return;
+            const active=!reduced.matches;
+            const elapsed=introduction.tick ? Math.min(140,now-introduction.tick) : 0;
+            if (!dirty && active && elapsed<32) return schedule();
+            const value=Number(introduction.status.dataset.fraction);
+            const level=Number.isFinite(value) ? clamp(value,0,1) : introduction.level;
+            introduction.level+=active && elapsed ? (level-introduction.level)*(1-Math.exp(-elapsed/175)) : level-introduction.level;
+            introduction.tick=now;
+            if (dirty) fitSurface(surface);
+            dirty=false;
+            if (active) time+=elapsed/1000;
+            const y=yaw+(active ? .12*Math.sin(time*.49) : 0);
+            const p=pitch+(active ? .035*Math.sin(time*.37+.7) : 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.uniform2f(angle,y,p);
+            gl.uniform3f(cameraUniform,...frameCortex(points,y,p,fit,camera));
+            gl.uniform1f(paper,matchMedia('(prefers-color-scheme: dark)').matches ? 0 : 1);
+            gl.uniform1f(ambientTime,time);
+            gl.uniform1f(livingUniform,active ? 1 : 0);
+            gl.uniform2f(assemblyUniform,1,introduction.level);
+            gl.uniform1f(shape,0);
+            gl.drawArrays(gl.TRIANGLES,0,triangles.length);
+            gl.uniform1f(shape,1);
+            gl.drawArrays(gl.LINES,triangles.length,outline.length);
+            gl.uniform1f(shape,2);
+            gl.drawArrays(gl.POINTS,triangles.length+outline.length,points.length);
+            if (active) schedule();
+        }
+
         function draw(now) {
             frame=null;
+            if (introduction) return assemble(now);
             if (!region.clientWidth || !region.clientHeight || !dialog.open || document.hidden || !lastLayout || gl.isContextLost()) {
                 lastDraw=lastFrame=lastRigAt=0;
                 return;
@@ -1414,7 +1715,15 @@
                 return;
             }
             lastDraw=now;
-            fitSurface();
+            let opening=0;
+            if (handoff) {
+                if (!handoff.start) handoff.start=now;
+                opening=active && !drag && !yearData && !chartMode ? clamp(1-(now-handoff.start)/640,0,1) : 0;
+                opening=opening*opening*(3-2*opening);
+                gl.uniform2f(assemblyUniform,opening,1-(1-handoff.level)*opening**3);
+                if (!opening) handoff=null;
+            }
+            fitSurface(region,opening);
             dirty=false;
             if (yearData) {
                 const delta=Number(inYear)-yearMix;
@@ -1478,7 +1787,7 @@
             gl.disableVertexAttribArray(firing);
             const settling=poseCallback && updatePose(now,active);
             if (yearData) renderYear(yearData.grid,{...yearData.frame,unfold:yearMix});
-            if (yearData || (!journey && t<1) || morphing || targetLiving>0 || living>0 || settling || rigMoving) schedule();
+            if (handoff || yearData || (!journey && t<1) || morphing || targetLiving>0 || living>0 || settling || rigMoving) schedule();
         }
 
         // A single backing store covers the dialog. Only the camera viewport moves
@@ -1488,9 +1797,13 @@
             schedule();
         }
         let pixelWidth=0, pixelHeight=0;
-        function fitSurface() {
+        function fitSurface(plane=region,opening=0) {
             const full=surface.getBoundingClientRect();
-            const rect=region.getBoundingClientRect();
+            const rect=plane.getBoundingClientRect();
+            if (opening) {
+                const from=handoff.box;
+                for (const key of ['x','y','width','height']) rect[key]+=(from[key]-rect[key])*opening;
+            }
             if (!full.width || !full.height || !rect.width || !rect.height) return;
             if (dirty || !pixelWidth) {
                 const w=surface.clientWidth, h=surface.clientHeight;
@@ -1535,27 +1848,38 @@
             const blend=smooth ? 1-Math.exp(-elapsed/(drag ? 34 : 80)) : 1;
             const clamp=value => Math.max(0,Math.min(1,value));
             let settling=false;
-            const anchors=journey && journey.phase<.5 ? journey.layout.anchors : lastLayout.anchors;
-            for (const [key,{nearby,distances}] of anchors) {
-                let score=-Infinity, anchor;
-                for (const i of nearby) {
+            const layout=journey && journey.phase<.5 ? journey.layout : lastLayout;
+            for (const [key,{nearby,distances}] of layout.anchors) {
+                const transfer=layout.previousContacts?.has(key) ? layout.transfer : 1;
+                const shared=(transfer<.5 ? layout.previousContacts : layout.contacts)?.get(key);
+                const other=(transfer<.5 ? layout.contacts : layout.previousContacts)?.get(key);
+                let score=-Infinity, anchor, vertex;
+                for (const i of shared || nearby) {
                     const point=project(points[i]);
                     if (point.x<0 || point.x>1 || point.y<0 || point.y>1) continue;
                     const visibility=.67*point.depth-distances[i];
-                    if (visibility>score) { anchor=point; score=visibility; }
+                    if (visibility>score) { anchor=point; vertex=i; score=visibility; }
                 }
-                if (!anchor && nearby.length) anchor=project(points[nearby[0]]);
+                if (!anchor && shared) {
+                    for (const id of nearby) {
+                        const point=project(points[id]);
+                        if (point.x>=0 && point.x<=1 && point.y>=0 && point.y<=1) { anchor=point; break; }
+                    }
+                }
+                if (!anchor && !shared && nearby.length) anchor=project(points[nearby[0]]);
                 if (!anchor) continue;
                 if (chartMode && !bars.has(key)) continue;
                 const targetX=clamp(anchor.x), targetY=clamp(anchor.y);
                 const previous=pose.get(key), bar=barAt(key,paintedProgress);
                 const chartMix=bar ? paintedMorph : 0;
-                const anatomyX=previous && !chartMix ? previous.x+(targetX-previous.x)*blend : targetX;
-                const anatomyY=previous && !chartMix ? previous.y+(targetY-previous.y)*blend : targetY;
+                const anatomyX=previous && !chartMix && !shared ? previous.x+(targetX-previous.x)*blend : targetX;
+                const anatomyY=previous && !chartMix && !shared ? previous.y+(targetY-previous.y)*blend : targetY;
                 if (!chartMix && Math.hypot(targetX-anatomyX,targetY-anatomyY)>.0005) settling=true;
                 next.set(key,{
                     x:anatomyX*(1-chartMix)+(bar?.x ?? 0)*chartMix,
-                    y:anatomyY*(1-chartMix)+(bar?.y ?? 0)*chartMix
+                    y:anatomyY*(1-chartMix)+(bar?.y ?? 0)*chartMix,
+                    opacity:handoff ? 0 : vertex===undefined && shared ? .35 :
+                        other?.includes(vertex) ? 1 : Math.abs(2*transfer-1)
                 });
             }
             pose=next;
@@ -1674,7 +1998,18 @@
             const sameTheme=lastBase?.every((value,i) => value===base[i]) &&
                 nodes.every(node => colors.get(node.key).every((value,i) => lastNodes.find(n => n.key===node.key)?.color[i]===value));
             lastNodes=nodes.map(node => ({...node,color:colors.get(node.key)}));
-            if (!sameLayout) lastLayout={...partition(lastNodes,total,unit),total};
+            if (!sameLayout) {
+                lastLayout={...partition(lastNodes,total,unit),total,keys:lastNodes.map(node=>node.key)};
+                // Structural fibres stitch a region together but never increase
+                // the number of measured lines, group quotas or token totals.
+                const {anchors,graph}=lastLayout;
+                const fibres=lastLayout.fibres=new Map(graph);
+                for (const bridge of cortexBridges(points,anchors,graph)) {
+                    const id=bridge.a*points.length+bridge.b;
+                    fibres.set(id,{...bridge,bridge:true,phase:-1});
+                }
+            }
+            lastLayout.colors=colors;
             if (anchorKey==='all') { centroid=null; centroidKey=anchorKey; }
             else if (anchorKey!==null && cameraChanged && !options.keepPivot) setCentroid(anchorKey);
             // Completing a sweep must leave the existing target on screen. Uploading it
@@ -1713,7 +2048,7 @@
             }
             lastBase=base;
             const seen=new Set(), activeVertices=[], activeDots=[], next=new Map(), nextRendered=new Map();
-            const pairs=lastLayout.graph;
+            const pairs=lastLayout.fibres;
             vertexSlots.clear();
             const dotSlots=[];
             const staticCount=staticVertices.length/stride;
@@ -1728,7 +2063,8 @@
                 const from=old ? old.before.map((v,i) => v+(old.after[i]-v)*progress) : transparent;
                 if (!nextEdge && from[3]<.006) continue;
                 const edge=nextEdge ?? old.edge;
-                const to=nextEdge ? colors.get(edge.key) : [...from.slice(0,3),0];
+                const color=nextEdge && colors.get(edge.key);
+                const to=!color ? [...from.slice(0,3),0] : edge.bridge ? [...color.slice(0,3),.54*color[3]] : color;
                 const before=old ? from : [...to.slice(0,3),0];
                 // A mere change of focus has a fade. Newly allocated lines also carry the pulse.
                 const phase=nextEdge && !target.has(id) && changed && !compare && !journey ? edge.phase : -1;
@@ -1743,7 +2079,7 @@
                     ...points[edge.b],...before,...to,phase,
                     ...chartVertex(barBefore,start+segment,notch,barAfter),...chartVertex(barAfter,start+segment,notch,barBefore),direction(edge.key,edge.b),...slots(points[edge.b]));
                 // Stable sampling keeps the glow tied to real fibres during history playback.
-                if (noise(id*113)<.22) {
+                if (!edge.bridge && noise(id*113)<.22) {
                     const reverse=direction(edge.key,edge.a)>direction(edge.key,edge.b);
                     const start=points[reverse?edge.b:edge.a], end=points[reverse?edge.a:edge.b];
                     activeDots.push(...start,...before,...to,-3,...end,noise(id*97),0,0,-1,...slots(start));
@@ -1837,6 +2173,7 @@
                 resize();
             },
             load,
+            beginAssembly,
             resize,
             traceRoute(key) { routeKey=key; schedule(); },
             layoutChanged() { schedule(); },
@@ -1984,11 +2321,13 @@
             rest:'restGroup',unknown:'unknown',scratch:'projectScratch',registered:'projectRegistered',
             local_folder:'projectFolder',git_context:'projectGit',worktree:'projectWorktree',standalone:'projectStandalone'
         };
+        const providerNames={codex:'Codex',claude:'Claude',ollama:'Ollama'};
+        const localKey=key=>data.source==='all' && typeof key==='string' ? key.slice(key.indexOf(':')+1) : key;
         const stats = {
             localTokens:format(data.tokens),
             sessions:number.format(sum(roles.map(role => counts[role] ?? 0))),
             activeDays:number.format(active.length),
-            modelCount:allModels.size ? number.format([...allModels.keys()].filter(model => !Object.hasOwn(modelLabels,model)).length) : '—'
+            modelCount:allModels.size ? number.format([...allModels.keys()].filter(model => !Object.hasOwn(modelLabels,localKey(model))).length) : '—'
         };
         for (const [name,value] of Object.entries(stats)) get('[data-overview="' + name + '"] dd').textContent = value;
         get('[data-partial]').hidden = !data.partial;
@@ -2006,7 +2345,7 @@
         // The entire roster stays available in the role chart, even on quiet days.
         const roleOrder=[...roleNames.keys()].filter(k=>k!=='subs' && counts[k]>0);
         const hue = (dim,key) => {
-            if (['unknown','guardian_unreported','other','rest','turn_gap','unlisted'].includes(key)) return 'var(--muted)';
+            if (['unknown','guardian_unreported','other','rest','turn_gap','unlisted'].includes(localKey(key))) return 'var(--muted)';
             const index=dim===2 ? [1,0,2,3,5,4][mixKeys.indexOf(key)] : keys[dim].indexOf(key);
             const base=palette[(index+dim*3)%6];
             return 'var(--'+base+(index>=6?'-alt':'')+')';
@@ -2014,6 +2353,15 @@
         const label = (dim,key) => {
             if (dim===3) return roleNames.get(key) ?? copy('roleNotRecorded');
             if (dim===2) return copy(key);
+            if (data.source==='all') {
+                const colon=key.indexOf(':');
+                const provider=providerNames[key.slice(0,colon)];
+                const id=localKey(key);
+                const labels=dim===1 ? modelLabels : projectLabels;
+                const name=Object.hasOwn(labels,id) ? copy(labels[id]) : dim===1 ? id :
+                    (projects.get(key)?.name ?? copy('kindUnknown'));
+                return provider ? name+' · '+provider : name;
+            }
             if (dim===1) return Object.hasOwn(modelLabels,key) ? copy(modelLabels[key]) : key;
             if (Object.hasOwn(projectLabels,key)) return copy(projectLabels[key]);
             return projects.get(key)?.name ?? (copy('kindUnknown')+' '+key.slice(1));
@@ -2044,10 +2392,11 @@
         };
         const currentLink=readLink();
         let selected=linkedDay(currentLink);
-        let view='brain', layer=0, depth=false, zoomPreview=null;
+        const stacked=data.source==='all' && !currentLink;
+        let view='brain', layer=stacked ? 1 : 0, depth=false, zoomPreview=null;
         let filterOpener, chartOrigin, keepPivot=false;
         const share=get('[data-share]'), handoff=get('[data-handoff]');
-        let windowStart, windowEnd, period, readings, peakDay, measured, playback, whole=false;
+        let windowStart, windowEnd, period, readings, peakDay, measured, playback, whole=stacked;
         let metric='tokens', series='daily', brain=retained.brain, loading, paused=retained.paused ?? false;
         let historyByGroup, context, filtered, comparison, perDay, allReadings, animateFrame, lastActive;
         const motion = () => !reduced.matches && !paused;
@@ -2116,7 +2465,10 @@
             if (pin && view==='brain' && !chart && projection?.ordinary && !playback) {
                 for (const {keys,value} of filtered.records) {
                     if (keys[pin.dim]!==pin.el.value) continue;
-                    keys.forEach((key,i)=>connected.add(pins[i]?.get(key)));
+                    keys.forEach((key,i)=>{
+                        const port=pins[i]?.get(key);
+                        connected.add(i===0 && !port?.el.classList.contains('is-present') ? projectHub : port);
+                    });
                     regions.set(keys[layer],(regions.get(keys[layer])||0)+value);
                 }
             }
@@ -2139,13 +2491,24 @@
             const tier=dim===0 ? projects.get(key)?.size : null;
             size.textContent=tier?.toUpperCase() ?? '';
             name.textContent=shortLabel(dim,key);
+            if (data.source==='all' && dim<2) {
+                const prefix=key.slice(0,key.indexOf(':')), provider=providerNames[prefix];
+                if (provider) {
+                    const model=name.textContent.slice(0,-(' · '+provider).length);
+                    name.textContent=dim===1 && prefix==='claude' ? model.replace(/^claude-/i,'') : model;
+                    if (dim===1) {
+                        size.textContent=provider;
+                        el.dataset.modelOrigin=prefix;
+                    }
+                }
+            }
             el.title=label(dim,key)+(tier?' · '+copy('size'+tier):'');
             el.style.setProperty('--pin',hue(dim,key));
             el.className='usage-pin';
             el.append(dot,name,size,n);
             el.addEventListener('click',()=>choose(dim,key));
             rails[dim].querySelector('.usage-nodes').append(el);
-            const pin={el,dot,n,dim};
+            const pin={el,dot,n,dim,name,fullName:name.textContent};
             pins[dim].set(key,pin);
             el.addEventListener('pointerenter',e=>{ if (e.pointerType==='mouse') traceRoute(pin); });
             el.addEventListener('pointerleave',()=>{ if (traced===pin) traceRoute(); });
@@ -2156,10 +2519,9 @@
         function connect(pin,dim,value,lit,shown,slot,ceiling,weights) {
             let edge=wirePool.get(pin);
             if (!edge) {
-                edge={pin,dim,phase:(wirePool.size*.381966)%1,power:0,alpha:0};
+                edge={pin,dim,key:pin.rest ? null : pin.el.value,phase:(wirePool.size*.381966)%1,power:0,alpha:0};
                 wirePool.set(pin,edge);
             }
-            edge.layout=null;
             edge.weights=weights;
             edge.slot=slot;
             edge.lit=lit;
@@ -2172,8 +2534,14 @@
         }
         function channelState() {
             if (!geometry || view!=='brain' || chart || !edges.length) return null;
-            return {geometry,edges,vertical:compactScene.matches};
+            return {geometry,edges,vertical:compactScene.matches,layer,records:projection.ordinary ? filtered.records : null,
+                ceiling:whole ? context.tokens : periodVolume};
         }
+        // Only a project that has no individual label uses the Projects control
+        // as a shared port. Its registered models still own their exact tips.
+        const projectHub={el:rails[0].querySelector('[data-expand]'),dot:document.createElement('i'),dim:0,rest:true};
+        projectHub.dot.className='usage-other-port';
+        projectHub.el.append(projectHub.dot);
         function updateOrbits() {
             traceRoute();
             const shown=new Set();
@@ -2183,7 +2551,7 @@
             rails.forEach((rail,dim)=>{
                 const dist=filters[dim] ? aggregate(visibleDays(),filters.map((k,i)=>i===dim?null:k)) : filtered;
                 const totals=dist.groups[dim];
-                const limit=compactScene.matches || dim>=2 || innerHeight<576 ? 3 : 4;
+                const limit=dim===1 ? totals.size : compactScene.matches || dim>=2 || innerHeight<576 ? 3 : 4;
                 const focus=filters[dim];
                 const projected=grouped && layer===dim;
                 const preview=dim===layer && projection.ordinary ? zoomPreview : null;
@@ -2212,6 +2580,19 @@
                     }
                     ids.splice(0,ids.length,...slots.map(key=>key ?? arrivals.shift()));
                 }
+                if (dim===0) {
+                    const others=projection.ordinary ? [...filtered.groups[0]].filter(([key])=>!ids.includes(key)) : [];
+                    projectHub.dot.hidden=!others.length;
+                    if (others.length) {
+                        const amount=sum(others.map(([,n])=>n));
+                        connect(projectHub,0,amount,true,shown,.5,whole ? context.tokens : periodVolume,null);
+                        projectHub.el.title=others.length+' more projects · '+format(amount);
+                    } else projectHub.el.removeAttribute('title');
+                }
+                if (dim===1) {
+                    rail.classList.toggle('many-models',ids.length>(compactScene.matches ? 3 : 7));
+                    rail.classList.toggle('dense-models',ids.length>5);
+                }
                 rail.style.setProperty('--n',Math.max(1,ids.length));
                 if (dim!==3) rail.firstElementChild.setAttribute('aria-label',rail.firstElementChild.textContent+' · '+totals.size);
                 for (const [key,pin] of pins[dim]) if (!ids.includes(key)) {
@@ -2222,6 +2603,14 @@
                 ids.forEach((key,i)=>{
                     const pin=pins[dim].get(key) ?? makePin(dim,key);
                     const n=totals.get(key)||0;
+                    if (dim===1) {
+                        // Keep the distinguishing version visible in a narrow rail.
+                        // Full model and provider stay in title, aria and selection.
+                        const title=compactScene.matches && ids.length>5
+                            ? pin.fullName.replace(/^gpt-(?=[0-9])/i,'').replace(/^claude-/i,'')
+                            : pin.fullName;
+                        if (pin.name.textContent!==title) pin.name.textContent=title;
+                    }
                     pin.el.inert=false;
                     pin.el.classList.add('is-present');
                     pin.el.classList.toggle('is-muted',dim!==3 && !!focus && key!==focus);
@@ -2249,19 +2638,16 @@
                         // Each pin owns one trunk. Internal relationships come
                         // from the existing partition, never from paired totals.
                         const lit=(!focus || focus===key) && (!preview || preview===key);
-                        const weights=currentWeights(dim,key,layer,lit ? filtered.records : comparison.records);
-                        if (weights.size) connect(pin,dim,n,lit,shown,slot,whole ? context.tokens : periodVolume,weights);
+                        if (filtered.groups[dim].has(key)) connect(pin,dim,n,lit,shown,slot,whole ? context.tokens : periodVolume,null);
                     }
                 });
             });
             // Do not retain historical mesh partitions through an inactive label.
             for (const edge of edges) if (!shown.has(edge)) {
                 edge.alpha=0;
-                edge.layout=null;
                 edge.weights=null;
-                edge.fronts=null;
             }
-            edges=[...shown];
+            edges=[...shown].sort((a,b)=>a.dim-b.dim || b.target-a.target);
             const weights=grouped ? projection.items.map(item=>[item.key,item.value]) : [...filtered.groups[layer]];
             const leading=weights.filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]).slice(0,4);
             activeAnchors.clear();
@@ -2314,7 +2700,7 @@
                 }
                 marker.setAttribute('cx',left+w*point.x);
                 marker.setAttribute('cy',top+h*point.y);
-                marker.style.opacity=1;
+                marker.style.opacity=point.opacity ?? 1;
             }
         }
         observe(cortex,scheduleLayout);
@@ -2342,10 +2728,14 @@
                     (key==='turns'||key==='hours' ? get('[data-hours-scope]').textContent : key==='cost' ? get('[data-detail="costCoverage"]').parentElement.firstElementChild.textContent+' '+(valid(price.share)?percentage.format(price.share):'—') : copy('readoutLabel'));
             }
             if (standalone && root.dataset.split) {
-                const output=filtered.groups[2].get('output') ?? 0;
+                const {input,output,unclassified}=recordedSplit(filtered.groups[2]);
                 const known=span.some(day=>valid(day.row.tokens)) && !roleUnknown;
-                text(get('[data-split="in"] strong'),format(known ? filtered.tokens-output : null));
+                text(get('[data-split="in"] strong'),format(known ? input : null));
                 text(get('[data-split="out"] strong'),format(known ? output : null));
+                if (data.source==='all') {
+                    const note=get('[data-combined-note]');
+                    text(note,(known && unclassified ? format(unclassified)+' unclassified · ' : '')+'Source readings may overlap');
+                }
             }
             text(get('[data-detail-metric]'),metricName(metric));
         }
@@ -2645,7 +3035,7 @@
             }
             const notes=[];
             for (const [dimension,labels] of [[0,projectLabels],[1,modelLabels]]) {
-                const key=filters[dimension];
+                const key=localKey(filters[dimension]);
                 if (Object.hasOwn(labels,key)) notes.push(copy(labels[key]+'Info'));
             }
             if (filters[2]==='uncategorized') notes.push(copy('counterInfo'));
@@ -2665,8 +3055,13 @@
         const titleFor=k=>modeCopy[k] ? copy(modeCopy[k]) : metricName(k);
         const names=['networkProject','networkModel','networkType','networkRole'];
         const referenceForm=get('[data-compare-form]');
-        const dateSpan=span=>span.length===1 ? shortDate.format(span[0].stamp) :
-            shortDate.format(span[0].stamp)+' – '+shortDate.format(span.at(-1).stamp);
+        function dateSpan(span) {
+            const start=span[0].stamp, end=span.at(-1).stamp;
+            if (start===end) return shortDate.format(start);
+            const years=iso(start).slice(0,4)!==iso(end).slice(0,4);
+            const day=stamp=>shortDate.format(stamp)+(years ? ' ’'+iso(stamp).slice(2,4) : '');
+            return day(start)+' – '+day(end);
+        }
         const deltaColors={up:'var(--lagoon)',down:'var(--rose)',new:'var(--iris)',same:'var(--muted)',missing:'var(--muted)'};
         const shades=new Map();
         const historyCache=new Map();
@@ -3009,7 +3404,8 @@
             text(get('[data-intervals]'),dateSpan(reference)+' · '+reading(baseline)+' → '+
                 dateSpan(visibleDays())+' · '+reading(current)+(current.days!==baseline.days?' · '+copy('networkNormalised'):''));
             toggle('difference',difference);
-            syncRows(get('[data-deltas]'),['tokens','cache','cost','hours','turns','efficiency'].map(k=>{
+            const measures=['tokens','cache','cost','hours','turns','efficiency'];
+            syncRows(get('[data-deltas]'),measures.filter(k=>!get('[data-mode="'+k+'"]')?.hidden).map(k=>{
                 const delta=change(k);
                 return {name:titleFor(k)+(globalModes.has(k)?' · '+copy('allScope'):''),
                     value:deltaText(delta,k),color:deltaColors[delta.status],hint:format(normalise(baseline.metrics[k],baseline,k),k)+' → '+format(normalise(current.metrics[k],current,k),k)};
@@ -3503,7 +3899,7 @@
                     action.setAttribute('aria-label',removeLabel(last,filters[last]));
                 }
             }
-            glideText(get('[data-date]'),whole ? shortDate.format(windowStart)+' – '+shortDate.format(windowEnd) : fullDate.format(selected));
+            glideText(get('[data-date]'),whole ? dateSpan(period) : fullDate.format(selected));
             get('[data-panel="year"]').setAttribute('aria-label',get('[data-date]').textContent+' · '+copy('calendar'));
             updateNumbers(span,roleUnknown);
             for (const el of all('[data-day-step]')) el.disabled=view!=='year' && !whole && selected===(el.dataset.dayStep==='1' ? windowEnd : windowStart);
@@ -4367,7 +4763,7 @@
         toggle('metric',metric);
         setDepth('depth');
         markMotion();
-        setPreset(selected<end-29*dayMs?'all':'30');
+        setPreset(stacked || selected<end-29*dayMs?'all':'30');
 
         const shareResult = get('[data-share-result]');
         let shareTimer;
@@ -4531,11 +4927,37 @@
     }
 
     const template=standalone ? dialog.cloneNode(true) : null;
+    // Fast scans render immediately. For slower scans move the actual canvas
+    // out of the closed dialog until its data arrives, then carry it back.
+    function startAssembly() {
+        const status=document.querySelector('[data-status]');
+        const stage=status.querySelector('[data-assembly]');
+        if (!stage) return;
+        const surface=get('[data-cortex]'), region=get('[data-brain-hit]');
+        let done=false, finish;
+        const timer=setTimeout(()=>{
+            stage.append(surface);
+            renderer=brainRenderer(surface,0,region).catch(()=>null);
+            renderer.then(brain=>{
+                if (done) return;
+                if (brain) finish=brain.beginAssembly(status);
+                else stage.hidden=true;
+            });
+        },135);
+        return success=>{
+            if (done) return;
+            done=true;
+            clearTimeout(timer);
+            finish?.(success);
+            if (surface.parentElement===stage) dialog.prepend(surface);
+        };
+    }
+    const finishAssembly=standalone ? startAssembly() : null;
     let switching=false;
     async function switchSource(link) {
         if (switching) return;
         const id=new URL(link.href).searchParams.get('source');
-        if (!/^(codex|claude|ollama)$/.test(id)) return;
+        if (!/^(codex|claude|ollama|all)$/.test(id)) return;
         switching=true;
         link.setAttribute('aria-busy','true');
         try {
@@ -4592,7 +5014,11 @@
         if (!response.ok) throw new Error('Usage unavailable');
         return response.json();
     }).then(data => {
+        finishAssembly?.(!!data);
         if (standalone && data?.source) root.dispatchEvent(new CustomEvent('usage-source',{detail:data}));
         if (!render(data)) unavailable(data === null ? '[data-empty]' : '[data-failed]');
-    }).catch(() => unavailable('[data-failed]'));
+    }).catch(() => {
+        finishAssembly?.(false);
+        unavailable('[data-failed]');
+    });
 })();

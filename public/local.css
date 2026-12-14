@@ -106,6 +106,16 @@ input, button { font: inherit }
     [data-quick] > [aria-current] { color:var(--ink); box-shadow:0 1px var(--ink) }
 }
 
+/* Keep the centred date clear when four sources share the masthead. */
+@media (min-width:1320px) and (max-width:1820px) and (min-height:600px) {
+    [data-standalone] [data-sources][data-quick]:not([hidden]) {
+        display:grid; grid-template-columns:repeat(2,max-content)!important;
+        gap:0 1rem; margin-inline-start:1.2rem; font-size:.78rem;
+    }
+    [data-quick] > :is(a,span) { grid-row:auto; min-height:1.7rem; padding:0; }
+    [data-quick] small { display:none }
+}
+
 /* Keep longer repository names legible when inspecting projects on a phone. */
 [data-standalone] .usage-group-row[data-dimension="0"] span {
     display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
@@ -240,5 +250,248 @@ input, button { font: inherit }
 @media (min-width:761px) and (max-height:520px) {
     .codex-usage[data-standalone] .usage-space :is([data-spin],[data-zoom]) {
         width:1.9rem; height:1.9rem;
+    }
+}
+
+/* The loader owns one viewport. The same renderer can temporarily live in its stage. */
+[data-status][hidden], [data-status] [hidden] { display:none!important }
+body > [data-status]:has([data-pending]:not([hidden])) {
+    --assembly-ink:light-dark(#5d46ac,#c1aeff);
+    --assembly-line:color-mix(in srgb,var(--assembly-ink) 25%,var(--line));
+    display:grid;
+    align-content:center;
+    justify-items:center;
+    min-height:100vh;
+    min-height:100dvh;
+    max-width:none;
+    margin:0;
+    padding:max(1rem,env(safe-area-inset-top)) max(1.25rem,env(safe-area-inset-right))
+        max(1rem,env(safe-area-inset-bottom)) max(1.25rem,env(safe-area-inset-left));
+    background:radial-gradient(ellipse at 50% 43%,color-mix(in srgb,var(--assembly-ink) 8%,transparent) 0%,transparent 55%);
+}
+[data-status]:has([data-pending]:not([hidden])) h1 {
+    position:relative;
+    display:flex;
+    align-items:center;
+    gap:.55rem;
+    margin:0 0 .4rem;
+    font-size:clamp(1.06rem,3.8vw,1.42rem);
+    line-height:1.15;
+    letter-spacing:-.05em;
+}
+#usage-loading-title img, #usage-title img { width:1.04em; height:1.04em; flex:none; vertical-align:-.13em }
+#usage-title img { margin-right:.26em }
+.usage-other-port {
+    display:inline-block; width:.4rem; height:.4rem; margin-inline-start:.5rem;
+    background:var(--muted); border-radius:50%;
+}
+@media (max-width:760px) and (min-height:576px), (max-width:760px) and (orientation:portrait) {
+    .codex-usage[data-standalone] dialog .usage-space .many-models .usage-pin {
+        font-size:clamp(.55rem,calc(.69rem + 1vw - var(--n) * .06rem),.79rem);
+        padding-inline:.07rem;
+    }
+    .codex-usage[data-standalone] .usage-space .many-models .usage-pin > span {
+        display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+        min-width:0; max-width:100%; overflow:hidden;
+        white-space:normal; overflow-wrap:anywhere; line-height:1.08;
+    }
+    .codex-usage[data-standalone] .usage-space .many-models [data-expand] {
+        max-width:100%; white-space:nowrap; font-size:clamp(.61rem,2.6vw,.76rem);
+    }
+}
+.codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin[data-model-origin] > small {
+    display:block; min-width:0; max-width:100%; overflow:hidden;
+    color:var(--muted); font-size:.77em; font-weight:550; line-height:1.05;
+    letter-spacing:0; text-overflow:ellipsis; white-space:nowrap; margin-inline-start:.37em;
+}
+@media (max-width:760px) and (min-height:576px), (max-width:760px) and (orientation:portrait) {
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin[data-model-origin] {
+        display:grid; grid-template-columns:minmax(0,1fr); grid-auto-rows:max-content;
+        align-content:center; justify-items:center; text-align:center;
+        gap:.08rem; padding:.54rem .15rem 0;
+        font-size:clamp(.62rem,2.85vw,.8rem); line-height:1.07;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin[data-model-origin] > span {
+        display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+        min-width:0; max-width:100%; overflow:hidden;
+        white-space:normal; overflow-wrap:anywhere; line-height:1.08;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin[data-model-origin] > small {
+        margin:0;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].many-models .usage-pin[data-model-origin] {
+        font-size:clamp(.55rem,calc(.7rem + .9vw - var(--n) * .07rem),.73rem);
+        padding-inline:.07rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"]
+        :is(.usage-pin[data-model-origin].has-reading,.usage-pin[data-model-origin][aria-pressed="true"]) > span,
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].dense-models .usage-pin > span {
+        -webkit-line-clamp:1;
+    }
+}
+@media (max-height:575px) and (orientation:landscape) {
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin[data-model-origin] {
+        gap:.1rem; line-height:1.08;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin[data-model-origin] > span {
+        min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].dense-models .usage-nodes {
+        container-type:size;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].dense-models .usage-pin {
+        flex-direction:row; justify-content:flex-end; align-items:center;
+        gap:.18rem; white-space:nowrap;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].dense-models .usage-pin > :is(span,small,b) {
+        flex:0 1 auto; min-width:0; max-width:100%; overflow:hidden;
+        font-size:clamp(.47rem,calc(100cqh / var(--n) * .72),.69rem);
+        max-block-size:calc(100cqh / var(--n)); line-height:1; white-space:nowrap; text-overflow:ellipsis;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].dense-models .usage-pin:not([aria-pressed="true"]) > b {
+        display:none;
+    }
+}
+@media (max-width:365px) and (orientation:portrait), (max-width:760px) and (max-height:680px) and (orientation:portrait) {
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin[data-model-origin] > span {
+        -webkit-line-clamp:1;
+    }
+}
+[data-pending] { width:min(100%,48rem); min-width:0 }
+[data-assembly] {
+    position:relative;
+    isolation:isolate;
+    width:100%;
+    height:clamp(10rem,55dvh,34rem);
+    overflow:hidden;
+}
+[data-assembly]::before,
+[data-assembly]::after,
+.assembly-axis {
+    content:'';
+    position:absolute;
+    inset:50% auto auto 50%;
+    transform:translate(-50%,-50%);
+    pointer-events:none;
+}
+[data-assembly]::before {
+    width:min(84%,56dvh);
+    aspect-ratio:1.45;
+    border:1px solid var(--assembly-line);
+    border-radius:50%;
+    opacity:.48;
+}
+[data-assembly]::after {
+    width:min(76%,50dvh);
+    aspect-ratio:1.45;
+    border:1px dashed var(--assembly-line);
+    border-radius:50%;
+    opacity:.28;
+}
+.assembly-axis {
+    width:min(94%,64dvh);
+    height:min(72%,25rem);
+    background:
+        linear-gradient(var(--assembly-line),var(--assembly-line)) center / 100% 1px,
+        linear-gradient(var(--assembly-line),var(--assembly-line)) center / 1px 100%;
+    background-repeat:no-repeat;
+    opacity:.32;
+}
+[data-assembly] > canvas {
+    position:absolute;
+    inset:0;
+    z-index:1;
+    display:block;
+    width:100%;
+    height:100%;
+    pointer-events:none;
+}
+.assembly-report {
+    width:min(100%,36rem);
+    margin-inline:auto;
+    padding:0 .05rem;
+    font-variant-numeric:tabular-nums;
+}
+.assembly-reading {
+    display:flex;
+    justify-content:space-between;
+    align-items:baseline;
+    gap:.6rem;
+    margin-bottom:.45rem;
+}
+[data-status] .assembly-reading p {
+    margin:0;
+    color:var(--fg);
+    font-size:clamp(.85rem,2.4vw,1rem);
+    letter-spacing:-.015em;
+}
+[data-assembly-percent] {
+    color:var(--assembly-ink);
+    font-size:clamp(1.02rem,3.6vw,1.42rem);
+    line-height:1;
+    letter-spacing:-.035em;
+}
+[data-assembly-meter] {
+    display:block;
+    width:100%;
+    height:.26rem;
+    overflow:hidden;
+    appearance:none;
+    -webkit-appearance:none;
+    border:0;
+    border-radius:2rem;
+    background:var(--assembly-line);
+    color:var(--assembly-ink);
+}
+[data-assembly-meter]::-webkit-progress-bar { background:var(--assembly-line) }
+[data-assembly-meter]::-webkit-progress-value { background:var(--assembly-ink); border-radius:inherit }
+[data-assembly-meter]::-moz-progress-bar { background:var(--assembly-ink); border-radius:inherit }
+[data-assembly-meter]:indeterminate::-moz-progress-bar { background:transparent }
+[data-status] [data-assembly-count] {
+    min-height:1.5em;
+    margin:.55rem 0 0;
+    color:var(--muted);
+    font-family:var(--font-mono);
+    font-size:clamp(.67rem,2.2vw,.78rem);
+}
+@media (max-width:760px) {
+    [data-assembly] { height:clamp(10rem,48dvh,26rem) }
+    [data-assembly]::before { width:min(88%,50dvh) }
+    [data-assembly]::after { width:min(80%,44dvh) }
+}
+@media (max-height:490px) {
+    [data-assembly] { height:clamp(6rem,52dvh,15rem) }
+}
+@media (scripting:none) {
+    body > [data-status]:has([data-pending]:not([hidden])) {
+        display:block;
+        min-height:auto;
+    }
+    [data-status] [data-pending] { display:none }
+}
+
+/* A combined reading retains the same three token columns and identifies its scope below. */
+.codex-usage[data-combined] dialog .usage-transport .usage-quantities {
+    padding-bottom:1.04rem!important;
+}
+[data-combined-note] {
+    position:absolute;
+    inset:auto 0 0;
+    color:var(--muted);
+    font-size:clamp(.65rem,2.4vw,.77rem);
+    line-height:1.22;
+    text-align:center;
+}
+[data-standalone][data-combined] :is([data-metric="cost"],[data-panel="tools"],[data-tool-summary]) {
+    display:none!important;
+}
+@media (max-width:760px) {
+    [data-standalone] [data-sources][data-with-combined]:not([hidden]) {
+        gap:.35rem;
+        font-size:clamp(.7rem,2.6vw,.88rem);
+    }
+    [data-sources][data-with-combined] > :is(a,span) {
+        min-height:2.85rem;
+        overflow-wrap:anywhere;
     }
 }

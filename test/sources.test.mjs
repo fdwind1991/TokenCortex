@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { locations } from '../lib/sources.mjs';
-import { readSources, readUsage } from '../lib/usage.mjs';
+import { combinedUsage, readSources, readUsage } from '../lib/usage.mjs';
 
 const STAMP = new Date(2026,8,20,12).toISOString();
 const DAY = '2026-09-20';
@@ -340,4 +340,64 @@ test('keeps a Claude source with only tool observations absent from usage', asyn
         message:{role:'assistant',content:[{type:'tool_use',id:'only-tool',name:'Read'}]}}]);
     const data=(await readSources(locations({claude:[home]}))).claude;
     assert.equal(data,undefined);
+});
+
+test('combines providers without conflating model, project, time or role attribution', () => {
+    const day = (tokens,models,projects)=>({tokens,hours:3,turns:2,models,projects,agents:{}});
+    const providers = {
+        codex:{date:'2026-03-11',tokens:130,hours:3,partial:false,roles:{main:1},projectContext:{p01:{kind:'repository',size:'unmeasured',name:'Example'}},
+            days:{
+                '2025-03-13':day(10,{ignored:[10,0,0,0,0,0]}, {p01:{ignored:[10,0,0,0,0,0]}}),
+                '2026-03-11':day(33,{common:[10,15,2,1,1,4]}, {p01:{common:[10,15,2,1,1,4]}}),
+            },tools:{totals:{Terminal:5}}},
+        claude:{date:'2026-03-12',tokens:90,hours:null,partial:true,roles:{other:1},projectContext:{p01:{kind:'folder',size:'unmeasured'}},
+            days:{
+                '2026-03-11':day(51,{common:[16,14,9,0,12,0]}, {p01:{common:[16,14,9,0,12,0]}}),
+                '2026-03-12':day(0,{},{}),
+            }},
+        ollama:{date:'2026-03-10',tokens:40,hours:null,partial:false,roles:{},projectContext:{},
+            days:{'2026-03-10':day(29,{common:[22,0,7,0,0,0]}, {unknown:{common:[22,0,7,0,0,0]}})},usedTimings:true},
+    };
+    const sourceList = [{id:'codex',tokens:130},{id:'claude',tokens:90},{id:'ollama',tokens:40}];
+    providers.codex.sources = sourceList;
+    const before = structuredClone(providers);
+    const usage = combinedUsage(providers);
+    assert.deepEqual(providers,before);
+    assert.equal(usage.source,'all');
+    assert.equal(usage.date,'2026-03-12');
+    assert.equal(usage.tokens,260);
+    assert.equal(usage.hours,null);
+    assert.deepEqual(usage.roles,{});
+    assert.equal(usage.partial,true);
+    assert.deepEqual(usage.sources,sourceList);
+    const dates = Object.keys(usage.days);
+    assert.equal(dates.length,365);
+    assert.equal(dates[0],'2025-03-13');
+    assert.equal(usage.days['2026-03-11'].tokens,84);
+    assert.deepEqual(usage.days['2026-03-11'].models,{
+        'codex:common':[10,15,2,1,1,4],'claude:common':[16,14,9,0,12,0],
+    });
+    assert.deepEqual(usage.days['2026-03-11'].projects,{
+        'codex:p01':{'codex:common':[10,15,2,1,1,4]},'claude:p01':{'claude:common':[16,14,9,0,12,0]},
+    });
+    assert.deepEqual(usage.days['2026-03-10'].projects,{'ollama:unknown':{'ollama:common':[22,0,7,0,0,0]}});
+    assert.equal(usage.projectContext['codex:p01'].name,'Example');
+    assert.ok(!Object.hasOwn(usage.projectContext['claude:p01'],'name'));
+    assert.equal(usage.days[dates[0]].models['codex:ignored'][0],10);
+    assert.equal(usage.days['2026-03-12'].tokens,0);
+    assert.equal(usage.days['2026-03-09'].tokens,null);
+    assert.ok(Object.values(usage.days).every(row=>row.hours===null && row.turns===null && !Object.hasOwn(row,'agents')));
+    assert.ok(!Object.hasOwn(usage,'tools'));
+    assert.ok(!Object.hasOwn(usage,'usedTimings'));
+});
+
+test('exposes an existing model-only split and preserves unattributed measured tokens', () => {
+    const date = '2026-02-02';
+    const data = combinedUsage({codex:{date,tokens:12,days:{[date]:{tokens:12,models:{m:[2,0,1,0,0,0]}}}}});
+    const models = {'codex:m':[2,0,1,0,0,0],'codex:other':[0,0,0,0,0,9]};
+    assert.deepEqual(data.days[date].models,models);
+    assert.deepEqual(data.days[date].projects,{'codex:unknown':models});
+    assert.equal(data.partial,true);
+    assert.equal(combinedUsage({}),null);
+    assert.equal(combinedUsage({codex:{date,tokens:1,days:{[date]:{tokens:1,models:{m:[2,0,0,0,0,0]}}}}}),null);
 });

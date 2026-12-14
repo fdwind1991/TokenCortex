@@ -1,18 +1,64 @@
-// Skip polling entirely on fast reads. Only file counts leave the local reader.
-const status = document.querySelector('[data-pending]');
-async function update() {
-    if (status.hidden || status.parentElement.hidden) return;
-    try {
-        const response = await fetch('progress.json', {cache:'no-store', credentials:'omit', redirect:'error'});
-        const {done, total} = await response.json();
-        if (total) status.textContent = 'Reading local activity… ' + done + ' / ' + total + ' files';
-    } catch { /* The usage request owns the error state. */ }
-    setTimeout(update, 1000);
+// The meter reports measured file counts. The usage request controls the handoff.
+{
+    const status = document.querySelector('[data-status]');
+    const pending = status.querySelector('[data-pending]');
+    const meter = pending.querySelector('[data-assembly-meter]');
+    const percent = pending.querySelector('[data-assembly-percent]');
+    const count = pending.querySelector('[data-assembly-count]');
+    const number = new Intl.NumberFormat('en');
+    let timer, request, stopped = false;
+    const visible = () => !stopped && !status.hidden && !pending.hidden;
+    const observer = new MutationObserver(() => { if (!visible()) stop(); });
+
+    function stop() {
+        stopped = true;
+        clearTimeout(timer);
+        request?.abort();
+        observer.disconnect();
+    }
+
+    function updateMeter(done, total) {
+        const measured = total > 0;
+        const fraction = measured ? String(done / total) : undefined;
+        const label = measured ? number.format(done) + ' / ' + number.format(total) + ' files checked' : 'Counting local files…';
+        if (measured) meter.value = Number(fraction);
+        else meter.removeAttribute('value');
+        percent.textContent = measured ? Math.floor(100 * done / total) + '%' : '—';
+        if (count.textContent !== label) count.textContent = label;
+        if (status.dataset.fraction !== fraction) {
+            if (measured) status.dataset.fraction = fraction;
+            else delete status.dataset.fraction;
+            status.dispatchEvent(new Event('assembly-progress'));
+        }
+    }
+
+    async function readProgress() {
+        if (!visible()) return stop();
+        request = new AbortController();
+        try {
+            const response = await fetch('progress.json', {
+                cache:'no-store', credentials:'omit', redirect:'error', signal:request.signal
+            });
+            if (response.ok) {
+                const {done, total} = await response.json();
+                if (visible() && Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && done <= total) {
+                    updateMeter(done, total);
+                }
+            }
+        } catch { /* Progress is advisory. The usage request owns the error state. */ }
+        finally {
+            request = null;
+            if (visible()) timer = setTimeout(readProgress, 650);
+            else stop();
+        }
+    }
+
+    for (const element of [status, pending]) observer.observe(element, {attributes:true, attributeFilter:['hidden']});
+    readProgress();
 }
-setTimeout(update, 1200);
 
 const root = document.querySelector('[data-usage]');
-const sources = {codex:'Codex', claude:'Claude Code', ollama:'Ollama'};
+const sources = {codex:'Codex', claude:'Claude Code', ollama:'Ollama', all:'All models'};
 const requested = new URLSearchParams(location.search).get('source');
 if (Object.hasOwn(sources, requested)) root.dataset.source = 'usage-' + requested + '.json';
 
@@ -20,27 +66,41 @@ root.addEventListener('usage-source', ({detail:data}) => {
     const source = sources[data.source];
     const get = selector => root.querySelector(selector);
     const compact = new Intl.NumberFormat('en', {notation:'compact',maximumFractionDigits:2});
-    const current = data.sources.find(item => item.id === data.source);
+    const combined = data.source === 'all';
+    const available = new Map(data.sources
+        .filter(({id}) => id !== 'all' && Object.hasOwn(sources,id))
+        .map(item => [item.id,item]));
+    const readableSources = [...available.values()].filter(item=>Number.isFinite(item.tokens));
+    if (readableSources.length >= 2 && data.combined?.id === 'all' && Number.isFinite(data.combined.tokens))
+        available.set('all',data.combined);
+    const choices = [...available.values()];
+    const current = available.get(data.source);
     const show = selector => { get(selector).hidden = false; };
+    root.toggleAttribute('data-combined',combined);
+    get('[data-combined-note]').hidden = !combined;
     get('[data-copy="macDay"]').textContent = source + ' · Day';
     get('[data-copy="macRange"]').textContent = source + ' · Total';
     get('[data-panel="lens"]').setAttribute('aria-label', 'Sources & views');
-    get('#usage-mac').textContent = source + ' activity';
+    get('#usage-mac').textContent = combined ? source : source + ' activity';
     const note = data.usedTimings
         ? 'Includes partial server timings without model names. '
         : data.source === 'claude' ? 'Includes reported cache reads and writes. ' : '';
-    const sourceScope = data.sources.length > 1
-        ? ' Source totals are shown separately because the same request can appear in two sources.' : '';
-    get('[data-source-note]').textContent = note + current.files + ' files checked in ' + current.roots +
+    const sourceScope = available.has('all')
+        ? ' All models sums the available sources. Readings may overlap.'
+        : data.sources.length > 1 ? ' Source totals are shown separately because the same request can appear in two sources.' : '';
+    get('[data-source-note]').textContent = combined
+        ? 'Source coverage varies by date. This view adds recorded tokens. Multiple sources can count the same request. Reload to rescan. Empty dates have no usable reading.'
+        : note + current.files + ' files checked in ' + current.roots +
         (current.roots === 1 ? ' location.' : ' locations.') + ' Reload to rescan. Empty dates have no usable reading.' + sourceScope;
     for (const nav of root.querySelectorAll('[data-sources]')) {
-        if (data.sources.length < 2) continue;
         const quick=nav.hasAttribute('data-quick');
-        if (quick && data.sources.filter(item=>item.tokens!==null).length<2) continue;
-        nav.hidden = false;
-        nav.style.gridTemplateColumns = 'repeat(' + data.sources.length + ', minmax(0, 1fr))';
-        for (const {id,tokens} of data.sources) {
-            if (quick && tokens===null) continue;
+        const shown=quick ? choices.filter(item=>item.tokens!==null) : choices;
+        nav.replaceChildren();
+        nav.hidden = shown.length < 2;
+        nav.toggleAttribute('data-with-combined',shown.some(({id})=>id==='all'));
+        if (nav.hidden) continue;
+        nav.style.gridTemplateColumns = 'repeat(' + shown.length + ', minmax(0, 1fr))';
+        for (const {id,tokens} of shown) {
             const active = id === data.source;
             const item = document.createElement(active || tokens === null ? 'span' : 'a');
             if (active) item.setAttribute('aria-current','page');
@@ -59,14 +119,22 @@ root.addEventListener('usage-source', ({detail:data}) => {
     get('[data-metric="hours"]').hidden = true;
     get('[data-total="hours"]').parentElement.hidden = true;
     get('[data-hours]').parentElement.hidden = true;
-    get('[data-hours-scope]').textContent = 'Input includes recorded cache reads and writes. Task counts and durations are unavailable.';
+    get('[data-hours-scope]').textContent = combined
+        ? 'Input includes reported cache reads and writes. Output includes reasoning. Unclassified tokens count only toward the total.'
+        : 'Input includes recorded cache reads and writes. Task counts and durations are unavailable.';
     show('[data-split="in"]');
     show('[data-split="out"]');
     for (const key of ['hours','turns','cost','efficiency']) get('[data-mode="' + key + '"]').hidden = true;
     for (const key of ['efficiency','hoursPerTask','costPerTask']) get('[data-extra="' + key + '"]').parentElement.hidden = true;
+    if (combined) {
+        get('[data-overview="sessions"]').hidden = true;
+        get('[data-overview="localTokens"] dt').textContent = 'Combined token readings';
+    }
     if (data.source === 'ollama') {
         get('[data-hours-scope]').textContent = 'Only input and output tokens are available. Model names require saved responses.';
         get('[data-overview="sessions"]').hidden = true;
+    }
+    if (combined || data.source === 'ollama') {
         get('[data-mode="cache"]').hidden = true;
         get('[data-extra="cache"]').parentElement.hidden = true;
     }

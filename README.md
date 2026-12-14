@@ -1,4 +1,4 @@
-# TokenCortex
+# <img src="public/mark.svg" width="32" alt=""> TokenCortex
 
 Explore local **Codex**, **Claude Code** and **Ollama** activity in one viewer. Rotate the WebGL brain, select a project or a model, follow its token mix and agent roles, then replay the timeline or compare days in the 3D calendar.
 
@@ -15,7 +15,7 @@ This downloads the ready-to-run application from GitHub and opens a local URL in
 To pin the release, use
 
 ```sh
-npx -y github:fdwind1991/TokenCortex#v1.1.1
+npx -y github:fdwind1991/TokenCortex#v1.2.0
 ```
 
 To explore without scanning local activity, use
@@ -46,13 +46,15 @@ Directory flags restrict the scan to the supplied stores. To add another provide
 npx -y github:fdwind1991/TokenCortex --data "$HOME/.codex" --data "/path/to/second/home" --source codex --source claude
 ```
 
-By default, the first available source opens in the order Codex, Claude Code, Ollama. Use the **source name under the title** or **Overview** to switch. On wide screens, select another source directly in the header. Each source has its own total and calendar. Switching keeps the same WebGL canvas and uses the latest scan. A request can appear in both a client and its inference server, so these totals should never be added together. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested.
+By default, the first available source opens in the order Codex, Claude Code, Ollama. Use the **source name under the title** or **Overview** to switch. On wide screens, select another source directly in the header. Each source has its own total and calendar. Switching keeps the same WebGL canvas and uses the latest scan. With at least two recorded sources, **All models** shows their combined 365-day window. Source names distinguish identical model IDs. The totals count source readings. A client and its inference server may both record the same request. Use individual sources for roles, tool calls, time, tasks and price estimates.
+
+During longer scans, the brain assembles as files are processed. The progress bar shows the file count, not the percentage of elapsed time. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested.
 
 ## Reading the network
 
 - **Select** a project, model, role or token type to trace its contribution. Drag the network to rotate it. Open **Details** for the selected breakdown and estimate coverage. The mode menu below the title changes the measure.
 - **Tools** (the terminal icon) lists recorded calls across the entire source. Choose a tool to isolate its history, show the selected period, or jump to its busiest day in the current window. The network retains its project filters. Tool counts span all projects because the recording does not reliably attribute individual calls to token measurements.
-- **Follow the flow** from project labels into the coloured activity points and back out towards models. Larger flows fan out to more of the active vertices. Width above a fine minimum stroke, pulse strength and frequency above idle scale with the volume fraction raised to 0.86. The reference is the peak day in range, or the total in period view. Read exact amounts at the labels. One cycle gathers energy along project branches, lights the active fibres and releases toward models. Direction and timing illustrate aggregate activity and do not reconstruct individual requests. Hover over a label or focus it with the keyboard to trace recorded relationships.
+- **Follow the flow** from project labels into the coloured activity points and back out towards models. Larger flows fan out to more of the active vertices. Width above a fine minimum stroke, pulse strength and frequency above idle scale with the volume fraction raised to 0.86. The reference is the peak day in range, or the total in period view. Read exact amounts at the labels. One cycle gathers energy along project branches, lights the active fibres and releases toward models. Each measured project–model pair shares the same brain points on both sides. On each new pulse the tips crossfade to another batch of mapped vertices. Keep a selection steady for a full tour to see every active point receive a direct connection. Inside a region, short visual links carry the wave to otherwise isolated groups during each pulse. They never add measured activity. Timing illustrates aggregate usage and does not reconstruct individual requests. Hover over a label or focus it with the keyboard to trace recorded relationships.
 - **Explore time** with the day arrows, play button and curved scrubber. Tap the date to open the activity calendar. The 365-day window ends on the latest usage reading or confirmed tool call in the local time zone. Tool-only days do not add token measurements. The overview includes all recorded sessions with usable evidence.
 - **Interpret the numbers** using the on-screen legend. Agent time sums observed task durations, including work in parallel. Tasks and time refer to all projects. A dash means unavailable. Missing days stay distinct from measured zeroes.
 

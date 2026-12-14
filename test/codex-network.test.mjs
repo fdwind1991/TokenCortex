@@ -433,3 +433,164 @@ test('5.41B vs 220M produces distinct strokes, wave energy and fan sizes across 
         assert.ok(fan(1).length<=13);
     }
 });
+
+test('visual bridges form the shortest tree between islands in each measured group', () => {
+    const bridge=runInNewContext(existing('cortexBridges')+'\ncortexBridges');
+    const points=Array.from({length:10},(_,i)=>Object.freeze([[0,0],[1,0],[9,0],[10,0],[3,0],[7,0],
+        [2,0],[2,1],[9,2],[9,1]][i].concat(0)));
+    const anchors=new Map([
+        ['alpha',{active:new Set([0,1,2,3,4,5])}],
+        ['beta',{active:new Set([6,7,8])}],
+        ['gamma',{active:new Set([9])}],
+        ['empty',{active:new Set()}]
+    ]);
+    const graph=new Map([
+        [1,Object.freeze({a:0,b:1,key:'alpha'})],
+        [2,Object.freeze({a:2,b:3,key:'alpha'})],
+        [3,Object.freeze({a:6,b:7,key:'beta'})],
+        [4,Object.freeze({a:4,b:6,key:'alpha'})], // A foreign endpoint is ineligible.
+        [5,Object.freeze({a:6,b:8,key:'alpha'})] // A foreign group is ineligible.
+    ]);
+    const originalAnchors=Array.from(anchors,([key,{active}])=>[key,[...active]]);
+    const originalGraph=[...graph];
+    const result=bridge(points,anchors,graph);
+    assert.deepEqual(Array.from(result,({a,b,key})=>({a,b,key})),[
+        {a:1,b:4,key:'alpha'},{a:4,b:5,key:'alpha'},{a:2,b:5,key:'alpha'},{a:7,b:8,key:'beta'}
+    ]);
+    assert.deepEqual(Array.from(anchors,([key,{active}])=>[key,[...active]]),originalAnchors);
+    assert.deepEqual([...graph],originalGraph);
+    assert.equal(bridge([],new Map(),new Map()).length,0);
+});
+
+test('equal distances choose stable bridge endpoints despite input order', () => {
+    const bridge=runInNewContext(existing('cortexBridges')+'\ncortexBridges');
+    const points=[[0,0,0],[1,0,0],[0,1,0],[1,1,0]];
+    const graph=new Map();
+    const forward=bridge(points,new Map([['alpha',{active:new Set([0,1,2,3])}]]),graph);
+    const reverse=bridge(points,new Map([['alpha',{active:new Set([3,2,1,0])}]]),graph);
+    const pairs=links=>Array.from(links,({a,b})=>[a,b]);
+    assert.deepEqual(pairs(forward),[[0,1],[0,2],[1,3]]);
+    assert.deepEqual(pairs(reverse),pairs(forward));
+});
+
+test('visual bridges connect the existing cortex points without changing measured lines', () => {
+    const bridge=runInNewContext(existing('cortexBridges')+'\ncortexBridges');
+    const mesh=runInNewContext(existing('cortexMesh')+'\ncortexMesh');
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const {points,partition}=mesh(positions);
+    const {graph,anchors,counts}=partition([{key:'alpha',value:1250},{key:'beta',value:490},{key:'gamma',value:160}],1900,1);
+    const graphSize=graph.size;
+    const measured=[...counts];
+    const links=bridge(points,anchors,graph);
+    const neighbours=new Map();
+    function connect(a,b) {
+        if (!neighbours.has(a)) neighbours.set(a,[]);
+        if (!neighbours.has(b)) neighbours.set(b,[]);
+        neighbours.get(a).push(b);
+        neighbours.get(b).push(a);
+    }
+    function visit(start) {
+        const visited=new Set([start]);
+        for (const id of visited) for (const n of neighbours.get(id) ?? []) visited.add(n);
+        return visited;
+    }
+    for (const {a,b} of graph.values()) connect(a,b);
+    let islandCount=0;
+    for (const {active} of anchors.values()) {
+        const unseen=new Set(active);
+        let components=0;
+        while (unseen.size) {
+            for (const id of visit(unseen.values().next().value)) unseen.delete(id);
+            components++;
+        }
+        islandCount+=Math.max(0,components-1);
+    }
+    assert.ok(links.length>0);
+    assert.equal(links.length,islandCount);
+    for (const {a,b,key} of links) {
+        assert.ok(anchors.get(key).active.has(a) && anchors.get(key).active.has(b));
+        connect(a,b);
+    }
+    for (const {active} of anchors.values()) {
+        if (active.size) assert.equal(visit(active.values().next().value).size,active.size);
+    }
+    assert.equal(graph.size,graphSize);
+    assert.deepEqual([...counts],measured);
+});
+
+test('both sides resolve to the same active points for each recorded provider pair, including overflow', () => {
+    const build = runInNewContext(['routeScale','cortexTargets','cortexContacts'].map(existing).join('\n')+'\ncortexContacts');
+    const points=Array.from({length:64},(_,i)=>[i/32-1,Math.cos(i)*.65,Math.sin(i)*.32]);
+    const anchors=new Map(['a','b','c','d'].map((key,i)=>[key,{active:new Set(Array.from({length:16},(_,j)=>i*16+j))}]));
+    const ports=['a','b',null,'x','y','z','q'].map((key,i)=>({key,dim:i<3 ? 0 : 1,slot:i/7}));
+    const samples=[['a','x',20],['a','y',10],['b','z',2],['c','x',7],['d','q',2],['b','x',0]]
+        .map(([project,model,value])=>({keys:[project,model],value}));
+    for (const vertical of [false,true]) {
+        const {ids,contacts}=build(points,anchors,ports,samples,0,vertical,41);
+        assert.equal(contacts.size,4);
+        for (const {keys:[key,model],value} of samples) {
+            const inlet=ids.get(ports.find(port=>port.key===key)??ports[2]);
+            const outlet=ids.get(ports.find(port=>port.key===model));
+            assert.equal([...inlet].some(id=>outlet.has(id)&&anchors.get(key).active.has(id)),value>0);
+        }
+        const all=dim=>new Set(ports.filter(port=>port.dim===dim).flatMap(port=>[...ids.get(port)]));
+        assert.deepEqual(all(0),all(1));
+    }
+});
+
+test('pulses also reach the last point on fibres over twelve hops long', () => {
+    const walk=runInNewContext(existing('waveFronts')+'\nwaveFronts');
+    const chain=new Map(Array.from({length:40},(_,id)=>[id,[id-1,id+1].filter(n=>n>=0&&n<40)]));
+    assert.deepEqual([...walk(chain,[0]).at(-1)],[39]);
+    assert.deepEqual([...walk(chain,[39]).at(-1)],[0]);
+});
+
+test('each charge tour touches every mapped vertex directly from both sides with no skipped tails', () => {
+    const build=runInNewContext(['routeScale','cortexTargets','cortexContacts'].map(existing).join('\n')+'\ncortexContacts');
+    const mesh=runInNewContext(existing('cortexMesh')+'\ncortexMesh');
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const {points,partition}=mesh(positions);
+    const rows=[['a','alpha',980],['a','beta',400],['b','beta',382],['c','gamma',137],['d','delta',1]];
+    const records=rows.map(([project,model,value])=>({keys:[project,model],value}));
+    const ports=['a','b',null,'alpha','beta','gamma','delta'].map((key,i)=>({key,dim:i<3 ? 0 : 1,slot:i/7}));
+    for (const layer of [0,1]) for (const vertical of [false,true]) {
+        const totals=new Map();
+        for (const {keys,value} of records) totals.set(keys[layer],(totals.get(keys[layer])||0)+value);
+        const {anchors}=partition([...totals].map(([key,value])=>({key,value})),1900,1);
+        const run=cycle=>build(points,anchors,ports,records,layer,vertical,1900,cycle);
+        const first=run(0).contacts, touched=new Map();
+        let rounds=0;
+        for (const [region,{active}] of anchors) {
+            assert.ok(active.size && first.get(region).length);
+            touched.set(region,new Set());
+            rounds=Math.max(rounds,Math.ceil(active.size/first.get(region).length));
+        }
+        assert.ok(rounds>1);
+        for (let cycle=0;cycle<rounds;cycle++) {
+            const {ids,contacts}=run(cycle);
+            const fan=dim=>new Set(ports.filter(port=>port.dim===dim).flatMap(port=>[...ids.get(port)]));
+            const input=fan(0), output=fan(1);
+            assert.deepEqual(input,output);
+            for (const [region,batch] of contacts) {
+                const seen=touched.get(region), active=anchors.get(region).active;
+                assert.equal(batch.length,first.get(region).length);
+                for (const id of batch) {
+                    assert.ok(active.has(id) && input.has(id));
+                    if (seen.size<active.size) assert.ok(!seen.has(id),'repeated before exhausting region');
+                    seen.add(id);
+                }
+            }
+        }
+        for (const [region,seen] of touched) assert.deepEqual([...seen].sort(),[...anchors.get(region).active].sort());
+        assert.deepEqual(run(0).contacts,first);
+    }
+});
+
+
+test('reported inputs and outputs exclude uncategorized tokens and include reasoning in output', () => {
+    const split=runInNewContext(existing('recordedSplit')+'\nrecordedSplit');
+    const parts=new Map([['freshInput',520],['cacheRead',423],['cacheWrite',1],['output',136],['reasoning',20],['uncategorized',300]]);
+    assert.deepEqual({...split(parts)},{input:944,output:156,unclassified:300});
+    assert.deepEqual({...split(new Map([['uncategorized',300]]))},{input:null,output:null,unclassified:300});
+    assert.deepEqual({...split(new Map())},{input:0,output:0,unclassified:0});
+});
