@@ -1,5 +1,6 @@
-// The meter reports measured file counts. The usage request controls the handoff.
-{
+// The public site only has the static demo. Never poll for local scan progress there.
+const hostedDemo = document.documentElement.hasAttribute('data-hosted-demo');
+if (!hostedDemo) {
     const status = document.querySelector('[data-status]');
     const pending = status.querySelector('[data-pending]');
     const meter = pending.querySelector('[data-assembly-meter]');
@@ -60,7 +61,7 @@
 const root = document.querySelector('[data-usage]');
 const sources = {codex:'Codex', claude:'Claude Code', ollama:'Ollama', all:'All models'};
 const requested = new URLSearchParams(location.search).get('source');
-if (Object.hasOwn(sources, requested)) root.dataset.source = 'usage-' + requested + '.json';
+if (!hostedDemo && Object.hasOwn(sources, requested)) root.dataset.source = 'usage-' + requested + '.json';
 
 root.addEventListener('usage-source', ({detail:data}) => {
     const source = sources[data.source];

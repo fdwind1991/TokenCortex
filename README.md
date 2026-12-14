@@ -2,6 +2,8 @@
 
 Explore local **Codex**, **Claude Code** and **Ollama** activity in one viewer. Rotate the WebGL brain, select a project or a model, follow its token mix and agent roles, then replay the timeline or compare days in the 3D calendar.
 
+[**Try the interactive demo ↗**](https://fdwind1991.github.io/TokenCortex/) · Explore a synthetic year in your browser. The demo has no access to your local sessions.
+
 ![TokenCortex showing synthetic activity in the interactive network](docs/network.png)
 
 ## Start
@@ -97,5 +99,7 @@ The server binds to `127.0.0.1` on a free port. Keep the random per-run URL priv
 ## Development and credits
 
 The distributable source lives directly in `bin/`, `lib/` and `public/`. Run `node --test` for the CLI, reader, server and visualization tests. Run `node bin/tokencortex.mjs --demo` to preview a checkout. No compilation or installation step is needed.
+
+To build the GitHub Pages demo from a checkout, run `node scripts/build-demo.mjs demo-site` with a new output directory. Publish only its contents at the root of `gh-pages`. The export uses the built-in synthetic generator and a fixed list of browser assets. It requires no scan or server. The public snapshot is updated separately from local releases.
 
 [MIT](LICENSE) for original code. The adapted brain geometry and its render are based on [Brain for Blender by Anderson Winkler](https://brainder.org/research/brain-for-blender/) under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). Inter is distributed under SIL OFL 1.1. See [third-party notices](THIRD_PARTY.md).
