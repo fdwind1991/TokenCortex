@@ -234,6 +234,7 @@
         const hasRoles = Object.values(data.days ?? {}).some(day => day.agents != null);
         const days = Object.entries(data.days ?? {}).map(([date, row]) => {
             const records = [];
+            let reasoningShare=0;
             if (valid(row.tokens)) {
                 let attributed = 0;
                 const projects = row.projects ?? {unknown:row.models ?? {}};
@@ -241,6 +242,7 @@
                     for (const [model, vector] of Object.entries(models)) {
                         const slices = row.agents?.[project]?.[model];
                         for (const [role, parts] of slices ? Object.entries(slices) : [[null,vector]]) {
+                            const start=attributed;
                             for (let index = 0; index < mixKeys.length; index++) {
                                 const value = parts[index];
                                 if (!valid(value) || value === 0) continue;
@@ -248,6 +250,10 @@
                                 if (role !== null) keys.push(role);
                                 records.push({keys,value});
                                 attributed += value;
+                            }
+                            const amount=parts[mixIndex.get('reasoning')];
+                            if (valid(amount) && amount>0 && attributed>start) {
+                                reasoningShare=Math.max(reasoningShare,amount/(attributed-start));
                             }
                         }
                     }
@@ -257,7 +263,7 @@
                     records.push({keys:['unknown', 'other', 'uncategorized'], value:row.tokens - attributed});
                 }
             }
-            return {stamp:epoch(date), row, records};
+            return {stamp:epoch(date), row, records, reasoningShare};
         }).sort((a,b) => a.stamp - b.stamp);
 
         function aggregate(daysArray, filters) {
@@ -970,6 +976,9 @@
 
         // Plan one disjoint territory per project for the entire loaded history.
         // Spatial cuts use the original 3D points, never a camera or a day's rank.
+        // Cut on diagonals through the two hemispheres. A large first split
+        // should not sequester one side of the brain behind a single label.
+        const axes=points.map(([x,y,z])=>[(x-z)*Math.SQRT1_2,y,(x+z)*Math.SQRT1_2]);
         const territories=new WeakMap();
         function mapProjects(weights) {
             if (territories.has(weights)) return territories.get(weights);
@@ -1015,10 +1024,10 @@
                 let axis=0, widest=-1;
                 for (let d=0;d<3;d++) {
                     let lo=Infinity, hi=-Infinity;
-                    for (const i of ids) { lo=Math.min(lo,points[i][d]); hi=Math.max(hi,points[i][d]); }
+                    for (const i of ids) { lo=Math.min(lo,axes[i][d]); hi=Math.max(hi,axes[i][d]); }
                     if (hi-lo>widest) { widest=hi-lo; axis=d; }
                 }
-                ids.sort((a,b)=>points[a][axis]-points[b][axis] || a-b);
+                ids.sort((a,b)=>axes[a][axis]-axes[b][axis] || a-b);
                 let cut=groups[0].size, at=1;
                 while (at<groups.length-1 && 2*cut+groups[at].size<ids.length) cut+=groups[at++].size;
                 divide(groups.slice(0,at),ids.slice(0,cut));
@@ -1099,7 +1108,8 @@
                 }
                 floor=Math.max(floor,cached.floor);
             }
-            return Math.max(unit,floor);
+            const base=Math.max(unit,floor);
+            return plan?.effortScale ? Math.max(1,base*plan.effortScale) : base;
         }
 
         // Allocate once against a complete primary territory, using the
@@ -1113,6 +1123,20 @@
                 territoriesOf(models,area.ids.slice(),1);
             cache.set(models,routes);
             return routes;
+        }
+
+        // Divide only points the measured pair already owns. The upstream
+        // budget and all existing edge endpoints stay intact. When there are
+        // fewer points than levels the largest readings get a distinct point.
+        function effortAreas(members,levels,amount) {
+            if (!levels?.size) return;
+            const ranked=[...levels].filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]);
+            if (ranked.reduce((n,[,value])=>n+value,0)!==amount) return;
+            const weights=new Map(ranked.slice(0,members.size));
+            const areas=territoriesOf(weights,[...members],1);
+            const parts=new Map();
+            for (const [level,{ids}] of areas) parts.set(level,{active:new Set(ids),value:weights.get(level)});
+            return parts;
         }
 
         function projectLayout(nodes,unit,weights,plan) {
@@ -1150,7 +1174,8 @@
                         const route=areas.get(other) ?? {ids:[area.ids[seed(String(other))%area.ids.length]],lines:[]};
                         const members=new Set();
                         grow(route,amount,members);
-                        routes.set(other,{active:members,share:amount/models.total});
+                        const efforts=effortAreas(members,plan.efforts?.get(other)?.get(key),amount);
+                        routes.set(other,{active:members,share:amount/models.total,value:amount,efforts});
                         for (const point of members) active.add(point);
                     }
                 }
@@ -1169,7 +1194,59 @@
             return {regions,graph,counts,anchors};
         }
 
-        function partition(nodes,total,unit,weights,plan) {
+        // The two labels of a route identify the same piece of tissue. Model
+        // focus only changes the lookup used by colour, hit testing and ports.
+        function focusLayout(physical,nodes,focus) {
+            // Keep the strongest measured contacts as fixed landmarks. A model
+            // used across several projects must never light an empty midpoint.
+            if (!physical.landmarks) {
+                const ranked=[];
+                for (const [project,anchor] of physical.anchors) for (const [model,route] of anchor.routes) {
+                    if (route.efforts) {
+                        for (const [level,{active,value}] of route.efforts) {
+                            ranked.push({key:active.values().next().value,project,model,value,active,level});
+                        }
+                    } else {
+                        const core=route.active.values().next().value;
+                        ranked.push({key:core,project,model,value:route.value,active:route.active});
+                    }
+                }
+                physical.landmarks=ranked.sort((a,b)=>b.value-a.value || a.key-b.key).slice(0,ranked.some(r=>r.level) ? 8 : 4);
+            }
+            if (!focus) return {...physical,physical,focus};
+            const index=new Map(nodes.map(({key},i)=>[key,i]));
+            const regions=new Int32Array(points.length).fill(-1);
+            const anchors=new Map(), graph=new Map(), counts=new Map();
+            for (const [project,{routes,distances}] of physical.anchors) {
+                for (const [model,route] of routes) {
+                    const i=index.get(model);
+                    if (i===undefined) continue;
+                    if (!anchors.has(model)) {
+                        const core=route.active.values().next().value;
+                        anchors.set(model,{core,active:new Set(),nearby:[core],distances,routes:new Map()});
+                        counts.set(model,0);
+                    }
+                    const anchor=anchors.get(model);
+                    anchor.routes.set(project,route);
+                    for (const id of route.active) {
+                        anchor.active.add(id);
+                        regions[id]=i;
+                    }
+                }
+            }
+            for (const [id,edge] of physical.graph) {
+                const key=nodes[regions[edge.a]].key;
+                graph.set(id,{...edge,key});
+                counts.set(key,counts.get(key)+1);
+            }
+            return {regions,graph,counts,anchors,physical,focus};
+        }
+
+        function partition(nodes,total,unit,weights,plan,physical) {
+            if (weights && plan?.nodes) {
+                const shared=physical ?? projectLayout(total>0 ? plan.nodes : [],unit,weights,plan);
+                return focusLayout(shared,nodes,plan.focus);
+            }
             if (weights) return projectLayout(total>0 ? nodes : [],unit,weights,plan);
             const regions = new Int16Array(points.length).fill(-1);
             const groups = nodes.map(({key,value},index) => ({
@@ -1296,9 +1373,15 @@
 
     const effortNames={none:'None',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Extra high',ultra:'Ultra'};
 
-    function effortColor(key) {
+    function displayRGB(value) {
+        const match=value.match(/[\d.]+(?:e[+-]?\d+)?/gi);
+        const scale=value.startsWith('color(srgb ') ? 1 : 255;
+        return match ? match.slice(0,3).map(v=>Number(v)/scale) : [.7,.7,.7];
+    }
+
+    function effortColor(key,base='var(--pin)') {
         const tint={none:'#b7bfdb',minimal:'#8bafff',low:'#50ebd2',medium:'#98baff',high:'#ff9f56',xhigh:'#ff79b5',ultra:'#db81ff'}[key];
-        return tint ? 'color-mix(in srgb,var(--pin) 24%,'+tint+')' : 'var(--muted)';
+        return tint ? 'color-mix(in srgb,'+base+' 24%,'+tint+')' : 'var(--muted)';
     }
 
     // The branch describes its parent model even when the token mix is narrowed.
@@ -1524,10 +1607,8 @@
             let pair=projects ? projects.get(project) : group.find(item=>item.source===source && item.sink===sink);
             if (!pair) {
                 pair={source,sink,weight:0,tips:0};
-                if (projects) {
-                    pair.project=project;
-                    projects.set(project,pair);
-                }
+                if (anchor.routes) pair.project=project;
+                if (projects) projects.set(project,pair);
                 group.push(pair);
             }
             pair.weight+=value;
@@ -1559,11 +1640,23 @@
                     if (!route) continue;
                     pair.area=route.active;
                     const strength=routeScale(pair.weight,ceiling);
-                    const subset=new Map([[region,route]]);
                     const quota=1+Math.round(route.share*(vertical?9:12));
                     const lanes=new Map();
-                    const seeds=cortexTargets(points,subset,new Map([[region,pair.weight]]),vertical,false,.5,strength,1,lanes,quota);
-                    for (const id of seeds) {
+                    if (route.efforts) {
+                        // Each level follows its own portion of this measured
+                        // pair. No extra tokens or pulse energy are introduced.
+                        for (const [level,part] of route.efforts) {
+                            const local=new Map();
+                            const count=Math.max(1,Math.round(quota*part.value/pair.weight));
+                            cortexTargets(points,new Map([[level,part]]),new Map([[level,part.value]]),
+                                vertical,false,.5,strength,1,local,count);
+                            for (const [id,path] of local) lanes.set(id,{...path,level});
+                        }
+                    } else {
+                        cortexTargets(points,new Map([[region,route]]),new Map([[region,pair.weight]]),
+                            vertical,false,.5,strength,1,lanes,quota);
+                    }
+                    for (const id of lanes.keys()) {
                         if (!paths.has(id)) paths.set(id,lanes.get(id));
                         (paths.get(id).pairs ??= []).push(pair);
                         tips.add(id);
@@ -1599,7 +1692,10 @@
                 for (const [key] of efforts.get(edge)) {
                     const seeds=[];
                     for (const pair of projects.get(key)) seeds.push(...pairSeeds.get(pair));
-                    for (const id of seeds.sort((a,b)=>a-b)) candidates.add(id);
+                    for (const id of seeds.sort((a,b)=>a-b)) {
+                        const level=paths.get(id)?.level;
+                        if (!level || level===edge.effort) candidates.add(id);
+                    }
                 }
                 choices.set(edge,candidates);
             }
@@ -2078,7 +2174,7 @@
                     float response=(1.-morph)*(1.-yearMix)*(1.-assembly.x);
                     bool shell=shape<.5 || (phase == -1. && before.a>.06 && before.a<.25 && before.a==after.a);
                     if (shell) {
-                        float shade=mix(.37,.54,paper)+surfaceLight*mix(1.34,.83,paper);
+                        float shade=mix(.37+.43*flowAmount,.54,paper)+surfaceLight*mix(1.34,.83,paper);
                         alpha*=mix(1.,shade,response);
                         tint=mix(tint,field/max(.001,light),response*min(.89,2.1*surfaceLight));
                     } else {
@@ -2260,11 +2356,7 @@
             return [.06+(bar.x-.06)*within,bar.y+offset,1];
         }
         const noise = value => (Math.imul(value+61,123458211) >>> 0)/4294967296;
-        const tone = (css,alpha) => {
-            const match = getComputedStyle(css).color.match(/[0-9.]+/g);
-            const color = match ? match.slice(0,3).map(v => Number(v)/255) : [.7,.7,.7];
-            return [...color,alpha];
-        };
+        const tone = (css,alpha) => [...displayRGB(getComputedStyle(css).color),alpha];
         function schedule() {
             if (frame===null) frame=requestAnimationFrame(draw);
         }
@@ -2352,7 +2444,7 @@
                     if (!pulses.has(id)) {
                         const region=layout.keys[layout.regions[id]];
                         const prior=lastPulses?.get(id);
-                        const keep=prior && prior.region===region && prior.layer===layer;
+                        const keep=prior && (layout.physical || prior.region===region && prior.layer===layer);
                         const path=paths.get(id);
                         const waves=cortexCharge(path,ceiling,edge,keep ? prior : null);
                         const matches=keep && waves.some(wave=>prior.waves.some(before=>before.key===wave.key));
@@ -2475,7 +2567,8 @@
                 // Playback already interpolates whole regions between readings.
                 const pull=active && !journey ? .15*slot.peak : 0;
                 slot.peak=0;
-                const traceLight=tracedPoints.size && !traceFocus.has(slot.key) ? .08 : 1;
+                const match=typeof slot.key==='number' ? tracedPoints.has(slot.key) : traceFocus?.has(slot.key);
+                const traceLight=tracedPoints.size && !match ? .08 : 1;
                 const amplitude=target ? (.52+.48*target.weight)*(.44+.56*luminance)*
                     (.84+.56*slot.response)*traceLight : 0;
                 const fade=sourceRGB[k+3]<.002 ? 1 : phase;
@@ -2591,7 +2684,8 @@
                     }
                     charge+=reflected;
                     if (reflected>0) for (const slot of pool) {
-                        if (slot.key===pulse.region && reflected>slot.peak) {
+                        const matches=slot.light?.area ? slot.light.area.has(pulse.id) : slot.key===pulse.region;
+                        if (matches && reflected>slot.peak) {
                             slot.peak=reflected;
                             slot.tip=points[pulse.id];
                         }
@@ -2675,7 +2769,7 @@
                         const trunk=vertex===null;
                         const branchPhase=trunk ? 0 : lane.packet(edge.phase);
                         const branchCarrier=trunk ? 0 : trunkCarrier*lane.focus*(.94-.59*power);
-                        const region=trunk ? null : layout.colors.get(lane.region);
+                        const region=trunk ? null : layout.tints?.get(vertex) ?? layout.colors.get(lane.region);
                         const tint=region || rgb;
                         const axis=vertical ? by-ay : bx-ax;
                         const forward=Math.abs(axis), direction=Math.sign(axis) || sign;
@@ -3063,6 +3157,10 @@
                     marker,opacity:handoff ? 0 : marker===undefined && shared ? .35 : opacity
                 });
             }
+            if (!chartMode && layout.physical) for (const {key} of layout.physical.landmarks) {
+                const point=project(points[key]);
+                next.set(key,{...point,opacity:handoff ? 0 : 1});
+            }
             pose=next;
             lastPoseAt=now;
             poseCallback?.(pose);
@@ -3191,23 +3289,49 @@
             const {projectMap,plan}=options;
             const priorLayout=projectMap && projectMap===lastLayout?.projectMap ? lastLayout : null;
             const priorColors=priorLayout?.colors;
-            const sameLayout=lastLayout?.projectMap===projectMap && lastLayout?.signature===plan?.signature && lastUnit===unit && total===lastLayout?.total && lastNodes.length===nodes.length &&
+            const samePlan=lastLayout && lastLayout.projectMap===projectMap && lastLayout.signature===plan?.signature &&
+                lastUnit===unit && total===lastLayout.total;
+            const sameLayout=samePlan && lastLayout.focus===plan?.focus && lastNodes.length===nodes.length &&
                 nodes.every((node,i) => node.key===lastNodes[i].key && node.value===lastNodes[i].value);
             const base=tone(dialog,1);
             const sameTheme=lastBase?.every((value,i) => value===base[i]) &&
                 nodes.every(node => colors.get(node.key).every((value,i) => lastNodes.find(n => n.key===node.key)?.color[i]===value));
             lastNodes=nodes.map(node => ({...node,color:colors.get(node.key)}));
             if (!sameLayout) {
-                lastLayout={...partition(lastNodes,total,unit,projectMap,plan),signature:plan?.signature,projectMap,total,keys:lastNodes.map(node=>node.key)};
+                const shared=samePlan ? lastLayout.physical : null;
+                lastLayout={...partition(lastNodes,total,unit,projectMap,plan,shared),signature:plan?.signature,projectMap,total,keys:lastNodes.map(node=>node.key)};
                 // Structural fibres stitch a region together but never increase
                 // the number of measured lines, group quotas or token totals.
                 const {anchors,graph}=lastLayout;
+                const nuclei=lastLayout.nuclei=new Map();
+                if (projectMap) for (const [key,anchor] of anchors) {
+                    if (anchor.routes) {
+                        for (const route of anchor.routes.values()) nuclei.set(route.active.values().next().value,key);
+                    } else nuclei.set(anchor.core,key);
+                }
                 const fibres=lastLayout.fibres=new Map(graph);
-                for (const bridge of cortexBridges(points,anchors,graph)) {
+                // Paired fibres are connected within each route already. Joining
+                // disjoint routes by display label would invent new links on switch.
+                if (!lastLayout.physical) for (const bridge of cortexBridges(points,anchors,graph)) {
                     const id=bridge.a*points.length+bridge.b;
                     fibres.set(id,{...bridge,bridge:true,phase:-1});
                 }
             }
+            const priorTints=priorLayout?.tints;
+            let tints;
+            if (plan?.efforts) {
+                tints=new Map();
+                const palette=new Map();
+                for (const [project,anchor] of lastLayout.physical.anchors) for (const [model,route] of anchor.routes) {
+                    const alpha=colors.get(plan.focus ? model : project)?.[3] ?? .96;
+                    for (const [level,part] of route.efforts ?? []) {
+                        const swatch=options.effortSwatch(model,level);
+                        if (!palette.has(swatch)) palette.set(swatch,tone(swatch,alpha));
+                        for (const id of part.active) tints.set(id,palette.get(swatch));
+                    }
+                }
+            }
+            lastLayout.tints=tints;
             lastLayout.colors=colors;
             if (anchorKey==='all') { centroid=null; centroidKey=anchorKey; }
             else if (anchorKey!==null && cameraChanged && !options.keepPivot) setCentroid(anchorKey);
@@ -3230,7 +3354,15 @@
             const leading=lastNodes.filter(node => node.value>0)
                 .sort((a,b) => b.value-a.value || String(a.key).localeCompare(String(b.key))).slice(0,5);
             const emitters=selected==null ? leading : lastNodes.filter(node=>node.key===selected);
-            lightScene(cortexLights(emitters,lastLayout.anchors,points,total,selected));
+            if (lastLayout.physical) {
+                const lamps=lastLayout.physical.landmarks.map(contact=>({
+                    ...contact,color:tints?.get(contact.key) ?? colors.get(lastLayout.focus ? contact.model : contact.project)
+                }));
+                const areas=new Map(lamps.map(contact=>[contact.key,contact]));
+                const lights=cortexLights(lamps,areas,points,total,null);
+                for (const light of lights) light.area=areas.get(light.key).active;
+                lightScene(lights);
+            } else lightScene(cortexLights(emitters,lastLayout.anchors,points,total,selected));
             bars=new Map(leading.map((node,i) => [node.key,{
                 x:.06+.88*node.value/leading[0].value,
                 y:(i+.5)/leading.length
@@ -3263,16 +3395,16 @@
             // Draw the nucleus independently of the first edge, including the
             // transition between a single measured point and a growing region.
             if (projectMap) {
-                const keys=new Set([...(priorLayout?.anchors.keys() ?? []),...lastLayout.anchors.keys()]);
-                for (const key of keys) {
-                    const id=(lastLayout.anchors.get(key) ?? priorLayout.anchors.get(key)).core;
-                    const from=priorColors?.get(key), to=colors.get(key);
+                const nuclei=new Set([...(priorLayout?.nuclei.keys() ?? []),...lastLayout.nuclei.keys()]);
+                for (const id of nuclei) {
+                    const oldKey=priorLayout?.nuclei.get(id), key=lastLayout.nuclei.get(id);
+                    const from=priorTints?.get(id) ?? priorColors?.get(oldKey), to=tints?.get(id) ?? colors.get(key);
                     if (!from && !to) continue;
                     seen.add(id);
                     dotSlots.push([id,activeDots.length/stride]);
                     activeDots.push(...points[id],...(from ?? [...to.slice(0,3),0]),...(to ?? [...from.slice(0,3),0]),-1,
-                        ...chartVertex(previousBars.get(key),1,0,bars.get(key)),
-                        ...chartVertex(bars.get(key),1,0,previousBars.get(key)),-1,...slots(points[id]));
+                        ...chartVertex(previousBars.get(oldKey),1,0,bars.get(key)),
+                        ...chartVertex(bars.get(key),1,0,previousBars.get(oldKey)),-1,...slots(points[id]));
                 }
             }
             for (const id of new Set([...pairs.keys(),...rendered.keys()])) {
@@ -3283,12 +3415,15 @@
                 const from=old ? old.before.map((v,i) => v+(old.after[i]-v)*fade) : transparent;
                 if (!nextEdge && from[3]<.006) continue;
                 const edge=nextEdge ?? old.edge;
-                const color=nextEdge && colors.get(edge.key);
+                const color=nextEdge && (tints?.get(edge.a) ?? colors.get(edge.key));
                 const to=!color ? [...from.slice(0,3),0] : edge.bridge ? [...color.slice(0,3),.54*color[3]] : color;
                 const before=old ? from : [...to.slice(0,3),0];
+                const previousEnd=old?.endBefore ? old.endBefore.map((v,i)=>v+(old.endAfter[i]-v)*fade) : null;
+                const endAfter=nextEdge ? tints?.get(edge.b) ?? to : previousEnd ? [...previousEnd.slice(0,3),0] : to;
+                const endBefore=previousEnd ?? (old || endAfter===to ? before : [...endAfter.slice(0,3),0]);
                 // A mere change of focus has a fade. Newly allocated lines also carry the pulse.
                 let phase=nextEdge && !target.has(id) && changed && !compare && !journey ? edge.phase ?? -1 : -1;
-                if (priorLayout && !compare && edge.rank!==undefined && !chartMode) {
+                if (priorLayout && priorLayout.focus===lastLayout.focus && !compare && edge.rank!==undefined && !chartMode) {
                     const start=priorLayout.counts.get(edge.key) ?? 0;
                     const end=lastLayout.counts.get(edge.key) ?? 0;
                     if (edge.rank>=Math.min(start,end) && edge.rank<Math.max(start,end)) {
@@ -3304,7 +3439,7 @@
                 register(edge.b,first+1);
                 activeVertices.push(...points[edge.a],...before,...to,phase,
                     ...chartVertex(barBefore,start,notch,barAfter),...chartVertex(barAfter,start,notch,barBefore),direction(edge.key,edge.a),...slots(points[edge.a]),
-                    ...points[edge.b],...before,...to,phase,
+                    ...points[edge.b],...endBefore,...endAfter,phase,
                     ...chartVertex(barBefore,start+segment,notch,barAfter),...chartVertex(barAfter,start+segment,notch,barBefore),direction(edge.key,edge.b),...slots(points[edge.b]));
                 // Stable sampling keeps the glow tied to real fibres during history playback.
                 if (!edge.bridge && noise(id*113)<.22) {
@@ -3313,14 +3448,15 @@
                     movingSlots.push([activeDots.length/stride,edge.a,edge.b]);
                     activeDots.push(...start,...before,...to,-3,...end,noise(id*97),phase,0,-1,...slots(start));
                 }
-                nextRendered.set(id,{before,after:to,edge,phase});
+                nextRendered.set(id,endAfter===to && endBefore===before ? {before,after:to,edge,phase} :
+                    {before,after:to,endBefore,endAfter,edge,phase});
                 if (nextEdge) next.set(id,nextEdge);
                 for (const vertex of [edge.a,edge.b]) {
                     if (seen.has(vertex)) continue;
                     seen.add(vertex);
                     const dash=noise(vertex*11), jitter=(noise(vertex*173)-.5)*.034;
                     dotSlots.push([vertex,activeDots.length/stride]);
-                    activeDots.push(...points[vertex],...before,...to,phase,
+                    activeDots.push(...points[vertex],...(vertex===edge.b ? endBefore : before),...(vertex===edge.b ? endAfter : to),phase,
                         ...chartVertex(barBefore,dash,jitter,barAfter),...chartVertex(barAfter,dash,jitter,barBefore),direction(edge.key,vertex),...slots(points[vertex]));
                 }
             }
@@ -3458,6 +3594,9 @@
                 dirty=true;
                 schedule();
             },
+            landmarks() {
+                return lastLayout?.physical?.landmarks;
+            },
             anchors() {
                 if (!poseCallback) updatePose(performance.now(),false);
                 return new Map(pose);
@@ -3592,13 +3731,13 @@
         // Reserve stable territories for every recorded pair, including
         // completions on days with no token measurement. Compare shares only,
         // never raw hours, counts and tokens with each other.
-        const atlasProfiles=[0,1].map(dim=>{
-            const {weights,pairs}=projectProfile(days,undefined,dim);
+        const atlasProfile=(()=>{
+            const {weights,pairs}=projectProfile(days);
             const merge=(map,source)=>{
                 for (const [key,weight] of source) map.set(key,Math.max(map.get(key) ?? 0,weight));
             };
             for (const mode of ['turns','hours']) {
-                const profile=projectProfile(days,day=>work.records(day,mode),dim);
+                const profile=projectProfile(days,day=>work.records(day,mode));
                 merge(weights,profile.weights);
                 for (const [key,shares] of profile.pairs) {
                     if (!pairs.has(key)) pairs.set(key,new Map());
@@ -3606,8 +3745,9 @@
                 }
             }
             return {weights,pairs};
-        });
-        const atlases=atlasProfiles.map(profile=>profile.weights);
+        })();
+        // Non-network charts can also display an unpaired model breakdown.
+        let modelWeights;
         const keys = aggregate(days,none).groups.map(group => [...group.keys()].sort());
         for (const dim of [0,1,3]) if (keys[dim]) {
             const known=new Set(keys[dim]);
@@ -3760,7 +3900,11 @@
             let strongest, maximum=0;
             for (const [region,value] of regions) if (value>maximum) { strongest=region; maximum=value; }
             brain?.traceRoute(strongest,highlight ? contacts : null);
-            for (const [key,marker] of anchors) marker.classList.toggle('is-distant',highlight && !regions.has(key));
+            for (const [key,marker] of anchors) {
+                const pair=marker.pair;
+                const included=highlight && (pair ? contacts.get(pair[projection.primary])?.get(pair[1])?.has(pair[0]) : regions.has(key));
+                marker.classList.toggle('is-distant',highlight && !included);
+            }
             for (const edge of edges) {
                 const projects=projectsByModel.get(edge.key);
                 const match=connected.has(edge.pin) || edge.effort && projects &&
@@ -4085,10 +4229,12 @@
                 edge.weights=null;
             }
             edges=[...shown].sort((a,b)=>a.dim-b.dim || b.target-a.target);
-            const weights=grouped ? projection.items.map(item=>[item.key,item.value]) : [...flow.groups[projection.primary ?? layer]];
-            const leading=weights.filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]).slice(0,4);
+            const contacts=projection.options.plan && brain?.landmarks();
+            const weights=contacts ? contacts.map(({key,project,model,value,level})=>[key,value,[project,model],level]) :
+                grouped ? projection.items.map(item=>[item.key,item.value]) : [...flow.groups[projection.primary ?? layer]];
+            const leading=contacts ? weights : weights.filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]).slice(0,4);
             activeAnchors.clear();
-            for (const [key,n] of leading) {
+            for (const [key,n,pair,effort] of leading) {
                 activeAnchors.add(key);
                 if (!anchors.has(key)) {
                     const marker=svgTag('circle');
@@ -4097,9 +4243,12 @@
                     anchors.set(key,marker);
                 }
                 const marker=anchors.get(key);
-                marker.style.color=projection.work ? projection.items.find(item=>item.key===key)?.swatch.style.color :
+                marker.pair=pair;
+                marker.style.color=effort ? effortColor(effort,hue(1,pair[1])) : pair ? clusterColor(pair[projection.primary]) :
+                    projection.work ? projection.items.find(item=>item.key===key)?.swatch.style.color :
                     projection.spatial ? projection.spatial.find(item=>item.key===key)?.swatch.style.color : readings.get(key)?.swatch.style.color ?? hue(layer,key);
-                marker.setAttribute('r',(compactScene.matches?2.45:3.1)+4.2*Math.sqrt(n/Math.max(1e-12,grouped || projection.work ? projection.total : filtered.tokens)));
+                const size=(compactScene.matches?2.45:3.1)+4.2*Math.sqrt(n/Math.max(1e-12,grouped || projection.work ? projection.total : filtered.tokens));
+                marker.setAttribute('r',effort ? .81*size : size);
             }
             magneticUntil=motion()?performance.now()+675:0;
             scheduleLayout();
@@ -4130,10 +4279,7 @@
                     dx:box.left-full.left,dy:box.top-full.top};
                 for (const edge of edges) {
                     const {pin}=edge;
-                    const color=getComputedStyle(pin.dot).backgroundColor;
-                    const rgb=color.match(/[\d.]+(?:e[+-]?\d+)?/gi);
-                    const scale=color.startsWith('color(srgb ') ? 1 : 255;
-                    edge.rgb=rgb ? rgb.slice(0,3).map(v=>Number(v)/scale) : [.7,.7,.7];
+                    edge.rgb=displayRGB(getComputedStyle(pin.dot).backgroundColor);
                     // In portrait, converge on the model above the labels.
                     // Landscape has room for a separate landing for each level.
                     const dot=edge.effort && compactScene.matches ? pins[1].get(edge.key).dot : pin.dot;
@@ -4928,17 +5074,37 @@
             if (chart && view!=='project' || reference || !['hours','turns'].includes(metric)) return null;
             return work.select(span,metric,filters);
         }
-        function routePlan(source,scope,mode) {
+        function routePlan(source,scope,mode,span) {
             // Period totals and daily peaks share territories but have different
             // units. Filtering can reduce a route, never change that unit.
-            const profile=whole ? projectProfile([source],undefined,primary) : periodProfiles[mode][primary];
+            const profile=whole ? projectProfile([source]) : periodProfiles[mode];
             const subset=filters[3] || mode==='tokens' && filters[2] ? scope.records : null;
-            const plan=modelPlan(source.records,filters[1-primary],primary,subset,atlasProfiles[primary].pairs,profile.pairPeaks);
+            const plan=modelPlan(source.records,filters[1],0,subset,atlasProfile.pairs,profile.pairPeaks);
+            plan.nodes=Array.from(scope.groups[0],([key,value])=>({key,value})).sort((a,b)=>a.key.localeCompare(b.key));
+            const split=[];
+            if (mode==='tokens' && filters[2]==='reasoning') {
+                plan.efforts=new Map();
+                plan.effortScale=periodProfiles.effortScale;
+                for (const model of scope.groups[1].keys()) {
+                    const selection=[filters[0],model,'reasoning',filters[3]];
+                    const measured=scope.groups[1].size===1 ? scope : aggregate(span,selection);
+                    const levels=new Map(), byProject=new Map();
+                    modelReasoning(span,selection,measured,data.source,levels);
+                    for (const [level,projects] of levels) for (const [project,n] of projects) {
+                        if (!byProject.has(project)) byProject.set(project,new Map());
+                        byProject.get(project).set(level,n);
+                        split.push([project,model,level,n]);
+                    }
+                    plan.efforts.set(model,byProject);
+                }
+            }
+            plan.signature=JSON.stringify([plan.signature,plan.nodes,split]);
+            plan.focus=primary;
             return {plan,peaks:profile.peaks};
         }
         function workScene(span,scope) {
             const reference=filters[0] || filters[1] || filters[3] ? work.select(span,metric,none) : scope;
-            const {plan,peaks}=routePlan(reference,scope,metric);
+            const {plan,peaks}=routePlan(reference,scope,metric,span);
             const ceiling=whole ? current.metrics[metric] : peakReading;
             const unit=pathUnit(ceiling || 0,metric==='turns',pathBudget());
             const items=Array.from(scope.groups[primary],([key,value])=>({
@@ -4946,11 +5112,11 @@
                 activate:()=>choose(primary,key),label:shortLabel(primary,key)+' · '+format(value,metric)
             }));
             return {items,total:scope.total,mode:metric,ordinary:true,work:scope,peaks,ceiling,primary,
-                options:{unit,projectMap:atlases[primary],plan,focusKey:null,anchorKey:'all',
+                options:{unit,projectMap:atlasProfile.weights,plan,focusKey:null,anchorKey:'all',
                     intensity:routeScale(scope.total,ceiling),zoom:zoomLevel,keepPivot}};
         }
         function clusterColor(key) {
-            if (filters[layer] && single(filters[layer])) return hue(layer,filters[layer]);
+            if (layer>=2 && filters[layer] && single(filters[layer])) return hue(layer,filters[layer]);
             return hue(primary,key);
         }
         function projectScene(nodes,focus,unit,stats=current,scope=filtered,distribution=comparison,span=visibleDays(),activity=selectedWork) {
@@ -5021,14 +5187,15 @@
                 for (const key of ['output','cacheWrite']) directions.set(key,1);
             }
             const active=ordinary ? focus ?? (nodes.some(n=>n.key===zoomPreview) ? zoomPreview : null) : null;
-            // UI focus, active readings and physical clusters have independent
-            // lifecycles. Only the preference can transpose the underlying map.
             const clustered=ordinary && !asChart;
-            const projectMap=clustered ? atlases[primary] : layer<2 && ['tokens','cost'].includes(mode) ? atlases[layer] : null;
+            let projectMap=clustered ? atlasProfile.weights : null;
+            if (!clustered && layer<2 && ['tokens','cost'].includes(mode)) {
+                projectMap=layer===0 ? atlasProfile.weights : (modelWeights ??= projectProfile(days,undefined,1).weights);
+            }
             let plan, spatial, peaks;
             if (clustered) {
                 const reference=filters.some(Boolean) ? aggregate(span,none) : scope;
-                ({plan,peaks}=routePlan(reference,scope,'tokens'));
+                ({plan,peaks}=routePlan(reference,scope,'tokens',span));
                 spatial=Array.from(scope.groups[primary],([key,value])=>({
                     key,value,swatch:swatch(clusterColor(key)),activate:()=>choose(primary,key)
                 }));
@@ -5040,12 +5207,14 @@
         }
         function loadScene(scene,sweep=false) {
             const nodes=(scene.spatial ?? scene.items).slice().sort((a,b)=>a.key.localeCompare(b.key));
+            if (scene.options.plan?.efforts) scene.options.effortSwatch=(model,level)=>swatch(effortColor(level,hue(1,model)));
             if (scene.peaks) {
                 const options=scene.options;
-                options.unit=brain.projectUnit(options.projectMap,scene.peaks,options.unit,options.plan);
+                options.baseUnit ??= options.unit;
+                options.unit=brain.projectUnit(options.projectMap,scene.peaks,options.baseUnit,options.plan);
             }
             if (scene.spatial) {
-                const total=sum(nodes.map(node=>node.value));
+                const total=sum(scene.options.plan.nodes.map(node=>node.value));
                 return brain.load(nodes,total,{...scene.options,focusKey:null,anchorKey:'all',sweep});
             }
             return brain.load(nodes,scene.total,{...scene.options,sweep});
@@ -6568,9 +6737,13 @@
             const previous=selected;
             selected=Math.max(start,Math.min(finish,selected));
             period=days.slice((start-first)/dayMs,(finish-first)/dayMs+1);
-            periodProfiles.tokens=[0,1].map(dim=>projectProfile(period,undefined,dim));
+            periodProfiles.tokens=projectProfile(period);
+            // Give reasoning up to 10× more detail. The largest observed
+            // share across every project/model/role bounds the magnification:
+            // a filtered prefix can never outgrow its original parent.
+            periodProfiles.effortScale=period.reduce((largest,day)=>Math.max(largest,day.reasoningShare),.1);
             for (const mode of ['hours','turns'])
-                periodProfiles[mode]=[0,1].map(dim=>projectProfile(period,day=>work.records(day,mode),dim));
+                periodProfiles[mode]=projectProfile(period,day=>work.records(day,mode));
             const dated=explicit && (key==='month'||key==='prev'||key==='custom');
             toggle('range',dated?'custom':key);
             const control=get('[data-dates]');
