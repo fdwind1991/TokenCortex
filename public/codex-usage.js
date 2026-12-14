@@ -1,3 +1,5 @@
+import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-core.mjs';
+
 (() => {
     const root = document.querySelector('[data-usage]');
     if (!root || root.dataset.usageReady) return;
@@ -485,9 +487,9 @@
         gl.bindBuffer(gl.ARRAY_BUFFER,previousArray);
 
         const sceneProgram=gl.getParameter(gl.CURRENT_PROGRAM);
-        let pool=new Float32Array(0), lastGrid, instances=0;
-        return (grid,frame) => {
-            if (gl.isContextLost() || !frame.w || !frame.h || !(frame.unit>0)) return false;
+        let pool=new Float32Array(0), lastGrid, instances=0, disposed=false;
+        const draw=(grid,frame) => {
+            if (disposed || gl.isContextLost() || !frame.w || !frame.h || !(frame.unit>0)) return false;
             const progress=frame.unfold ?? 1;
             if (!grid.length || progress<=.50) return true;
             const required=(grid.length+1)*6;
@@ -537,6 +539,17 @@
                 gl.useProgram(sceneProgram);
             }
         };
+        draw.dispose=()=>{
+            if (disposed) return;
+            disposed=true;
+            arrays.deleteVertexArrayOES(vao);
+            gl.deleteBuffer(vertexBuffer);
+            gl.deleteBuffer(valuesBuffer);
+            gl.deleteProgram(program);
+            pool=new Float32Array(0);
+            lastGrid=null;
+        };
+        return draw;
     }
 
 
@@ -2090,13 +2103,26 @@
         });
     }
 
-    async function brainRenderer(surface,weekday,region=surface) {
+    async function brainRenderer(surface,weekday,region=surface,signal) {
+        if (signal?.aborted) return null;
         const gl = surface.getContext('webgl',{alpha:true,antialias:true,depth:false});
-        if (!gl) return null;
-        const response = await fetch(meshURL,
-            {credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(6000)});
-        if (!response.ok) return null;
-        const {name,positions} = await response.json();
+        if (!gl || gl.isContextLost()) return null;
+        const download=new AbortController();
+        const cancelDownload=()=>download.abort();
+        const timeout=setTimeout(cancelDownload,6000);
+        signal?.addEventListener('abort',cancelDownload,{once:true});
+        let mesh;
+        try {
+            const response = await fetch(meshURL,
+                {credentials:'omit',referrerPolicy:'no-referrer',signal:download.signal});
+            if (!response.ok) return null;
+            mesh = await response.json();
+        } finally {
+            clearTimeout(timeout);
+            signal?.removeEventListener('abort',cancelDownload);
+        }
+        if (signal?.aborted || gl.isContextLost()) return null;
+        const {name,positions} = mesh;
         if (name!=='brain' || !Array.isArray(positions) || positions.length!==29400 ||
             !positions.every(v => Number.isFinite(v) && Math.abs(v)<=2)) return null;
         const {points,outline,triangles,partition,projectUnit} = cortexMesh(positions);
@@ -2404,6 +2430,8 @@
         const calendarBasis=uniform('calendarBasis'), calendarGrid=uniform('calendarGrid');
         const stride=21;
         const buffer = gl.createBuffer();
+        const rendererEvents=new AbortController();
+        let disposed=false, finishIntroduction;
         gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
         for (const [attribute,width,offset] of [['pos',3,0],['before',4,12],['after',4,28],['phase',1,44],['chartBefore',3,48],['chartAfter',3,60],['flowAndDays',3,72]]) {
             const loc = gl.getAttribLocation(program,attribute);
@@ -2454,7 +2482,7 @@
         const noise = value => (Math.imul(value+61,123458211) >>> 0)/4294967296;
         const tone = (css,alpha) => [...displayRGB(getComputedStyle(css).color),alpha];
         function schedule() {
-            if (frame===null) frame=requestAnimationFrame(draw);
+            if (!disposed && frame===null) frame=requestAnimationFrame(draw);
         }
         function fraction(now) {
             if (journey) return journey.phase;
@@ -3000,7 +3028,8 @@
             status.addEventListener('assembly-progress',repaint,{signal});
             document.addEventListener('visibilitychange',resetClock,{signal});
             reduced.addEventListener('change',resetClock,{signal});
-            return success=>{
+            finishIntroduction=success=>{
+                if (events.signal.aborted) return;
                 events.abort();
                 if (drag && stage.hasPointerCapture(drag.id)) stage.releasePointerCapture(drag.id);
                 drag=null;
@@ -3015,6 +3044,7 @@
                 frame=null;
                 dirty=true;
             };
+            return finishIntroduction;
         }
         function assemble(now) {
             if (document.hidden || gl.isContextLost() || !surface.clientWidth || !surface.clientHeight) return;
@@ -3055,6 +3085,7 @@
 
         function draw(now) {
             frame=null;
+            if (disposed) return;
             if (introduction) return assemble(now);
             if (!region.clientWidth || !region.clientHeight || !dialog.open || document.hidden || !lastLayout || gl.isContextLost()) {
                 lastDraw=lastFrame=lastRigAt=0;
@@ -3358,7 +3389,7 @@
                 schedule();
             });
         }
-        bindRotation(region);
+        bindRotation(region,rendererEvents.signal);
 
         function load(nodes,total,options={}) {
             const unit=options.unit>0 ? options.unit : 1e7;
@@ -3664,6 +3695,7 @@
                 return true;
             },
             run(active) {
+                if (disposed) return;
                 if (running!==active) lastDraw=lastFrame=lastRigAt=0;
                 running=active;
                 if (!active) changed=0;
@@ -3738,26 +3770,113 @@
                 dirty=true;
                 schedule();
                 return () => { if (poseCallback===callback) poseCallback=null; };
+            },
+            dispose() {
+                if (disposed) return;
+                finishIntroduction?.(false);
+                disposed=true;
+                running=false;
+                rendererEvents.abort();
+                if (drag && region.hasPointerCapture(drag.id)) region.releasePointerCapture(drag.id);
+                drag=null;
+                poseCallback=channelState=null;
+                viewportObserver.disconnect();
+                if (frame!==null) cancelAnimationFrame(frame);
+                frame=null;
+                renderYear?.dispose?.();
+                gl.deleteBuffer(buffer);
+                gl.deleteProgram(program);
             }
         };
     }
 
 
 
-    let releaseView, renderer;
+    let releaseView, renderer, rendererFeedback;
+    const rendererOwner=createRendererLifecycle();
+    const gpuSurface=get('[data-cortex]');
+    function requestRenderer(surface,weekday,region) {
+        const attempt=rendererOwner.load(signal=>brainRenderer(surface,weekday,region,signal));
+        renderer=attempt;
+        root.dataset.rendererState=rendererOwner.state;
+        attempt.then(()=>{ root.dataset.rendererState=rendererOwner.state; });
+        return attempt;
+    }
+    function resetRenderer(state='idle') {
+        rendererOwner.reset(state);
+        renderer=null;
+        root.dataset.rendererState=rendererOwner.state;
+    }
+    gpuSurface.addEventListener('webglcontextlost',event=>{
+        event.preventDefault();
+        resetRenderer('lost');
+        rendererFeedback?.('lost');
+    });
+    gpuSurface.addEventListener('webglcontextrestored',()=>{
+        resetRenderer();
+        rendererFeedback?.('restored');
+    });
+    window.addEventListener('pagehide',event=>{
+        if (event.persisted) return;
+        releaseView?.();
+        rendererOwner.dispose();
+    });
     function usagePeriod(data) {
-        if (!data || !valid(data.tokens) || (!valid(data.hours) && !(standalone && data.hours === null)) || !data.days || !data.roles) return;
-        const dates = Object.keys(data.days).sort();
-        if (dates.length !== 365 || dates.at(-1) !== data.date) return;
-        const end = epoch(data.date);
-        const first = epoch(dates[0]);
-        if (!Number.isFinite(first) || !Number.isFinite(end) || (end - first) / dayMs >= 365) return;
+        return usageBounds(data,standalone);
+    }
 
-        return {dates,first,end};
+    function renderHealth(data) {
+        if (!standalone) return;
+        const health=activityStatus(data,demoAssembly);
+        const stamp=health.scannedAt ? new Date(health.scannedAt) : null;
+        const scan=demoAssembly ? 'Synthetic activity · no local files read.' : stamp ?
+            'Last scan · '+new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'}).format(stamp) :
+            'Scan time unavailable. Reload to read the current files.';
+        const badge=get('[data-data-status]');
+        if (badge) {
+            badge.hidden=false;
+            badge.textContent=health.label+(stamp ? ' · '+new Intl.DateTimeFormat(locale,{hour:'2-digit',minute:'2-digit'}).format(stamp) : '');
+            badge.title=health.label+' · '+scan;
+            badge.setAttribute('aria-label',health.label+'. '+scan+' Open source status.');
+            badge.toggleAttribute('data-incomplete',health.incomplete || health.attention);
+        }
+        for (const field of document.querySelectorAll('[data-scan-stamp]')) field.textContent=scan;
+        const build=get('[data-build-info]');
+        if (build) { build.hidden=!health.version; build.textContent=health.version ? 'TokenCortex '+health.version : ''; }
+        const pricing=get('[data-pricing-info]');
+        const rateDate=window.codexPricingMetadata?.checkedAt;
+        if (pricing) {
+            pricing.hidden=!rateDate;
+            pricing.textContent=rateDate ? 'Bundled API rates · '+rateDate+' · USD, short context. Actual charges can differ.' : '';
+        }
+        for (const reload of all('[data-reload]')) reload.textContent=demoAssembly ? 'Reload demo' : 'Rescan local activity';
+        for (const holder of document.querySelectorAll('[data-diagnostics]')) {
+            holder.hidden=!health.sources.length;
+            const list=document.createElement('dl');
+            for (const source of health.sources) {
+                const row=document.createElement('div'), title=document.createElement('dt'), description=document.createElement('dd');
+                row.dataset.sourceStatus=source.status;
+                row.dataset.sourceId=source.id;
+                title.textContent=source.label+' · '+source.description;
+                const details=[];
+                if (source.files!==null) details.push(number.format(source.files)+' files checked');
+                if (source.roots!==null) details.push(number.format(source.roots)+' '+(source.roots===1?'location':'locations'));
+                description.textContent=details.join(' · ');
+                for (const issue of source.diagnostics) {
+                    const line=document.createElement('div');
+                    line.textContent=issue.label+': '+number.format(issue.count);
+                    description.append(line);
+                }
+                row.append(title,description);
+                list.append(row);
+            }
+            holder.replaceChildren(list);
+        }
     }
 
     function render(data,retained={},bounds=usagePeriod(data)) {
         if (!bounds) return;
+        renderHealth(data);
         const {dates,first,end}=bounds;
         // Source changes keep the live GPU surface. Release only bindings which outlive
         // the replaced source labels (document, retained controls and observers).
@@ -5033,6 +5152,23 @@
             const unit=pathUnit(whole ? context.tokens : periodVolume,true,pathBudget());
             presentScene(projectScene(nodes,rolePreview ?? focused,unit));
         }
+        function showRendererStatus(state) {
+            const notice=get('[data-renderer-status]');
+            if (!notice) return;
+            notice.hidden=state==='ready';
+            const message=state==='loading' ? 'Loading 3D… Figures remain available.' : state==='lost' ?
+                'Graphics paused. Figures remain available while 3D recovers.' : '3D is unavailable. Figures remain available.';
+            text(get('[data-renderer-message]'),message);
+            get('[data-retry-renderer]').disabled=state==='loading';
+        }
+        function rendererFallback(state) {
+            dialog.classList.remove('has-year-mesh','is-year-return');
+            cortex.inert=false;
+            space.classList.add('is-fallback');
+            get('[data-fallback]').hidden=false;
+            get('[data-cluster]').hidden=true;
+            showRendererStatus(state);
+        }
         function presentScene(scene) {
             projection=scene;
             const top=[...scene.items].sort((a,b)=>b.value-a.value).slice(0,5);
@@ -5070,21 +5206,27 @@
                 brain?.year(null,null,view==='brain');
             }
             if ((!annual && !['brain','details','lens','tools','project'].includes(view)) || !visible()) { brain?.run(false); return; }
+            if (!brain && ['failed','lost','disposed'].includes(rendererOwner.state)) {
+                rendererFallback(rendererOwner.state);
+                return;
+            }
             if (!brain && !loading) {
                 loading=true;
-                renderer??=brainRenderer(surface,weekday,cortex).catch(() => null);
-                renderer.then(result => {
-                    if (signal.aborted) return;
+                showRendererStatus('loading');
+                const attempt=requestRenderer(surface,weekday,cortex);
+                attempt.then(result => {
+                    if (signal.aborted || renderer!==attempt) return;
+                    loading=false;
                     brain=result;
                     if (result) {
+                        space.classList.remove('is-fallback');
+                        get('[data-fallback]').hidden=true;
+                        showRendererStatus('ready');
                         brain.rebind(weekday);
                         brain.onPose(followPose,channelState);
+                        markMotion();
                     }
-                    else {
-                        space.classList.add('is-fallback');
-                        get('[data-fallback]').hidden=false;
-                        get('[data-cluster]').hidden=true;
-                    }
+                    else rendererFallback(rendererOwner.state);
                     if (visible()) paint();
                 });
             }
@@ -6238,6 +6380,8 @@
             text(badge,String(filterCount));
             filterTrigger.setAttribute('aria-label',filterTrigger.querySelector('span').textContent+(hasFocus?' · '+filterCount:''));
             get('[data-selection-label]').hidden=!hasFocus;
+            get('[data-kpi-scope="tokens"]').hidden=hasFocus;
+            for (const key of ['input','output']) text(get('[data-kpi-scope="'+key+'"]'),hasFocus?'Selection':'All projects');
             get('.usage-quantities').classList.toggle('has-filter',hasFocus);
             for (const key of ['hours','turns']) {
                 const el=get('[data-metric="'+key+'"]');
@@ -7273,18 +7417,19 @@
             theme.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme-mode']});
             signal.addEventListener('abort',()=>theme.disconnect(),{once:true});
         }
-        listen(get('[data-cortex]'),'webglcontextlost',event=>{
-            event.preventDefault();
-            renderer=null;
-            brain?.run(false);
-            dialog.classList.remove('has-year-mesh','is-year-return');
-            cortex.inert=false;
-            space.classList.add('is-fallback');
-            get('[data-fallback]').hidden=false;
+        function rendererChanged(state) {
             brain=null;
+            loading=false;
             stop();
+            if (state==='lost') rendererFallback('lost');
+            else showRendererStatus('loading');
             markMotion();
-            paint();
+            if (visible()) paint();
+        }
+        rendererFeedback=rendererChanged;
+        if (get('[data-retry-renderer]')) listen(get('[data-retry-renderer]'),'click',()=>{
+            resetRenderer();
+            rendererChanged('retry');
         });
         if (brain) {
             brain.rebind(weekday);
@@ -7399,9 +7544,9 @@
             trendUnit=null;
             series='daily';
             rateIndex=0;
-            toolProvider=toolProviders[0];
-            toolFamily='';
-            inspectedTool=null;
+            // Reset the controls and their data together. Assigning only the
+            // selection variables leaves a stale provider/facet on screen.
+            if (toolProviders.length) setToolProvider(toolProviders[0]);
             get('[data-table]').scrollTop=0;
             brain?.reset();
             showRate();
@@ -7429,6 +7574,7 @@
                 home.removeAttribute('aria-busy');
             }
         });
+        if (standalone) listen(get('[data-data-status]'),'click',()=>panel('profile'));
         listen(opener,'click',()=>open());
         const command = get('[data-command]');
         command?.querySelector('button').addEventListener('click',async () => {
@@ -7512,6 +7658,7 @@
         releaseView=()=>{
             stop();
             lifetime.abort();
+            if (rendererFeedback===rendererChanged) rendererFeedback=null;
             cancelAnimationFrame(layoutFrame);
             cancelAnimationFrame(animateFrame);
             cancelAnimationFrame(cursorFrame);
@@ -7531,12 +7678,15 @@
         return true;
     }
 
-    function unavailable(selector) {
+    function unavailable(selector,data=null) {
         if (!standalone) return;
+        renderHealth(data);
         const status = document.querySelector('[data-status]');
         status.hidden = false;
         status.querySelector('[data-pending]').hidden = true;
+        for (const message of status.querySelectorAll('[data-empty],[data-failed]')) message.hidden=true;
         status.querySelector(selector).hidden = false;
+        status.querySelector('[data-load-diagnostics]').hidden=false;
         root.hidden = true;
     }
 
@@ -7575,7 +7725,7 @@
         let done=false, finish, preview;
         function show() {
             stage.append(surface);
-            renderer=brainRenderer(surface,0,region).catch(()=>null);
+            renderer=requestRenderer(surface,0,region);
             return renderer.then(brain=>{
                 if (done) return;
                 if (!brain) { stage.hidden=true; return; }
@@ -7658,6 +7808,9 @@
         event.preventDefault();
         switchSource(link);
     });
+    if (standalone) document.addEventListener('click',event=>{
+        if (event.target.closest('[data-reload]')) location.reload();
+    });
     fetch(root.dataset.source || 'usage.json', {
         cache:'no-store',
         credentials:'omit', referrerPolicy:'no-referrer', redirect:'error',
@@ -7668,7 +7821,7 @@
     }).then(async data => {
         const period=usagePeriod(data);
         await finishAssembly?.(!!period);
-        if (!period) return unavailable(data === null ? '[data-empty]' : '[data-failed]');
+        if (!period) return unavailable(data === null || data?.unavailable && !activityStatus(data).failed ? '[data-empty]' : '[data-failed]',data);
         activeSource=data?.source;
         if (standalone && data?.source) root.dispatchEvent(new CustomEvent('usage-source',{detail:data}));
         render(data,{},period);

@@ -9,12 +9,13 @@ const output = process.argv[2];
 if (!output || process.argv.length !== 3) throw new Error('Usage: node scripts/build-demo.mjs <new-directory>');
 const source = path => new URL('../' + path, import.meta.url);
 const assets = [
-    'mark.svg', 'local.css', 'codex-usage.css', 'codex-pricing.js', 'codex-usage.js',
+    'mark.svg', 'local.css', 'codex-usage.css', 'codex-pricing.js', 'codex-usage.js', 'dashboard-core.mjs',
     'progress.js', 'brain.points.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf', 'Inter-LICENSE.txt'
 ];
 const github = 'https://github.com/fdwind1991/TokenCortex';
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";
-const data = demoUsage();
+const {version} = JSON.parse(await readFile(source('package.json'), 'utf8'));
+const data = {...demoUsage(), schemaVersion:1, version};
 let html = await readFile(source('public/index.html'), 'utf8');
 html = demoPage(html, github);
 html = html.replace('<title>TokenCortex · Demo</title>', `<meta http-equiv="Content-Security-Policy" content="${policy}">

@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { demoUsage } from '../lib/demo.mjs';
 
+const {version} = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+
 test('Pages exports only the built-in demo and shared public assets into a fresh directory', async t => {
     const cwd = await mkdtemp(join(tmpdir(), 'tc-pages-'));
     t.after(() => rm(cwd, { force:true, recursive:true }));
@@ -18,11 +20,11 @@ test('Pages exports only the built-in demo and shared public assets into a fresh
     build();
     const site = join(cwd,'site');
     const files = ['.nojekyll', 'LICENSE', 'THIRD_PARTY.md', 'index.html', 'usage.json'];
-    const assets = ['codex-pricing.js', 'codex-usage.js', 'codex-usage.css', 'local.css', 'mark.svg',
+    const assets = ['codex-pricing.js', 'codex-usage.js', 'dashboard-core.mjs', 'codex-usage.css', 'local.css', 'mark.svg',
         'progress.js', 'brain.points.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf', 'Inter-LICENSE.txt'];
     assert.deepEqual((await readdir(site)).sort(), [...files, ...assets].sort());
     for (const asset of assets) assert.deepEqual(await readFile(join(site,asset)), await readFile(new URL('../public/'+asset,import.meta.url)));
-    assert.deepEqual(JSON.parse(await readFile(join(site,'usage.json'),'utf8')), JSON.parse(JSON.stringify(demoUsage())));
+    assert.deepEqual(JSON.parse(await readFile(join(site,'usage.json'),'utf8')), JSON.parse(JSON.stringify({...demoUsage(), schemaVersion:1, version})));
     const html = await readFile(join(site,'index.html'),'utf8');
     assert.match(html, /data-hosted-demo/);
     assert.match(html, /annual token total and mix reflect aggregate usage/);

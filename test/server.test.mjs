@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { serve } from '../lib/server.mjs';
 import { demoUsage } from '../lib/demo.mjs';
+
+const {version} = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 
 function get(url, headers = {}) {
     return new Promise((resolve, reject) => {
@@ -65,8 +68,8 @@ test('busy port falls back, demo includes all assets and closes', async t => {
     assert.match(page, /TokenCortex · Demo/);
     assert.match(page, /github:fdwind1991\/TokenCortex --data/);
     const data = await (await fetch(second.url + 'usage.json')).json();
-    assert.deepEqual(data, demoUsage());
-    for (const asset of ['mark.svg', 'local.css', 'progress.js', 'codex-usage.css', 'codex-usage.js', 'codex-pricing.js',
+    assert.deepEqual(data, {...demoUsage(), schemaVersion:1, version});
+    for (const asset of ['mark.svg', 'local.css', 'progress.js', 'codex-usage.css', 'codex-usage.js', 'dashboard-core.mjs', 'codex-pricing.js',
         'Inter-Bold.ttf', 'Inter-Regular.ttf', 'brain.points.json']) {
         assert.equal(await get(second.url + asset), 200);
     }
@@ -154,4 +157,54 @@ test('a saved combined view can reopen when only one chosen provider is still pr
     t.after(app.close);
     assert.deepEqual(await (await fetch(app.url+'usage-all.json')).json(),single);
     assert.equal(await (await fetch(app.url+'usage-ollama.json')).json(),null);
+});
+
+const diagnostics = (parseErrors = 0) => ({parseErrors, readErrors:0, oversizedRecords:0,
+    unsupportedCompression:0, changedFiles:0, discoveryErrors:0});
+
+test('scan metadata preserves failed providers beside healthy data and on source switches', async t => {
+    const date = '2026-12-14';
+    const sources = [
+        {id:'codex', roots:1, files:1, tokens:22, partial:false, date, status:'ready', diagnostics:diagnostics()},
+        {id:'claude', roots:1, files:1, tokens:null, partial:true, date:null, status:'error', diagnostics:diagnostics(1)}
+    ];
+    let calls = 0;
+    const app = await serve({loadSources:() => {
+        calls++;
+        return {schemaVersion:1, sources, data:{codex:{source:'codex', date, tokens:22, partial:false,
+            days:{[date]:{tokens:22, models:{common:[10,5,6,1,0,0]}}}}}};
+    }});
+    t.after(app.close);
+    const read = async key => (await fetch(app.url + key)).json();
+    const all = await read('usage-all.json');
+    assert.equal(all.tokens,22);
+    assert.equal(all.partial,true);
+    assert.equal(all.version,version);
+    assert.equal(all.schemaVersion,1);
+    assert.equal(new Date(all.scannedAt).toISOString(),all.scannedAt);
+    assert.deepEqual(all.sources,sources);
+    const failed = await read('usage-claude.json?current');
+    assert.deepEqual(failed,{source:'claude', schemaVersion:1, version, scannedAt:all.scannedAt, sources, unavailable:true});
+    const codex = await read('usage-codex.json?current');
+    assert.equal(codex.tokens,22);
+    assert.equal(codex.partial,false);
+    assert.equal(codex.scannedAt,all.scannedAt);
+    assert.deepEqual(codex.sources,sources);
+    assert.equal(calls,1);
+    await read('usage-all.json');
+    assert.equal(calls,2);
+});
+
+test('an entirely unusable scan exposes diagnostic counts without inventing zero tokens', async t => {
+    const sources = [{id:'claude', roots:1, files:1, tokens:null, partial:true, date:null,
+        status:'error', diagnostics:diagnostics(2)}];
+    const app = await serve({loadSources:() => ({schemaVersion:1, sources, data:{}})});
+    t.after(app.close);
+    const data = await (await fetch(app.url+'usage-all.json')).json();
+    assert.equal(data.unavailable,true);
+    assert.equal(data.source,'all');
+    assert.equal(data.version,version);
+    assert.deepEqual(data.sources,sources);
+    assert.equal('tokens' in data,false);
+    assert.equal('days' in data,false);
 });

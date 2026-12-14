@@ -5,13 +5,14 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { locations } from '../lib/sources.mjs';
-import { combinedUsage, readSources, readUsage } from '../lib/usage.mjs';
+import { combinedUsage, readSources, readSourceSnapshot, readUsage } from '../lib/usage.mjs';
 
 const STAMP = new Date(2026,8,20,12).toISOString();
 const DAY = '2026-09-20';
 const PRIOR_DAY = '2026-09-19';
 const SECRET = 'FIXTURE-NOT-FOR-OUTPUT';
 const encode = rows => rows.map(row=>JSON.stringify(row)+'\n').join('');
+const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
 
 async function temporary(t) {
     const dir = await realpath(await mkdtemp(join(tmpdir(),'tokencortex-source-fixture-')));
@@ -83,9 +84,9 @@ test('readSources combines Codex roots and verified archive links without adding
     const archived=await make(dir,'relocated-archive');
     const alias=await make(dir,'alias-home');
     const second=await make(dir,'second','sessions');
-    await symlink(active,join(primary,'sessions'),'dir');
-    await symlink(archived,join(primary,'archived_sessions'),'dir');
-    await symlink(active,join(alias,'sessions'),'dir');
+    await symlink(active,join(primary,'sessions'),directoryLinkType);
+    await symlink(archived,join(primary,'archived_sessions'),directoryLinkType);
+    await symlink(active,join(alias,'sessions'),directoryLinkType);
     await write(active,'arbitrary-rollout.jsonl',codex('private-session-A',11));
     await write(archived,'active-session-copy.jsonl.gz',codex('private-session-A',11));
     await write(archived,'reimport-with-different-meta-id.jsonl',codex('private-session-import',11));
@@ -93,8 +94,7 @@ test('readSources combines Codex roots and verified archive links without adding
     await write(second,'second-path.jsonl',codex('private-session-C',23,3));
     const outside=await make(dir,'outside');
     await write(outside,'broken-boundary.jsonl',codex('excluded-private-id',9999,6));
-    await symlink(outside,join(active,'linked-child'),'dir');
-    await symlink(join(outside,'broken-boundary.jsonl'),join(active,'linked-file.jsonl'));
+    await symlink(outside,join(active,'linked-child'),directoryLinkType);
     const auto=await make(dir,'auto-home','.codex','sessions');
     await write(auto,'not-selected.jsonl',codex('automatic-store-id',762,9));
     const privateClaude=await make(dir,'auto-home','.claude','projects');
@@ -121,6 +121,18 @@ test('readSources combines Codex roots and verified archive links without adding
     for(const text of [dir,SECRET,'private-session-A','private-session-B','private-session-C','private-session-import','excluded-private-id']) {
         assert.ok(!JSON.stringify(result).includes(text));
     }
+    await t.test('file links cannot import activity from outside the configured stores',async t=>{
+        try {
+            await symlink(join(outside,'broken-boundary.jsonl'),join(active,'linked-file.jsonl'),'file');
+        } catch (error) {
+            if (!['EPERM','EACCES','ENOTSUP'].includes(error.code)) throw error;
+            t.skip(`File symlinks unavailable (${error.code}); this file-link boundary check was not verified.`);
+            return;
+        }
+        const linked=await readSources(roots);
+        assert.equal(linked.codex.tokens,53);
+        assert.deepEqual(linked,result);
+    });
 });
 
 test('Codex, Claude Code and Ollama remain separate even with coincident timestamps or duplicate exports',async t=>{
@@ -174,7 +186,79 @@ test('known supplier with no data stays absent and its diagnostic measurement is
     const result=await readSources(roots);
     assert.deepEqual(Object.keys(result),['claude']);
     const missing=result.claude.sources.find(row=>row.id==='ollama');
-    assert.deepEqual(missing,{id:'ollama',roots:0,files:0,tokens:null,partial:false,date:null});
+    assert.deepEqual(missing,{id:'ollama',roots:0,files:0,tokens:null,partial:false,date:null,status:'not_found',
+        diagnostics:{parseErrors:0,readErrors:0,oversizedRecords:0,unsupportedCompression:0,changedFiles:0,discoveryErrors:0}});
+});
+
+test('scan snapshots retain failed and empty source diagnostics without usable datasets, including cache hits',async t=>{
+    const root=await temporary(t);
+    const codexDirectory=await make(root,'codex','sessions');
+    const claudeDirectory=await make(root,'claude','projects');
+    const ollamaDirectory=await make(root,'ollama');
+    await writeFile(join(claudeDirectory,'broken.jsonl'),'{{"usage":'+SECRET+'\n');
+    await writeFile(join(ollamaDirectory,'responses.jsonl.gz'),SECRET);
+    const roots={codex:[codexDirectory],claude:[claudeDirectory],ollama:[ollamaDirectory]};
+    const empty=await readSourceSnapshot(roots);
+    assert.equal(empty.schemaVersion,1);
+    assert.deepEqual(empty.data,{});
+    assert.deepEqual(empty.sources.map(({id,status,files,partial})=>({id,status,files,partial})),[
+        {id:'codex',status:'empty',files:0,partial:false},
+        {id:'claude',status:'error',files:1,partial:true},
+        {id:'ollama',status:'error',files:1,partial:true},
+    ]);
+    assert.equal(empty.sources[1].diagnostics.parseErrors,1);
+    assert.equal(empty.sources[2].diagnostics.readErrors,1);
+    assert.deepEqual(await readSourceSnapshot(roots),empty);
+    assert.deepEqual(await readSources(roots),{});
+
+    await write(codexDirectory,'healthy.jsonl',codex('healthy-session',100));
+    const mixed=await readSourceSnapshot(roots);
+    assert.equal(mixed.data.codex.tokens,100);
+    assert.equal(mixed.sources[0].status,'ready');
+    assert.equal(mixed.sources[1].status,'error');
+    assert.equal(mixed.sources[1].diagnostics.parseErrors,1);
+    assert.deepEqual(mixed.data.codex.sources,mixed.sources);
+    assert.equal(mixed.data.codex.partial,false);
+    const missing=await readSourceSnapshot({codex:[join(root,'does-not-exist')]});
+    assert.equal(missing.sources[0].status,'not_found');
+    assert.equal(missing.sources[0].partial,false);
+    for (const text of [root,SECRET,'healthy-session','broken.jsonl','responses.jsonl.gz'])
+        assert.ok(!JSON.stringify([empty,mixed,missing]).includes(text));
+});
+
+test('hosted Git transports share a project identity without merging hosts, owners, ports or ambiguous SSH users',async t=>{
+    const root=await temporary(t);
+    const directory=await make(root,'sessions');
+    const remotes=[
+        'https://private-user:private-password@EXAMPLE.invalid/team/TokenCortex.git?token=private#main',
+        'git@example.invalid:team/TokenCortex.git',
+        'ssh://git@example.invalid:22/team/TokenCortex.git',
+        'https://example.invalid:443/team/TokenCortex/',
+        'https://another.invalid/team/TokenCortex.git',
+        'https://example.invalid/another-team/TokenCortex.git',
+        'https://example.invalid:8443/team/TokenCortex.git',
+        'ssh://git@example.invalid:8443/team/TokenCortex.git',
+        'ssh://another-user@example.invalid/team/TokenCortex.git',
+        'https://example.invalid/team/tokencortex.git',
+    ];
+    for (const [index,remote] of remotes.entries()) {
+        const records=codex('transport-'+index,index+1,index);
+        records[0].payload.cwd='/private/clone-'+index;
+        records[0].payload.git={repository_url:remote};
+        await write(directory,index+'.jsonl',records);
+    }
+    const roots={codex:[directory]};
+    const named=(await readSources(roots,undefined,{projectNames:true})).codex;
+    const anonymous=(await readSources(roots)).codex;
+    assert.equal(named.tokens,55);
+    assert.equal(Object.keys(named.projectContext).length,7);
+    const projects=Object.values(named.days[DAY].projects);
+    assert.equal(named.days[DAY].projects.p01['gpt-6.2-sol'][0],10);
+    assert.deepEqual(projects.map(row=>row['gpt-6.2-sol'][0]).sort((a,b)=>a-b),[5,6,7,8,9,10,10]);
+    assert.deepEqual(named.days,anonymous.days);
+    assert.ok(Object.values(anonymous.projectContext).every(value=>!Object.hasOwn(value,'name')));
+    for (const text of [...remotes,'EXAMPLE.invalid','example.invalid','team','private-user','private-password','private/clone-'])
+        assert.ok(!JSON.stringify([named,anonymous]).includes(text));
 });
 
 test('default discovery includes named homes and profile roots only for Codex', async t => {

@@ -17,6 +17,7 @@ const count = ({total, input, read = 0, output = 0, reasoning = 0, write = 0, ho
         reasoning_output_tokens:reasoning,cache_write_input_tokens:write}}},hour);
 const serialize = rows => rows.map(row=>JSON.stringify(row)+'\n').join('');
 const DAY = '2024-01-09';
+const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
 
 async function fixture(t) {
     const home = await realpath(await mkdtemp(join(tmpdir(),'tokencortex-synthetic-')));
@@ -295,6 +296,31 @@ test('deduplicates archive copies by session and duplicated imports by exact evi
     assert.equal(result.days[DAY].turns,null);
 });
 
+test('reads valid exported Codex records when their type follows lengthy metadata',async t=>{
+    const home=await fixture(t);
+    await logfile(home,'sessions/regular.jsonl',[
+        meta('regular',{source:'cli',cwd:'/synthetic/regular'}),model('gpt-5.5'),count({total:100,input:100}),
+    ]);
+    const records=[
+        meta('exported',{source:'cli',cwd:'/synthetic/exported'}),
+        event('task_started',{turn_id:'exported-turn'}),
+        model('gpt-5.5','exported-turn'),
+        count({total:200,input:200,turn:'exported-turn'}),
+        event('task_complete',{turn_id:'exported-turn',duration_ms:1000}),
+        {type:'response_item',timestamp:at(),payload:{type:'function_call',name:'functions.exec_command',call_id:'exported-call'}},
+    ];
+    await logfile(home,'sessions/exported.jsonl',records.map(row=>({
+        export_metadata:'synthetic metadata '.repeat(60),...row,
+    })));
+    const result=await readUsage(home);
+    assert.equal(result.tokens,300);
+    assert.equal(result.partial,false);
+    assert.equal(result.days[DAY].tokens,300);
+    assert.equal(result.days[DAY].turns,1);
+    assert.equal(result.days[DAY].hours,1000/3600000);
+    assert.deepEqual(result.tools.totals,{Terminal:1});
+});
+
 test('records only measured reasoning with a verified effort tied to that Codex turn', async t=>{
     const home = await fixture(t);
     const context = (turn_id,hour,fields) => ({
@@ -544,16 +570,27 @@ test('follows configured top roots but does not follow descendant links', async 
     const sessionRoot=join(fixtureRoot,'moved-sessions');
     const archiveRoot=join(fixtureRoot,'moved-archives');
     for (const dir of [actual,sessionRoot,archiveRoot]) await mkdir(dir);
-    await symlink(actual,local,'dir');
-    await symlink(sessionRoot,join(actual,'sessions'),'dir');
-    await symlink(archiveRoot,join(actual,'archived_sessions'),'dir');
+    await symlink(actual,local,directoryLinkType);
+    await symlink(sessionRoot,join(actual,'sessions'),directoryLinkType);
+    await symlink(archiveRoot,join(actual,'archived_sessions'),directoryLinkType);
     await logfile(fixtureRoot,'outside.jsonl',[meta('blocked'),count({total:999,input:999})]);
-    await symlink(join(fixtureRoot,'outside.jsonl'),join(sessionRoot,'blocked.jsonl'));
-    await symlink(fixtureRoot,join(sessionRoot,'blocked-folder'),'dir');
+    await symlink(fixtureRoot,join(sessionRoot,'blocked-folder'),directoryLinkType);
     await logfile(sessionRoot,'found.jsonl',[meta('found'),count({total:2,input:2})]);
     await logfile(archiveRoot,'archive.jsonl',[meta('archive'),count({total:3,input:3})]);
     const result=await readUsage(local);
     assert.equal(result.tokens,5);
+    await t.test('file links cannot import activity from outside the resolved stores',async t=>{
+        try {
+            await symlink(join(fixtureRoot,'outside.jsonl'),join(sessionRoot,'blocked.jsonl'),'file');
+        } catch (error) {
+            if (!['EPERM','EACCES','ENOTSUP'].includes(error.code)) throw error;
+            t.skip(`File symlinks unavailable (${error.code}); this file-link boundary check was not verified.`);
+            return;
+        }
+        const linked=await readUsage(local);
+        assert.equal(linked.tokens,5);
+        assert.deepEqual(linked,result);
+    });
 });
 
 test('rescans updated or removed files, preserves measured zero, and leaves disk unchanged', async t=>{

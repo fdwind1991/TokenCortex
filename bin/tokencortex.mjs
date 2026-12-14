@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { serve } from '../lib/server.mjs';
 import { locations } from '../lib/sources.mjs';
-import { readSources } from '../lib/usage.mjs';
+import { readSourceSnapshot } from '../lib/usage.mjs';
 import { demoUsage } from '../lib/demo.mjs';
 
 const help = `TokenCortex · explore Codex, Claude Code and Ollama activity on this computer
@@ -18,6 +19,7 @@ const help = `TokenCortex · explore Codex, Claude Code and Ollama activity on t
   --anonymous    Hide local project names for screen sharing
   --no-open      Print the URL without opening a browser
   --port <port>  Prefer this port (default: automatically assigned)
+  --version, -v  Print the installed release version
   --help, -h     Print this help
 
 Without flags, scan known locations including CODEX_HOME, ~/.codex,
@@ -39,6 +41,7 @@ function openBrowser(url) {
 async function start() {
   const { values } = parseArgs({ options: {
     help: { type: 'boolean', short: 'h' },
+    version: { type: 'boolean', short: 'v' },
     anonymous: { type: 'boolean' },
     demo: { type: 'boolean' },
     'no-open': { type: 'boolean' },
@@ -49,6 +52,8 @@ async function start() {
     port: { type: 'string' }
   } });
   if (values.help) return console.log(help);
+  const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  if (values.version) return console.log(version);
   const port = Number(values.port ?? 0);
   if (values.port !== undefined && (!/^\d+$/.test(values.port) || port < 1 || port > 65535))
     throw new Error('Choose a port between 1 and 65535.');
@@ -59,8 +64,8 @@ async function start() {
   const roots = values.demo ? null : locations(values);
   const server = await serve({ port, demo: values.demo, load: values.demo ? demoUsage : undefined,
     loadSources: values.demo ? undefined : async report => {
-      const results = await readSources(roots,report,{projectNames:!values.anonymous});
-      if (!Object.keys(results).length) console.warn('No usable activity. Check --help for locations or try --demo.');
+      const results = await readSourceSnapshot(roots,report,{projectNames:!values.anonymous});
+      if (!Object.keys(results.data).length) console.warn('No usable activity. Check --help for locations or try --demo.');
       return results;
     }
   });
@@ -71,7 +76,7 @@ async function start() {
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   if (port && Number(new URL(server.url).port) !== port) console.warn('Port already in use. Selected a free port.');
-  console.log('TokenCortex · ' + (values.demo ? 'DEMO / synthetic activity' : 'local discovery (' + Object.keys(roots).join(', ') + ')'));
+  console.log('TokenCortex ' + version + ' · ' + (values.demo ? 'DEMO / synthetic activity' : 'local discovery (' + Object.keys(roots).join(', ') + ')'));
   console.log(server.url);
   console.log('Keep this URL private. Reload to rescan. Press Ctrl+C to stop.');
   if (!values['no-open']) openBrowser(server.url);
