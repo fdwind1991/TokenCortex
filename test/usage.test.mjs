@@ -213,3 +213,58 @@ test('one untimed task prevents a partial day from implying a complete hourly ra
     assert.equal(result.days[DAY].hours,null);
     assert.equal(result.partial,true);
 });
+
+test('counts distinct observed calls separately from winning token files, replies and tool-only chunks', async t=>{
+    const home=await fixture(t);
+    const call=(id,name,hour=0)=>({type:'response_item',timestamp:at(hour),
+        payload:{type:'function_call',name,call_id:id,arguments:'SENSITIVE_ARGUMENT'}});
+    const rows=[meta('tool-parent'),call('a','exec_command'),count({total:120,input:110,output:10})];
+    await logfile(home,'sessions/A.jsonl',rows);
+    await logfile(home,'archived_sessions/B.jsonl',[...rows,call('b','view_image'),
+        {type:'response_item',timestamp:at(),payload:{type:'function_call_output',call_id:'b',output:'SENSITIVE_RESULT'}}]);
+    await logfile(home,'sessions/C.jsonl',[meta('different'),call('c','exec_command',-24)]);
+    const before=await readUsage(home);
+    assert.deepEqual(before.tools.totals,{'Terminal':2,'View image':1});
+    assert.deepEqual(before.tools.days[DAY],{'Terminal':1,'View image':1});
+    assert.deepEqual(before.tools.days['2024-01-08'],{Terminal:1});
+    assert.doesNotMatch(JSON.stringify(before),/SENSITIVE|tool-parent/);
+    assert.equal(before.tokens,120);
+    assert.deepEqual(await readUsage(home),before);
+    await appendFile(join(home,'sessions/C.jsonl'),serialize([call('d','apply_patch')]));
+    const after=await readUsage(home);
+    assert.equal(after.tools.totals['Apply patch'],1);
+    assert.equal(after.tokens,120);
+});
+
+test('extends Codex calendar to the last accepted tool day and preserves older totals', async t=>{
+    const home=await fixture(t);
+    const call=(id,name,hour)=>({type:'response_item',timestamp:at(hour),
+        payload:{type:'function_call',name,call_id:id,arguments:'FIXTURE_ONLY'}});
+    await logfile(home,'sessions/recent.jsonl',[
+        meta('session-measured'),event('task_started',{turn_id:'work'}),
+        count({total:120,input:110,output:10}),event('task_complete',{turn_id:'work'},1),
+    ]);
+    await logfile(home,'sessions/old.jsonl',[
+        meta('session-old'),count({total:24,input:24,hour:-364*24}),
+        call('old-tool','view_image',-364*24),
+    ]);
+    await logfile(home,'sessions/tools.jsonl',[meta('session-tools'),call('last-tool','exec_command',48)]);
+    const before=await readUsage(home);
+    assert.equal(before.date,'2024-01-11');
+    assert.equal(Object.keys(before.days).length,365);
+    assert.ok(!Object.hasOwn(before.days,'2023-01-10'));
+    assert.equal(before.tokens,144);
+    assert.equal(before.hours,1);
+    assert.equal(before.days[DAY].turns,1);
+    assert.deepEqual(before.days[before.date],{tokens:null,hours:null,turns:null,models:{},projects:{},agents:{}});
+    assert.deepEqual(before.tools.totals,{Terminal:1,'View image':1});
+    assert.deepEqual(before.tools.days,{'2024-01-11':{Terminal:1}});
+
+    await logfile(home,'archived_sessions/replay.jsonl',[meta('session-copy'),call('last-tool','exec_command',72)]);
+    await logfile(home,'sessions/conflict.jsonl',[meta('session-conflict'),call('conflict-tool','exec_command',96)]);
+    await logfile(home,'archived_sessions/conflict.jsonl',[meta('session-conflict-copy'),call('conflict-tool','apply_patch',120)]);
+    const after=await readUsage(home);
+    assert.equal(after.date,before.date);
+    assert.deepEqual(after.days,before.days);
+    assert.deepEqual(after.tools,{...before.tools,partial:true});
+});

@@ -229,13 +229,6 @@
 [data-notice] { pointer-events:none; position:absolute; text-align:center; align-self:center; justify-self:center; background:var(--bg); font-size:.8rem }
 [data-notice]:not(:empty) { padding:.35rem .7rem }
 [data-wires] { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; transition:opacity .3s }
-[data-wires] g { transition:opacity .38s }
-[data-wires] path { stroke:currentColor; stroke-linecap:round; fill:none; transition:stroke-width .4s }
-[data-wires] path:first-child { opacity:.74 }
-[data-wires] path:last-child { stroke-dasharray:2.5 46.5 .55 50.45; animation:usage-travel 5s linear infinite;
-    stroke:color-mix(in srgb,currentColor 42%,light-dark(#31233d,white));
-    filter:drop-shadow(0 0 3px currentColor) }
-@keyframes usage-travel { to { stroke-dashoffset:-100 } }
 .usage-orbit {
     position:absolute; inset:4% auto 20% 0; width:17%; display:grid; grid-template-rows:auto minmax(0,1fr);
     z-index:2; transition:opacity .36s var(--ease),transform .5s var(--ease);
@@ -302,7 +295,6 @@
 .codex-usage dialog .usage-ticks p { font:inherit; font-size:.9em }
 .usage-ticks output { color:var(--ink) }
 .usage-ticks [data-rolling-note] { display:none }
-.usage-static [data-wires] path:last-child { opacity:0!important }
 .usage-space.is-fallback [data-cortex],.usage-space.is-fallback .usage-canvas-tools,.is-fallback #usage-tap { visibility:hidden }
 [data-fallback] { position:absolute; inset:10%; background:radial-gradient(ellipse at center,color-mix(in srgb,var(--ink) 18%,transparent),transparent 69%) }
 [data-fallback] svg { width:100%; height:100%; stroke:var(--ink); fill:none }
@@ -743,8 +735,6 @@ html:has([data-usage] dialog[open]),body:has([data-usage] dialog[open]) {
 @media (min-width:1350px) and (min-height:720px) {
     .codex-usage .usage-space .usage-orbit:is([data-orbit="0"],[data-orbit="1"]) { width:clamp(12rem,15.5vw,19rem) }
     .usage-space .usage-pin i { width:.58rem; height:.58rem }
-    .usage-space [data-wires] path:first-child { opacity:.82 }
-    .usage-space [data-wires] path:last-child { stroke-dasharray:1.8 31.7 .55 32.95 1.8 31.2; animation-duration:5.8s }
     .usage-space [data-wires] circle { stroke-width:1.6 }
 }
 .codex-usage dialog .usage-transport {
@@ -1581,10 +1571,6 @@ html:has([data-usage] dialog[open]),body:has([data-usage] dialog[open]) {
 .codex-usage dialog [data-command] [role=status] { color:var(--muted); font-size:.8rem }
 
 /* Follow only recorded intersections when brushing a label or moving keyboard focus. */
-.usage-space [data-wires] .is-distant { opacity:.105!important }
-.usage-space [data-wires] .is-traced { opacity:1!important }
-.usage-space [data-wires] .is-traced path:first-child { opacity:1 }
-.usage-space [data-wires] .is-traced path:last-child { filter:drop-shadow(0 0 4px currentColor) drop-shadow(0 0 2px currentColor) }
 .codex-usage dialog .usage-space .usage-pin.is-linked:not(.is-muted) span { color:var(--pin) }
 .usage-space .usage-pin.is-linked i { box-shadow:0 0 0 4px color-mix(in srgb,var(--pin) 24%,transparent),0 0 13px var(--pin) }
 @media (min-width:1350px) and (min-height:720px) {

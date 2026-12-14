@@ -29,8 +29,10 @@ root.addEventListener('usage-source', ({detail:data}) => {
     const note = data.usedTimings
         ? 'Includes partial server timings without model names. '
         : data.source === 'claude' ? 'Includes reported cache reads and writes. ' : '';
+    const sourceScope = data.sources.length > 1
+        ? ' Source totals are shown separately because the same request can appear in two sources.' : '';
     get('[data-source-note]').textContent = note + current.files + ' files checked in ' + current.roots +
-        (current.roots === 1 ? ' location.' : ' locations.') + ' Reload to rescan. Empty dates have no usable reading.';
+        (current.roots === 1 ? ' location.' : ' locations.') + ' Reload to rescan. Empty dates have no usable reading.' + sourceScope;
     for (const nav of root.querySelectorAll('[data-sources]')) {
         if (data.sources.length < 2) continue;
         const quick=nav.hasAttribute('data-quick');
@@ -48,10 +50,6 @@ root.addEventListener('usage-source', ({detail:data}) => {
             item.append(sources[id], amount);
             nav.append(item);
         }
-        if (quick) continue;
-        const why = document.createElement('small');
-        why.textContent = 'Local totals are shown separately because the same request can appear in two sources.';
-        nav.append(why);
     }
     if (data.source === 'codex') return;
     root.dataset.split = 'tokens';
@@ -73,3 +71,65 @@ root.addEventListener('usage-source', ({detail:data}) => {
         get('[data-extra="cache"]').parentElement.hidden = true;
     }
 });
+
+// Keep both groups accessible without moving focus into the date controls.
+let lens, lensSheet, lensJump, lensViews, lensCompare;
+let jumpToViews = false;
+const lensResize = new ResizeObserver(syncLensJump);
+const lensVisibility = new MutationObserver(syncLensJump);
+const lensReducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+function compareScrollTop() {
+    const offset = lensCompare.getBoundingClientRect().top - lens.getBoundingClientRect().top;
+    return Math.max(0, Math.min(lens.scrollHeight - lens.clientHeight, lens.scrollTop + offset));
+}
+
+function syncLensJump() {
+    if (!lensJump || !lens.isConnected) return;
+    const visible = !lens.closest('[hidden],[inert]') && lens.clientHeight > 0;
+    const target = visible ? compareScrollTop() : 0;
+    const show = target > 1 && lens.scrollHeight - lens.clientHeight > 1;
+    const moveFocus = !show && visible && document.activeElement === lensJump;
+    lensJump.hidden = !show;
+    if (moveFocus) lensSheet.querySelector('[data-return]').focus({preventScroll:true});
+    if (!show) return;
+
+    jumpToViews = lens.scrollTop >= Math.max(1, target - 2);
+    const label = jumpToViews ? 'Views ↑' : 'Compare ↓';
+    if (lensJump.textContent !== label) {
+        lensJump.textContent = label;
+        lensJump.setAttribute('aria-controls', (jumpToViews ? lensViews : lensCompare).id);
+    }
+}
+
+function observeLens() {
+    const next = root.querySelector('[data-pane="lens"]');
+    if (next !== lens) {
+        lensResize.disconnect();
+        lensVisibility.disconnect();
+        lens = next;
+        lensSheet = lens.closest('.usage-sheet');
+        lensJump = lensSheet.querySelector('[data-lens-jump]');
+        lensViews = lens.querySelector('#usage-lens-views');
+        lensCompare = lens.querySelector('#usage-lens-compare');
+        for (const section of [lens,lensViews,lensCompare]) lensResize.observe(section);
+        for (const section of [lens,lensSheet]) {
+            lensVisibility.observe(section,{attributes:true,attributeFilter:['hidden','inert']});
+        }
+    }
+    syncLensJump();
+}
+
+root.addEventListener('scroll', event => { if (event.target === lens) syncLensJump(); }, true);
+root.addEventListener('click', event => {
+    if (event.target.closest('[data-lens-jump]') !== lensJump || lensJump.hidden) return;
+    const instant = lensReducedMotion.matches || lens.closest('.usage-static');
+    const target = jumpToViews ? 0 : compareScrollTop();
+    if (event.detail === 0) {
+        const heading = jumpToViews ? lensViews : lensCompare.firstElementChild;
+        heading.focus({preventScroll:true});
+    }
+    lens.scrollTo({top:target,behavior:instant?'instant':'smooth'});
+});
+root.addEventListener('usage-source', observeLens);
+observeLens();

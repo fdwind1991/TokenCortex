@@ -626,7 +626,8 @@
                 const nearby = ids.slice(0,20);
                 const stride = Math.max(1,Math.floor((ids.length-nearby.length)/24));
                 for (let i=nearby.length;i<ids.length;i+=stride) nearby.push(ids[i]);
-                anchors.set(key,{nearby,distances:rank.distances});
+                const active=new Set();
+                anchors.set(key,{nearby,distances:rank.distances,active});
                 const target = Math.round(value/unit);
                 const candidates = [];
                 const visited = new Set();
@@ -658,7 +659,13 @@
                     candidates.sort((a,b) => a.order-b.order || a.id-b.id);
                 }
                 const actual = Math.min(target,candidates.length);
-                for (let i=0;i<actual;i++) graph.set(candidates[i].id,candidates[i]);
+                for (let i=0;i<actual;i++) {
+                    const edge=candidates[i];
+                    graph.set(edge.id,edge);
+                    active.add(edge.a); active.add(edge.b);
+                }
+                // A tiny measured group has one coloured, pickable dot.
+                if (!actual && ids.length) active.add(Math.min(...ids));
                 counts.set(key,actual);
             }
             return {regions,graph,counts,anchors};
@@ -778,7 +785,8 @@
 
     // Constrain the actual rotated silhouette until the user deliberately enters detail zoom.
     // The projected bounds share the vertex shader's perspective and the picker's camera.
-    function frameCortex(points,yaw,pitch,fit,camera) {
+    function frameCortex(points,yaw,pitch,fit,camera,xy) {
+        let at=0;
         const cy=Math.cos(yaw), sy=Math.sin(yaw), cp=Math.cos(pitch), sp=Math.sin(pitch);
         let x0=Infinity, x1=-Infinity, y0=Infinity, y1=-Infinity;
         for (const p of points) {
@@ -786,6 +794,7 @@
             const perspective=1+.09*(sp*p[1]+cp*z);
             const x=(cy*p[0]-sy*p[2])*perspective*fit[0];
             const y=(cp*p[1]-sp*z)*perspective*fit[1];
+            if (xy) { xy[at++]=x; xy[at++]=y; }
             x0=Math.min(x0,x); x1=Math.max(x1,x);
             y0=Math.min(y0,y); y1=Math.max(y1,y);
         }
@@ -800,8 +809,89 @@
         return [fitAxis(x0,x1,camera[0]),fitAxis(y0,y1,camera[1]),scale+(camera[2]-scale)*ease];
     }
 
-    async function brainRenderer(canvas,weekday) {
-        const gl = canvas.getContext('webgl',{alpha:true,antialias:true,depth:false});
+    // Allocate a fan only among measured intersections of this label and the
+    // current partition. Never infer a pairing from independent totals.
+    function currentWeights(dim,key,layer,records) {
+        const weights=new Map();
+        for (const {keys,value} of records) {
+            if (keys[dim]!==key || keys[layer]==null || !(value>0)) continue;
+            const region=keys[layer];
+            weights.set(region,(weights.get(region)||0)+value);
+        }
+        return weights;
+    }
+
+    // Sample existing coloured vertices across the volume of each region.
+    // Work in mesh coordinates so rotating the camera never reassigns a tip.
+    function cortexTargets(points,anchors,weights,vertical,outward,slot,power) {
+        const groups=[];
+        for (const [key,weight] of weights) {
+            const ids=anchors.get(key)?.active;
+            if (weight>0 && ids?.size) groups.push({ids,weight,used:0});
+        }
+        const targets=new Set();
+        const count=power>0 ? 1+Math.round(power*(vertical ? 9 : 12)) : 0;
+        const axis=vertical ? 1 : 0, cross=1-axis;
+        const sign=(outward ? 1 : -1)*(vertical ? -1 : 1);
+        for (let j=0;j<count;j++) {
+            // Weighted fair sampling keeps the most important relationship first.
+            let group;
+            for (const item of groups) if (item.used<item.ids.size &&
+                (!group || item.weight/(item.used+.5)>group.weight/(group.used+.5))) group=item;
+            if (!group) break;
+            const band=count===1 ? 0 : (j%2?1:-1)*Math.ceil(j/2)/Math.floor(count/2);
+            const aim=(slot-.5)*(vertical?1.32:-.97)+band*power*(vertical ? .62:.5);
+            const depth=.27+.43*((j*.618)%1);
+            let best=Infinity, id;
+            for (const candidate of group.ids) {
+                if (targets.has(candidate)) continue;
+                const p=points[candidate];
+                const score=(p[axis]-sign*depth)**2+2.7*(p[cross]-aim)**2+.21*(p[2]-.26)**2;
+                if (score<best) { best=score; id=candidate; }
+            }
+            if (id===undefined) break;
+            targets.add(id);
+            group.used++;
+        }
+        return [...targets];
+    }
+
+
+    // A wave can only advance along fibres that the current partition
+    // actually drew. Build each set of fronts once, then reuse it on every frame.
+    function waveFronts(links,tips) {
+        const seen=new Set(tips), fronts=[[...seen]];
+        while (fronts.length<12) {
+            const next=[];
+            for (const id of fronts.at(-1)) for (const peer of links.get(id) ?? []) {
+                if (seen.has(peer)) continue;
+                seen.add(peer);
+                next.push(peer);
+            }
+            if (!next.length) break;
+            fronts.push(next);
+        }
+        return fronts;
+    }
+
+    // One slow envelope modulates the regular packet train. A long trailing
+    // edge lets energy accumulate, then drain without a flash or a loop seam.
+    function waveLevel(clock,arrival) {
+        const distance=(clock-arrival)/(clock<arrival ? .064 : Math.min(.137,1-arrival));
+        const t=Math.max(0,1-distance*distance);
+        return t*t;
+    }
+
+    // Incoming and outgoing packets meet the neural wave at the same phase.
+    // Width and spacing change with measured volume, independent of frame rate.
+    function routeScale(value,ceiling) {
+        if (!(value>0 && ceiling>0)) return 0;
+        return Math.sqrt(Math.min(1,value/ceiling));
+    }
+
+
+    async function brainRenderer(surface,weekday,region=surface) {
+        const gl = surface.getContext('webgl',{alpha:true,antialias:true,depth:false});
         if (!gl) return null;
         const response = await fetch(meshURL,
             {credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(6000)});
@@ -831,13 +921,25 @@
             uniform vec4 calendarBasis, calendarGrid;
             uniform vec2 angle, fit;
             uniform vec3 camera;
-            uniform float progress, ratio, ambientTime, living, morph, paper, flowAmount, pointQuality, yearMix;
+            uniform float progress, ratio, ambientTime, living, morph, flowAmount, pointQuality, yearMix;
+            uniform mediump float paper;
+            uniform float charge;
+            attribute float firing;
+            varying mediump vec4 stream;
             uniform mediump float shape;
             varying vec4 pigment;
             varying float energy;
             uniform vec3 probe;
 
             void main() {
+                stream=vec4(0.);
+                if (shape>2.5) {
+                    gl_Position=vec4(pos.xy,0.,1.);
+                    pigment=before;
+                    stream=vec4(pos.z,after.xyz);
+                    energy=after.w;
+                    return;
+                }
                 // A moving sample rides a measured edge. Its second endpoint uses
                 // the chart slot because these samples fade out before a chart morph.
                 bool samplePoint = phase < -2.5;
@@ -878,13 +980,19 @@
                 float proximity = probe.z*(1.-smoothstep(.035,.31,length((anatomy-probe.xy)/fit)));
                 float band = .5+.5*sin(dot(pos,vec3(6.2,-4.4,2.5))-ambientTime*1.34);
                 float crest = living * mix(.65*smoothstep(.72,1.,band),current,step(0.,flowPhase));
-                float glow = clamp(crest+.84*proximity,0.,1.);
+                // Only vertices of the active partition receive a packet. The
+                // same value lights the coloured point and its incident fibres.
+                float impulse=firing*(1.-morph)*(1.-yearMix);
+                float reservoir=charge*activity*(1.-yearMix);
+                float glow = clamp(crest+.84*proximity+impulse,0.,1.);
                 float core = mix(.91-.16*paper,1.,point)*(.82+.18*flowAmount);
                 // Separate the rear hemisphere and the brighter, camera-facing crests.
                 core *= mix(.86,1.,depth);
                 alpha *= mix(1.,core*(1.+.50*(1.-depth)+.36*glow),activity);
-                energy = activity*(1.-yearMix);
-                alpha = min(alpha,1.);
+                // Keep the luminous centre small and let the coloured halo breathe.
+                energy = activity*(1.-yearMix)+1.2*impulse+.43*reservoir;
+                alpha*=1.+reservoir*.29;
+                alpha = min(alpha+(shape>.5 ? .68 : .025)*impulse*(.35+.65*depth),1.);
                 float shine = .23*morph*spark + activity*(1.-paper)*(.28*glow+jewel*.49);
                 if (samplePoint) {
                     alpha *= living*lit*smoothstep(0.,.16,cursor)*(1.-smoothstep(.75,1.,cursor));
@@ -912,14 +1020,16 @@
                         alpha*=1.-smoothstep(.08,shape<.5 ? .32 : .54,yearMix);
                     }
                 }
-                pigment = vec4(mix(tone.rgb,vec3(1.),shine),alpha);
+                float flash=clamp(.17*reservoir+.8*impulse,0.,1.);
+                vec3 tint=mix(tone.rgb,vec3(.99),min(1.,shine+flash*(1.-paper)));
+                pigment=vec4(tint*(1.-.3*flash*paper),alpha);
                 gl_Position = vec4(xy,0.,1.);
                 float size = 6.+depth*4.+wave*8.+jewel*(7.+drift*2.)+glow*4.;
                 if (samplePoint) size = 12.+depth*6.;
                 gl_PointSize = ratio*(shape>1.5 ? mix(2.1,size,lit) : 1.4+depth);
                 gl_PointSize = mix(gl_PointSize,ratio*(shape>1.5 ? 7.5 : 1.4+depth)*(.52+.48*chartOnly),morph);
                 gl_PointSize = mix(gl_PointSize,ratio*10.,travel);
-                gl_PointSize *= pointQuality;
+                gl_PointSize = (gl_PointSize+ratio*(impulse*17.+reservoir*3.))*pointQuality;
             }`);
         shader(gl.FRAGMENT_SHADER,`
             precision mediump float;
@@ -927,12 +1037,31 @@
             varying vec4 pigment;
             varying float energy;
 
+            varying mediump vec4 stream;
+            uniform mediump float paper;
             void main() {
+                if (shape>2.5) {
+                    float d=abs(stream.x), u=fract(stream.y+.1);
+                    float peak=(1.-smoothstep(.01,.095,abs(u-.1)))*stream.w;
+                    float tail=smoothstep(.02,.1,u)*(1.-smoothstep(.1,.56,u))*stream.w;
+                    float width=stream.z*(1.+.18*peak+.12*tail+.64*energy);
+                    float line=1.-smoothstep(width-.5,width+.5,d);
+                    float light=1.-smoothstep(.1,width*3.1+1.,d);
+                    float core=1.-smoothstep(.0,.68*width+.46,d);
+                    float corona=1.-smoothstep(.0,stream.z*4.5+3.,d);
+                    float a=clamp(line*(.63+.32*tail)+light*(.12+.32*peak+.26*tail),0.,1.);
+                    vec3 ink=mix(pigment.rgb,vec3(.99),min(1.,core*(.06+.55*tail+.87*peak))*(1.-.16*paper));
+                    ink=mix(ink,vec3(1.),min(.96,core*energy));
+                    a=min(1.,a+corona*energy*.68)*pigment.a;
+                    gl_FragColor=vec4(ink*a,a);
+                    return;
+                }
                 float a=pigment.a;
                 if (shape>1.5) {
                     float d=length(gl_PointCoord-.5);
                     float halo=(.105+.065*energy)*(1.-smoothstep(.05,.5,d));
-                    a*=min(1.,halo+1.-smoothstep(.065+.042*energy,.16+.038*energy,d));
+                    float centre=min(1.,energy);
+                    a*=min(1.,halo+1.-smoothstep(.065+.042*centre,.16+.038*centre,d));
                 }
                 gl_FragColor=vec4(pigment.rgb*a,a);
             }`);
@@ -977,7 +1106,7 @@
         let lastFrame=0, averageFrame=16.7, journey=null;
         let renderYear, yearData, inYear=false, yearMix=0, yearAt=0;
         function returningFromYear(returning) {
-            if (dialog.classList.toggle('is-year-return',returning)!==canvas.inert) canvas.inert=returning;
+            if (dialog.classList.toggle('is-year-return',returning)!==region.inert) region.inert=returning;
         }
         const scales=[1,1.17,1.49,1.71];
         const clamp=(n,lo,hi) => Math.max(lo,Math.min(hi,n));
@@ -1058,15 +1187,185 @@
             centroidKey=anchorKey;
         }
 
+        // Up to four visible labels on each side. Stream one triangle strip into the
+        // tail of the existing mesh buffer. Arrival energy is indexed back into
+        // the coloured point and line slots so motion and pause have one clock.
+        const segments=32, twigs=22, maxPorts=8, maxTips=13;
+        const routeStrip=new Float32Array(maxPorts*(segments+2+maxTips*(twigs+2))*2*stride);
+        const firing=gl.getAttribLocation(program,'firing'), chargeUniform=uniform('charge');
+        let chargeClock=0;
+        let signals=new Float32Array(0);
+        const vertexSlots=new Map();
+        function register(id,index) {
+            if (!vertexSlots.has(id)) vertexSlots.set(id,[]);
+            vertexSlots.get(id).push(index);
+        }
+        const projectedXY=new Float32Array(points.length*2);
+        const viewport=[0,0,1,1];
+        let channelState, routeOffset=0, fullWidth=1, fullHeight=1;
+        const samples=new Float32Array((segments+1)*3);
+        function fire(id,strength) {
+            const slots=vertexSlots.get(id);
+            if (slots) for (const slot of slots) signals[slot]=Math.max(signals[slot],strength);
+        }
+        function drawCurrents(elapsed,active) {
+            signals.fill(0,0,routeOffset);
+            let written=0, port=0;
+            const state=channelState?.();
+            const flowing=state && !yearData && !chartMode && paintedMorph<.1;
+            const envelope=flowing && active ? living*luminance : 0;
+            if (envelope>0) chargeClock=(chargeClock+elapsed*(.000125+.00004*luminance))%1;
+            gl.uniform1f(chargeUniform,envelope*waveLevel(chargeClock,.502));
+            if (flowing) {
+                const {geometry,edges,vertical}=state;
+                const {left,top,w,h,dx,dy}=geometry;
+                const device=Math.min(1.35,Math.max(.78,Math.min(w,h)/420));
+                const blend=active ? 1-Math.exp(-elapsed/175) : 1;
+                for (const edge of edges) {
+                    const {pin,dim,slot}=edge;
+                    if (port===maxPorts || pin.x===undefined || !edge.rgb) continue;
+                    const layout=journey && journey.phase<.5 ? journey.layout : lastLayout;
+                    if (edge.layout!==layout || edge.vertical!==vertical) {
+                        edge.ids=cortexTargets(points,layout.anchors,edge.weights,vertical,dim===1,slot,edge.target);
+                        if (!layout.links) {
+                            const links=layout.links=new Map();
+                            for (const {a,b} of layout.graph.values()) {
+                                if (!links.has(a)) links.set(a,[]);
+                                if (!links.has(b)) links.set(b,[]);
+                                links.get(a).push(b);
+                                links.get(b).push(a);
+                            }
+                        }
+                        edge.fronts=waveFronts(layout.links,edge.ids);
+                        edge.layout=layout;
+                        edge.vertical=vertical;
+                    }
+                    if (!edge.ids.length) continue;
+                    port++;
+                    const x0=pin.x+dx, y0=pin.y+dy;
+                    const sign=dim===0 ? 1 : -1;
+                    const targetAlpha=edge.distant ? .1 : !edge.lit ? .16 : edge.traced ? 1 : .96;
+                    edge.alpha+=(targetAlpha-edge.alpha)*blend;
+                    edge.power+=(edge.target-edge.power)*blend;
+                    const power=edge.power;
+                    const alpha=edge.alpha*(1-paintedMorph*10);
+                    // Integrate speed instead of multiplying an absolute clock by
+                    // a changing speed, which would jump on every new reading.
+                    const rate=.46+power*2.35;
+                    if (active) edge.phase=(edge.phase+elapsed*.001*rate)%1;
+                    const packet=active && edge.lit && !edge.distant ? living : 0;
+                    const phase=edge.phase;
+                    const force=packet*alpha*Math.sqrt(power);
+                    const landing=dim===0 ? .272 : .694;
+                    // Inbound fronts charge deeper branches. Outbound fronts
+                    // travel back to their model tips before leaving the brain.
+                    if (force) edge.fronts.forEach((ids,index)=>{
+                        const at=landing+sign*.214*index/Math.max(3,edge.fronts.length-1);
+                        const strength=force*waveLevel(chargeClock,at);
+                        if (strength>.004) for (const id of ids) fire(id,strength);
+                    });
+                    const pitch=(vertical ? 73 : 171)*device/(.7+power*1.76);
+                    const width=device*(.51+power*2.45);
+                    const rgb=edge.rgb;
+                    // A larger trunk separates sooner into a wider fan. Its ends
+                    // rotate with the exact vertices that already carry this activity.
+                    const branches=[];
+                    let nearest=Infinity;
+                    for (const id of edge.ids) {
+                        const px=viewCamera[0]+viewCamera[2]*projectedXY[id*2];
+                        const py=viewCamera[1]+viewCamera[2]*projectedXY[id*2+1];
+                        if (Math.abs(px)>1 || Math.abs(py)>1) continue;
+                        const x=dx+left+w*(1+px)/2, y=dy+top+h*(1-py)/2;
+                        const distance=sign*(vertical ? y-y0 : x-x0);
+                        if (distance<1) continue;
+                        nearest=Math.min(nearest,distance);
+                        branches.push({id,x,y});
+                    }
+                    if (!branches.length) continue;
+                    const reach=Math.min(vertical ? h*.112 : w*.23,nearest)*(.72-.42*power);
+                    const forkX=vertical ? x0 : x0+sign*reach;
+                    const forkY=vertical ? y0+sign*reach : y0;
+                    const split=branches.length>1 ? .74 : 1;
+                    ribbon(x0,y0,forkX,forkY,segments,width,width*split,null);
+                    const strand=branches.length===1 ? width : Math.max(.69*device,width/Math.sqrt(branches.length));
+                    for (const {id,x,y} of branches) ribbon(forkX,forkY,x,y,twigs,strand,.48*device,id);
+
+                    function ribbon(ax,ay,bx,by,steps,startWidth,endWidth,vertex) {
+                        const trunk=vertex===null;
+                        // Express pulse phase in travelled pixels, including bends.
+                        let length=0;
+                        for (let j=0;j<=steps;j++) {
+                            const t=j/steps, k=j*3;
+                            const across=t*t*(3-2*t);
+                            const along=t*(1.14+t*(.15-.29*t));
+                            const x=ax+(bx-ax)*(vertical?across:along);
+                            const y=ay+(by-ay)*(vertical?along:across);
+                            if (j) length+=Math.hypot(x-samples[k-3],y-samples[k-2]);
+                            samples[k]=x; samples[k+1]=y; samples[k+2]=length;
+                        }
+                        if (!trunk && packet) {
+                            const arrival=phase-sign*length/pitch;
+                            const cycle=Math.abs(arrival-Math.round(arrival));
+                            const strength=packet*alpha*(.22+.78*power)*Math.max(0,1-cycle*4);
+                            fire(vertex,strength);
+                        }
+                        // Duplicate the outer vertices between neighbouring strips
+                        // to keep disconnected routes in one draw without joins.
+                        for (let j=0;j<=steps;j++) {
+                            const k=j*3, hi=Math.min(k+3,steps*3), lo=Math.max(k-3,0);
+                            const vx=samples[hi]-samples[lo], vy=samples[hi+1]-samples[lo+1];
+                            const t=j/steps;
+                            const taper=startWidth+(endWidth-startWidth)*(trunk ? t**4 : t);
+                            // Thin and submerge the filament as it enters the mesh.
+                            const immersion=trunk ? 1 : .29+.71*(1-t)**2;
+                            const fromLabel=trunk ? .23*t : .23+.77*t;
+                            const surge=force*waveLevel(chargeClock,landing-sign*(1-fromLabel)*.205);
+                            const extent=taper*5.2+3;
+                            const norm=extent/Math.max(.001,Math.hypot(vx,vy));
+                            const remaining=length-samples[k+2];
+                            for (let side=-1;side<=1;side+=2) {
+                                const a=written;
+                                routeStrip[a]=2*(samples[k]-side*vy*norm)/fullWidth-1;
+                                routeStrip[a+1]=1-2*(samples[k+1]+side*vx*norm)/fullHeight;
+                                routeStrip[a+2]=side*extent;
+                                routeStrip[a+3]=rgb[0]; routeStrip[a+4]=rgb[1]; routeStrip[a+5]=rgb[2];
+                                routeStrip[a+6]=alpha*Math.min(1,immersion+.35*surge);
+                                routeStrip[a+7]=phase+sign*(trunk ? remaining : remaining-length)/pitch;
+                                routeStrip[a+8]=taper;
+                                routeStrip[a+9]=packet;
+                                routeStrip[a+10]=surge;
+                                written+=stride;
+                                if ((!j && side===-1) || (j===steps && side===1)) {
+                                    routeStrip.copyWithin(written,a,a+stride);
+                                    written+=stride;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!written) return;
+            const start=routeOffset*stride*4;
+            gl.bufferSubData(gl.ARRAY_BUFFER,start,routeStrip.subarray(0,written));
+            gl.viewport(0,0,pixelWidth,pixelHeight);
+            gl.uniform1f(shape,3);
+            gl.drawArrays(gl.TRIANGLE_STRIP,routeOffset,written/stride);
+            gl.viewport(...viewport);
+            const signalStart=start+routeStrip.byteLength;
+            gl.bufferSubData(gl.ARRAY_BUFFER,signalStart,signals.subarray(0,routeOffset));
+            gl.vertexAttribPointer(firing,1,gl.FLOAT,false,0,signalStart);
+            gl.enableVertexAttribArray(firing);
+        }
+
         function draw(now) {
             frame=null;
-            if (!canvas.clientWidth || !canvas.clientHeight || !dialog.open || document.hidden || !lastLayout || gl.isContextLost()) {
+            if (!region.clientWidth || !region.clientHeight || !dialog.open || document.hidden || !lastLayout || gl.isContextLost()) {
                 lastDraw=lastFrame=lastRigAt=0;
                 return;
             }
             if (lastFrame && now-lastFrame<75) averageFrame+=((now-lastFrame)-averageFrame)*.08;
             lastFrame=now;
-            const compact=canvas.clientWidth<640 || averageFrame>25;
+            const compact=region.clientWidth<640 || averageFrame>25;
             const t=fraction(now);
             const morph=morphValue(now);
             const morphing=morph!==Number(chartMode);
@@ -1074,12 +1373,12 @@
             const targetLiving=active && (lastLayout.total>0 || journey?.layout.total>0) ? 1 : 0;
             const elapsed=lastDraw ? Math.min(64,now-lastDraw) : 33;
             // Lower idle GPU work on compact or busy displays and use the screen rate on interaction.
-            if (!yearData && (t===1 || journey?.held) && !morphing && targetLiving===1 && elapsed<(averageFrame>25 ? 46 : 31) && !drag && !dirty) {
+            if (!yearData && (t===1 || journey?.held) && !morphing && targetLiving===1 && elapsed<(averageFrame>25 ? 46 : compact ? 31 : 15) && !drag && !dirty) {
                 schedule();
                 return;
             }
             lastDraw=now;
-            if (dirty) fitSurface();
+            fitSurface();
             dirty=false;
             if (yearData) {
                 const delta=Number(inYear)-yearMix;
@@ -1118,7 +1417,7 @@
             const sway=compare ? .30 : 1;
             viewYaw=yaw+camera[3]+.041*Math.sin(time*.49)*living*sway;
             viewPitch=pitch+camera[4]+.028*Math.sin(time*.37+.7)*living*sway;
-            viewCamera=frameCortex(points,viewYaw,viewPitch,fit,camera);
+            viewCamera=frameCortex(points,viewYaw,viewPitch,fit,camera,projectedXY);
             gl.uniform3f(cameraUniform,...viewCamera.slice(0,3));
             gl.uniform2f(angle,viewYaw,viewPitch);
             gl.uniform1f(paper,lastBase[0]<.5 ? 1 : 0);
@@ -1127,44 +1426,59 @@
             luminance=journey ? journey.intensity+(intensity-journey.intensity)*t :
                 active ? luminance+(intensity-luminance)*(1-Math.exp(-elapsed/175)) : intensity;
             gl.uniform1f(flowUniform,luminance);
-            const sizeFactor=clamp(Math.sqrt(Math.min(canvas.clientWidth,canvas.clientHeight)/415),.82,1.55);
+            const sizeFactor=clamp(Math.sqrt(Math.min(region.clientWidth,region.clientHeight)/415),.82,1.55);
             gl.uniform1f(qualityUniform,sizeFactor*(averageFrame>35 ? .92 : 1));
             gl.uniform1f(progress,t);
             gl.uniform1f(morphUniform,morph);
             paintedMorph=morph;
             paintedProgress=t;
+            drawCurrents(elapsed,active);
             gl.uniform1f(shape,0);
             if (yearMix<.32 && (!compact || paintedMorph<.15)) gl.drawArrays(gl.TRIANGLES,0,triangles.length);
             gl.uniform1f(shape,1);
             if (yearMix<.54) gl.drawArrays(gl.LINES,triangles.length,outline.length+linesLength);
             gl.uniform1f(shape,2);
             if (yearMix<.82) gl.drawArrays(gl.POINTS,triangles.length+outline.length+linesLength,points.length+pointsLength);
+            gl.disableVertexAttribArray(firing);
             const settling=poseCallback && updatePose(now,active);
             if (yearData) renderYear(yearData.grid,{...yearData.frame,unfold:yearMix});
             if (yearData || (!journey && t<1) || morphing || targetLiving>0 || living>0 || settling || rigMoving) schedule();
         }
 
-        // A resize observer can run after the GPU paint. Never clear the framebuffer there.
-        // Reuse the largest surface through the morph and scale the projection instead.
+        // A single backing store covers the dialog. Only the camera viewport moves
+        // when an overlay changes size. The same rectangle is used for picking and wires.
         function resize() {
             dirty=true;
             schedule();
         }
+        let pixelWidth=0, pixelHeight=0;
         function fitSurface() {
-            // Reserve the final drawing buffer once, before the CSS viewport expands.
-            const w=yearData?.frame.w ?? canvas.clientWidth, h=yearData?.frame.h ?? canvas.clientHeight;
-            const dpr=Math.min(w<640 ? 1.38 : 1.85,devicePixelRatio||1,Math.sqrt(1650000/(w*h)));
-            const width=Math.round(canvas.clientWidth*dpr), height=Math.round(canvas.clientHeight*dpr);
-            const bufferWidth=Math.round(w*dpr), bufferHeight=Math.round(h*dpr);
-            if (canvas.width<bufferWidth) canvas.width=bufferWidth;
-            if (canvas.height<bufferHeight) canvas.height=bufferHeight;
+            const full=surface.getBoundingClientRect();
+            const rect=region.getBoundingClientRect();
+            if (!full.width || !full.height || !rect.width || !rect.height) return;
+            if (dirty || !pixelWidth) {
+                const w=surface.clientWidth, h=surface.clientHeight;
+                const dpr=Math.min(w<640 ? 1.75 : 1.85,devicePixelRatio||1,Math.sqrt(3000000/(w*h)));
+                pixelWidth=Math.max(1,Math.round(w*dpr));
+                pixelHeight=Math.max(1,Math.round(h*dpr));
+                if (surface.width!==pixelWidth) surface.width=pixelWidth;
+                if (surface.height!==pixelHeight) surface.height=pixelHeight;
+            }
+            fullWidth=full.width; fullHeight=full.height;
+            const sx=pixelWidth/full.width, sy=pixelHeight/full.height;
+            const width=Math.max(1,Math.round(rect.width*sx));
+            const height=Math.max(1,Math.round(rect.height*sy));
             const size=Math.min(width*.95,height*1.13);
             fit=[size/width,size/height];
-            gl.viewport(0,0,canvas.width,canvas.height);
+            viewport[0]=Math.round((rect.left-full.left)*sx); viewport[1]=Math.round((full.bottom-rect.bottom)*sy);
+            viewport[2]=width; viewport[3]=height;
+            gl.viewport(...viewport);
             gl.uniform2f(fitUniform,...fit);
-            gl.uniform1f(ratio,dpr*Math.sqrt(canvas.width*canvas.height/(width*height)));
+            gl.uniform1f(ratio,Math.sqrt(sx*sy));
         }
-        new ResizeObserver(resize).observe(canvas);
+        const viewportObserver=new ResizeObserver(resize);
+        viewportObserver.observe(surface);
+        if (surface!==region) viewportObserver.observe(region);
 
         function screenProjector() {
             return point => {
@@ -1216,7 +1530,7 @@
 
         function pick(event) {
             if (!lastLayout) return;
-            const bounds=canvas.getBoundingClientRect();
+            const bounds=region.getBoundingClientRect();
             const x=event.clientX-bounds.left, y=event.clientY-bounds.top;
             const source=journey && journey.phase<.5 ? journey : null;
             const nodes=source?.nodes ?? lastNodes;
@@ -1247,19 +1561,19 @@
             });
             if (picked!==-1) nodes[picked]?.activate();
         }
-        canvas.addEventListener('pointerdown',event => {
+        region.addEventListener('pointerdown',event => {
             if (!event.isPrimary || event.button!==0) return;
-            canvas.setPointerCapture(event.pointerId);
+            region.setPointerCapture(event.pointerId);
             coastX=coastY=0;
             drag={id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,moved:false,
-                time:event.timeStamp,sensitivity:clamp(4/canvas.clientWidth,.0042,.012)};
+                time:event.timeStamp,sensitivity:clamp(4/region.clientWidth,.0042,.012)};
         });
-        canvas.addEventListener('pointermove',event => {
+        region.addEventListener('pointermove',event => {
             if (drag?.id!==event.pointerId) {
                 if (!drag && event.pointerType==='mouse' && paintedMorph<.1) {
                     hovering=true;
-                    probeX=2*event.offsetX/canvas.clientWidth-1;
-                    probeY=1-2*event.offsetY/canvas.clientHeight;
+                    probeX=2*event.offsetX/region.clientWidth-1;
+                    probeY=1-2*event.offsetY/region.clientHeight;
                 }
                 return;
             }
@@ -1276,16 +1590,16 @@
             }
             schedule();
         });
-        canvas.addEventListener('pointerleave',()=>{hovering=false;});
-        canvas.addEventListener('pointerup',event => {
+        region.addEventListener('pointerleave',()=>{hovering=false;});
+        region.addEventListener('pointerup',event => {
             if (drag?.id===event.pointerId && !drag.moved) pick(event);
             if (!drag?.moved || event.timeStamp-drag.time>85) coastX=coastY=0;
             drag=null;
             schedule();
         });
-        canvas.addEventListener('pointercancel',() => { drag=null; coastX=coastY=0; });
-        canvas.addEventListener('lostpointercapture',() => { if (drag) coastX=coastY=0; drag=null; });
-        canvas.addEventListener('keydown',event => {
+        region.addEventListener('pointercancel',() => { drag=null; coastX=coastY=0; });
+        region.addEventListener('lostpointercapture',() => { if (drag) coastX=coastY=0; drag=null; });
+        region.addEventListener('keydown',event => {
             if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key)) return;
             event.preventDefault();
             coastX=coastY=0;
@@ -1364,6 +1678,9 @@
             lastBase=base;
             const seen=new Set(), activeVertices=[], activeDots=[], next=new Map(), nextRendered=new Map();
             const pairs=lastLayout.graph;
+            vertexSlots.clear();
+            const dotSlots=[];
+            const staticCount=staticVertices.length/stride;
             function direction(key,vertex) {
                 const sign=flows.get(key), distances=lastLayout.anchors.get(key)?.distances;
                 if ((sign!==1 && sign!==-1) || !distances) return -1;
@@ -1382,6 +1699,9 @@
                 const barBefore=previousBars.get(old?.edge.key ?? edge.key), barAfter=bars.get(edge.key);
                 const segment=.10+noise(id*37)*.25;
                 const start=noise(id*71)*(1-segment), notch=(noise(id*193)-.5)*.014;
+                const first=staticCount+activeVertices.length/stride;
+                register(edge.a,first);
+                register(edge.b,first+1);
                 activeVertices.push(...points[edge.a],...before,...to,phase,
                     ...chartVertex(barBefore,start,notch,barAfter),...chartVertex(barAfter,start,notch,barBefore),direction(edge.key,edge.a),...slots(points[edge.a]),
                     ...points[edge.b],...before,...to,phase,
@@ -1398,6 +1718,7 @@
                     if (seen.has(vertex)) continue;
                     seen.add(vertex);
                     const dash=noise(vertex*11), jitter=(noise(vertex*173)-.5)*.034;
+                    dotSlots.push([vertex,activeDots.length/stride]);
                     activeDots.push(...points[vertex],...before,...to,phase,
                         ...chartVertex(barBefore,dash,jitter,barAfter),...chartVertex(barAfter,dash,jitter,barBefore),direction(edge.key,vertex),...slots(points[vertex]));
                 }
@@ -1411,6 +1732,7 @@
                 const node=lastNodes[region];
                 if (!lastLayout.counts.get(node.key)) {
                     const color=colors.get(node.key);
+                    dotSlots.push([i,activeDots.length/stride]);
                     activeDots.push(...points[i],...color,...color,-1,
                         ...chartVertex(previousBars.get(node.key),1,0,bars.get(node.key)),
                         ...chartVertex(bars.get(node.key),1,0,previousBars.get(node.key)),direction(node.key,i),...slots(points[i]));
@@ -1435,7 +1757,10 @@
             // Contiguous lines and points keep the anatomy at three draw calls. The shell
             // stays resident. Only copy the cached points when the active layout changes.
             const dynamicLength=activeVertices.length+staticPoints.length+activeDots.length;
-            const needed=(staticVertices.length+dynamicLength)*4;
+            routeOffset=(staticVertices.length+dynamicLength)/stride;
+            for (const [id,i] of dotSlots) register(id,staticCount+linesLength+points.length+i);
+            if (signals.length<routeOffset) signals=new Float32Array(2**Math.ceil(Math.log2(routeOffset)));
+            const needed=(staticVertices.length+dynamicLength+routeStrip.length+routeOffset)*4;
             if (dynamicLength>transformVertices.length)
                 transformVertices=new Float32Array(2**Math.ceil(Math.log2(dynamicLength)));
             transformVertices.set(activeVertices);
@@ -1476,7 +1801,9 @@
                 resize();
             },
             load,
-            traceRoute(key) { routeKey=key; },
+            resize,
+            traceRoute(key) { routeKey=key; schedule(); },
+            layoutChanged() { schedule(); },
             rebind(firstWeekday) {
                 if (weekday!==firstWeekday) {
                     weekday=firstWeekday;
@@ -1488,7 +1815,7 @@
                 hovering=false;
                 drag=null;
                 coastX=coastY=0;
-                canvas.inert=false;
+                region.inert=false;
                 inYear=false;
                 if (yearData) yearAt=performance.now();
             },
@@ -1518,7 +1845,8 @@
                 if (!poseCallback) updatePose(performance.now(),false);
                 return new Map(pose);
             },
-            onPose(callback) {
+            onPose(callback,channels) {
+                channelState=channels;
                 poseCallback=typeof callback==='function' ? callback : null;
                 lastPoseAt=-Infinity;
                 dirty=true;
@@ -1710,9 +2038,10 @@
                 {id:'usage-swap',duration:show?350:215,easing:'cubic-bezier(.2,.72,.24,1)'});
             a.onfinish=() => { el.hidden=el.inert; };
         };
-        // Stable labels and SVG filaments use exactly the same project / model / token tuples
+        // Stable labels and the projected flow use the same project / model / token tuples
         // as the WebGL surface. Endpoints follow its camera including during a drag.
-        const space=get('.usage-space'), cortex=get('[data-cortex]'), wires=get('[data-wires]');
+        const space=get('.usage-space'), surface=get('[data-cortex]'), wires=get('[data-wires]');
+        const cortex=get('[data-brain-hit]') ?? surface;
         const compactScene=matchMedia('(max-width:760px) and (min-height:576px), (max-width:760px) and (orientation:portrait)');
         const pathBudget=()=>compactScene.matches || innerHeight<576 ? 990 : 1900;
         const wideScene=matchMedia('(min-width:1000px) and (min-height:576px)');
@@ -1760,9 +2089,9 @@
             for (const [region,value] of regions) if (value>maximum) { strongest=region; maximum=value; }
             brain?.traceRoute(strongest);
             for (const edge of edges) {
-                const match=connected.has(edge.pin) && regions.has(edge.key);
-                edge.g.classList.toggle('is-distant',highlight && !match);
-                edge.g.classList.toggle('is-traced',highlight && match);
+                const match=connected.has(edge.pin);
+                edge.pin.el.classList.toggle('is-distant',edge.distant=highlight && !match);
+                edge.pin.el.classList.toggle('is-traced',edge.traced=highlight && match);
             }
             for (const group of pins) for (const item of group.values()) {
                 item.el.classList.toggle('is-linked',highlight && connected.has(item));
@@ -1788,27 +2117,26 @@
             el.addEventListener('blur',()=>{ if (traced===pin) traceRoute(); });
             return pin;
         }
-        const clampShare=(n,local,all)=>Math.sqrt(Math.min(1,n/Math.max(1,local||all)));
-        function connect(pin,dim,key,count,lit,shown,color=hue(layer,key)) {
-            const id=dim+':'+pin.el.value+':'+key;
-            let edge=wirePool.get(id);
+        function connect(pin,dim,value,lit,shown,slot,ceiling,weights) {
+            let edge=wirePool.get(pin);
             if (!edge) {
-                const g=svgTag('g'), line=svgTag('path'), pulse=svgTag('path');
-                pulse.setAttribute('pathLength','100');
-                if (dim===1) pulse.style.animationDirection='reverse';
-                pulse.style.animationDelay=(-wirePool.size*.47)+'s';
-                g.append(line,pulse);
-                wires.append(g);
-                edge={pin,dim,key,g,line,pulse};
-                wirePool.set(id,edge);
+                edge={pin,dim,phase:(wirePool.size*.381966)%1,power:0,alpha:0};
+                wirePool.set(pin,edge);
+            }
+            edge.layout=null;
+            edge.weights=weights;
+            edge.slot=slot;
+            edge.lit=lit;
+            edge.target=routeScale(value,ceiling);
+            if (!motion()) {
+                edge.power=edge.target;
+                edge.alpha=lit ? .96 : .16;
             }
             shown.add(edge);
-            const share=clampShare(count,lit ? filtered.tokens : context.tokens,context.tokens);
-            edge.g.style.color=color;
-            edge.g.style.opacity=lit ? .66+.34*share : .145;
-            edge.line.style.strokeWidth=((wideScene.matches ? 1.16 : .96)+share*(wideScene.matches ? 1.94 : 1.3))+'px';
-            edge.pulse.style.opacity=lit ? 1 : 0;
-            edge.pulse.style.strokeWidth=(1.9+share*2.1)+'px';
+        }
+        function channelState() {
+            if (!geometry || view!=='brain' || chart || !edges.length) return null;
+            return {geometry,edges,vertical:compactScene.matches};
         }
         function updateOrbits() {
             traceRoute();
@@ -1878,23 +2206,25 @@
                     glideText(pin.n,reading);
                     if (dim===3) pin.el.title=(focus||i?'':copy('largestRole')+' · ')+label(dim,key)+' · '+number.format(counts[key])+' '+copy('sessionUnit');
                     pin.el.setAttribute('aria-label',(preview===key ? copy('zoomPreview')+' · ' : '')+pin.el.title+' · '+(item?.description ?? reading));
-                    if (grouped) {
-                        if (item && dim<2) connect(pin,dim,key,n,true,shown,color);
-                        return;
-                    }
-                    if (dim>=2 || !n || !projection.ordinary) return;
-                    const weights=new Map();
-                    for (const item of comparison.records) {
-                        if (item.keys[dim]!==key) continue;
-                        const region=item.keys[layer];
-                        weights.set(region,(weights.get(region)||0)+item.value);
-                    }
-                    for (const [region,count] of [...weights].sort((a,b)=>b[1]-a[1]).slice(0,3)) {
-                        connect(pin,dim,region,count,!(filters[layer]||zoomPreview)||(filters[layer]||zoomPreview)===region,shown);
+                    if (dim>=2) return;
+                    const slot=(i+.5)/ids.length;
+                    if (grouped && item) connect(pin,dim,item.value,true,shown,slot,projection.total,new Map([[key,item.value]]));
+                    if (projection.ordinary && n) {
+                        // Each pin owns one trunk. Internal relationships come
+                        // from the existing partition, never from paired totals.
+                        const lit=(!focus || focus===key) && (!preview || preview===key);
+                        const weights=currentWeights(dim,key,layer,lit ? filtered.records : comparison.records);
+                        if (weights.size) connect(pin,dim,n,lit,shown,slot,whole ? context.tokens : periodVolume,weights);
                     }
                 });
             });
-            for (const edge of wirePool.values()) if (!shown.has(edge)) edge.g.style.opacity=0;
+            // Do not retain historical mesh partitions through an inactive label.
+            for (const edge of edges) if (!shown.has(edge)) {
+                edge.alpha=0;
+                edge.layout=null;
+                edge.weights=null;
+                edge.fronts=null;
+            }
             edges=[...shown];
             const weights=grouped ? projection.items.map(item=>[item.key,item.value]) : [...filtered.groups[layer]];
             const leading=weights.filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]).slice(0,4);
@@ -1920,12 +2250,18 @@
                 layoutFrame=null;
                 if (!visible() || chart) return;
                 const box=space.getBoundingClientRect(), c=cortex.getBoundingClientRect();
-                geometry={left:c.left-box.left,top:c.top-box.top,w:c.width,h:c.height};
-                for (const pin of new Set(edges.map(edge=>edge.pin))) {
+                const full=surface.getBoundingClientRect();
+                geometry={left:c.left-box.left,top:c.top-box.top,w:c.width,h:c.height,
+                    dx:box.left-full.left,dy:box.top-full.top};
+                for (const edge of edges) {
+                    const {pin}=edge;
+                    const rgb=getComputedStyle(pin.dot).backgroundColor.match(/[0-9.]+/g);
+                    edge.rgb=rgb ? rgb.slice(0,3).map(v=>Number(v)/255) : [.7,.7,.7];
                     const d=pin.dot.getBoundingClientRect();
                     pin.x=d.left+d.width/2-box.left;
                     pin.y=d.top+d.height/2-box.top;
                 }
+                brain?.layoutChanged();
                 followPose(pose);
                 if (performance.now()<magneticUntil) scheduleLayout();
             });
@@ -1944,24 +2280,13 @@
                 marker.setAttribute('cy',top+h*point.y);
                 marker.style.opacity=1;
             }
-            for (const {key,pin,line,pulse} of edges) {
-                const point=pose.get(key);
-                if (!point || pin.x===undefined) {
-                    line.removeAttribute('d');
-                    pulse.removeAttribute('d');
-                    continue;
-                }
-                const x=left+w*point.x, y=top+h*point.y, u=pin.x, v=pin.y;
-                const path=compactScene.matches ? 'M'+u+' '+v+' C'+u+' '+(v*.39+y*.61)+' '+x+' '+(v*.58+y*.42)+' '+x+' '+y :
-                    'M'+u+' '+v+' C'+(u*.44+x*.56)+' '+v+' '+(u*.61+x*.39)+' '+y+' '+x+' '+y;
-                line.setAttribute('d',path);
-                pulse.setAttribute('d',path);
-            }
         }
         observe(cortex,scheduleLayout);
         listen(compactScene,'change',()=>{if (visible()) paint();});
         listen(wideScene,'change',()=>{if (visible()) paint();});
         space.addEventListener('transitionend',scheduleLayout);
+        observe(get('.usage-context'),()=>{ brain?.resize(); scheduleLayout(); });
+        observe(get('.usage-masthead'),()=>{ brain?.resize(); scheduleLayout(); });
         function updateNumbers(span,roleUnknown=false) {
             const total=key=>{
                 const values=span.map(day=>day.row[key]).filter(valid);
@@ -2041,7 +2366,8 @@
             calendarPanel(previous,name);
             get('.usage-transport').inert=name==='year';
             if (previous==='details' && name!=='details') clearDetailPreview();
-            dialog.classList.toggle('is-inspecting',name==='details'||name==='lens');
+            dialog.classList.toggle('is-inspecting',['details','lens','tools'].includes(name));
+            dialog.classList.toggle('covers-network',!back && !dialog.classList.contains('is-inspecting'));
             if (name==='lens') setupComparison();
             space.inert=!back;
             // Keep the active filters available when looking at their breakdown.
@@ -2229,16 +2555,16 @@
                 dialog.classList.remove('has-year-mesh');
                 brain?.year(null,null,view==='brain');
             }
-            if ((!annual && !['brain','details','lens'].includes(view)) || !visible()) { brain?.run(false); return; }
+            if ((!annual && !['brain','details','lens','tools'].includes(view)) || !visible()) { brain?.run(false); return; }
             if (!brain && !loading) {
                 loading=true;
-                renderer??=brainRenderer(cortex,weekday).catch(() => null);
+                renderer??=brainRenderer(surface,weekday,cortex).catch(() => null);
                 renderer.then(result => {
                     if (signal.aborted) return;
                     brain=result;
                     if (result) {
                         brain.rebind(weekday);
-                        brain.onPose(followPose);
+                        brain.onPose(followPose,channelState);
                     }
                     else {
                         space.classList.add('is-fallback');
@@ -2746,6 +3072,126 @@
             if (view==='lens') panel('brain',true);
             else paint();
         }
+        // Calls have a source and day, but no reliable token, price or project attribution.
+        // Keep the all-time ordering stable while the shared timeline moves.
+        const toolsPane=get('[data-pane="tools"]');
+        const toolRows=new Map();
+        const allCalls=Object.entries(data.tools?.totals ?? {}).sort(([a,x],[b,y])=>y-x || a.localeCompare(b));
+        let inspectedTool=null, toolPeak=null;
+        const toolSlider=get('[data-tool-slider]');
+        if (toolsPane) {
+            const total=allCalls.reduce((n,[,count])=>n+count,0);
+            const summary=get('[data-tool-summary]');
+            const action=get('[data-panel="tools"]');
+            action.hidden=summary.hidden=!total;
+            get('[data-tool-missing]').hidden=!!total;
+            if (total) {
+                text(summary.querySelector('strong'),number.format(total));
+                text(get('[data-tool-total]'),number.format(total));
+                get('[data-tools-partial]').hidden=!data.tools.partial;
+                get('[data-tools-wrapper]').hidden=!data.tools.totals['Functions Exec'];
+                summary.addEventListener('click',()=>panel('tools'));
+                toolSlider.addEventListener('input',()=>scrubTo(toolSlider.valueAsNumber));
+                toolSlider.addEventListener('click',()=>{
+                    if (whole) scrubTo(toolSlider.valueAsNumber);
+                });
+                for (const [name,n] of allCalls) {
+                    const el=document.createElement('button');
+                    el.type='button';
+                    const title=document.createElement('span'), count=document.createElement('b');
+                    const amount=document.createElement('strong');
+                    text(title,name);
+                    text(amount,number.format(n));
+                    el.style.setProperty('--share',n/allCalls[0][1]);
+                    el.append(title,count,amount);
+                    el.addEventListener('click',()=>{
+                        inspectedTool=inspectedTool===name ? null : name;
+                        renderTools(visibleDays());
+                        if (inspectedTool && toolsPane.scrollTop>0) {
+                            toolSlider.focus({preventScroll:true});
+                            toolsPane.scrollTo({top:0,behavior:motion()?'smooth':'instant'});
+                        }
+                    });
+                    get('[data-tool-list]').append(el);
+                    toolRows.set(name,{el,count,amount});
+                }
+                get('[data-tool-peak]').addEventListener('click',()=>{
+                    if (toolPeak!=null) selectDay(toolPeak);
+                });
+                get('[data-tool-reset]').addEventListener('click',()=>{
+                    const last=toolRows.get(inspectedTool);
+                    inspectedTool=null;
+                    renderTools(visibleDays());
+                    last?.el.focus();
+                });
+                get('[data-tool-period]').addEventListener('click',()=>{
+                    stop();
+                    whole=!whole;
+                    paint();
+                });
+            }
+        }
+        function renderTools(span) {
+            if (!toolsPane || !toolRows.size) return;
+            const sums=new Map();
+            for (const day of span) {
+                for (const [name,value] of Object.entries(data.tools.days[iso(day.stamp)] ?? {})) {
+                    sums.set(name,(sums.get(name) || 0)+value);
+                }
+            }
+            const scope=whole ? 'Period' : 'Day';
+            text(get('[data-tool-scope]'),scope);
+            text(get('[data-tool-period]'),whole ? 'Show day' : 'Show period');
+            for (const [name,{el,count,amount}] of toolRows) {
+                const value=sums.get(name);
+                text(count,value ? number.format(value) : '—');
+                el.setAttribute('aria-pressed',String(inspectedTool===name));
+                el.setAttribute('aria-label',name+', '+scope+': '+(value || 'no calls recorded')+', all time: '+amount.textContent);
+            }
+            const values=period.map(day=>{
+                const counts=data.tools.days[iso(day.stamp)];
+                if (!counts) return 0;
+                return inspectedTool ? (counts[inspectedTool] || 0) : Object.values(counts).reduce((a,b)=>a+b,0);
+            });
+            const high=Math.max(...values);
+            const peak=values.indexOf(high);
+            toolPeak=high ? period[peak].stamp : null;
+            const go=get('[data-tool-peak]');
+            go.disabled=!high;
+            text(go,high ? 'Peak · '+shortDate.format(toolPeak)+' · '+number.format(high)+' ↗' : 'No calls in range');
+            text(get('[data-tool-focus]'),inspectedTool ?? 'All tools');
+            get('[data-tool-reset]').hidden=!inspectedTool;
+            const plot=get('[data-tool-signal]');
+            const index=(selected-windowStart)/dayMs;
+            const step=480/values.length;
+            // Keep each bar in place while the tool or selected day changes.
+            if (plot.childElementCount!==values.length) {
+                const bars=values.map((_,i)=>{
+                    const path=document.createElementNS(plot.namespaceURI,'path');
+                    path.setAttribute('d','M'+((i+.5)*step).toFixed(2)+' 42v-40');
+                    return path;
+                });
+                plot.replaceChildren(...bars);
+                plot.style.strokeWidth=String(Math.min(10,step*.7));
+                toolSlider.max=String(values.length-1);
+                toolSlider.style.setProperty('--step',100/values.length+'%');
+            }
+            plot.classList.toggle('is-moving',motion());
+            values.forEach((value,i)=>{
+                const bar=plot.children[i];
+                bar.style.transform='scaleY('+(high ? value/high : 0)+')';
+                bar.style.opacity=whole || index===i ? '1' : '.46';
+            });
+            const count=whole ? values.reduce((a,b)=>a+b,0) : values[index];
+            const reading=count ? number.format(count)+(count===1?' call':' calls') : 'No calls recorded';
+            toolSlider.value=String(index);
+            toolSlider.setAttribute('aria-label',(inspectedTool ?? 'All tools')+' by day');
+            toolSlider.setAttribute('aria-valuetext',whole ? 'Whole period, '+reading : fullDate.format(selected)+', '+reading);
+            text(get('[data-tool-range]'),dateSpan(period));
+            text(get('[data-tool-reading]'),(whole ? 'Period' : shortDate.format(selected))+' · '+reading);
+        }
+
+
         function setupComparison() {
             const span=reference || visibleDays();
             for (const [name,day] of [['start',span[0]],['finish',span.at(-1)]]) {
@@ -3030,6 +3476,7 @@
             inspect();
             updateOrbits();
             if (view==='details') renderConnections();
+            if (view==='tools') renderTools(span);
             updateCursor();
         }
         function removeFilter(dim) {
@@ -3879,7 +4326,7 @@
         });
         if (brain) {
             brain.rebind(weekday);
-            brain.onPose(followPose);
+            brain.onPose(followPose,channelState);
         }
         toggle('metric',metric);
         setDepth('depth');
@@ -4062,11 +4509,14 @@
             if (!dialog.open) return;
             if (data?.source!==id) throw new Error();
             const retained=releaseView();
-            const canvas=get('[data-cortex]'), from=canvas.getBoundingClientRect();
+            const canvas=get('[data-brain-hit]'), from=canvas.getBoundingClientRect();
             const shell=template.cloneNode(true);
-            shell.querySelector('[data-cortex]').replaceWith(canvas);
+            shell.querySelector('[data-brain-hit]').replaceWith(canvas);
+            shell.querySelector('[data-cortex]').remove();
             dialog.className=template.className;
-            dialog.replaceChildren(...shell.childNodes);
+            // Leave the live WebGL canvas attached while changing source controls.
+            for (const child of [...dialog.childNodes]) if (child!==get('[data-cortex]')) child.remove();
+            dialog.append(...shell.childNodes);
             delete root.dataset.split;
             root.querySelector('[data-total="hours"]').parentElement.hidden=false;
             history.replaceState(null,'',link.href);

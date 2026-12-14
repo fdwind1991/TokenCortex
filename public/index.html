@@ -33,6 +33,7 @@
         <button type="button" class="public-text-link" aria-haspopup="dialog" data-open><span>Open network</span> ↗</button>
     </div>
     <dialog aria-labelledby="usage-title">
+        <canvas data-cortex aria-hidden="true"></canvas>
         <header class="usage-masthead">
             <div><h2 id="usage-title" tabindex="-1" autofocus><span>TokenCortex</span></h2>
                 <button data-panel="lens" aria-label="View and compare">
@@ -42,6 +43,9 @@
             </div>
             <nav data-sources data-quick aria-label="Switch local source" hidden></nav>
             <div class="usage-actions">
+                <button data-panel="tools" aria-label="Tool calls" title="Tool calls" hidden>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg><span>Tools</span>
+                </button>
                 <button data-panel="profile" aria-label="Overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-1a8 6 0 0 1 16 0v1"/></svg><span>Overview</span></button>
                 <button data-share aria-label="Copy date"><span>Copy date</span>                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8H5v13h14V8h-4M12 15V2m-5 5 5-5 5 5"/></svg>
                 </button>
@@ -98,7 +102,7 @@
                                 </button>
                                                     </section>
                                         <div class="usage-core">
-                        <canvas data-cortex tabindex="0" aria-label="Brain" aria-describedby="usage-tap"></canvas>
+                        <div data-brain-hit role="group" tabindex="0" aria-label="Brain" aria-describedby="usage-tap"></div>
                         <div data-fallback hidden></div>
                         <div class="usage-recovery" hidden>
                             <span data-notice></span>
@@ -130,31 +134,55 @@
                     <div class="usage-bar">
                         <button data-return>← <span>Back</span></button>
                         <strong data-caption></strong>
+                        <button type="button" data-lens-jump aria-controls="usage-lens-compare" hidden>Compare ↓</button>
                     </div>
                     <div data-pane="lens" class="usage-lens" hidden>
-                        <nav data-sources aria-label="Local sources" hidden></nav>
-                        <div class="usage-modes">
-                                                            <button data-mode="tokens"><span><span>Tokens</span></span><strong></strong></button>
-                                                            <button data-mode="cache"><span><span>Cache share</span></span><strong></strong></button>
-                                                            <button data-mode="cost"><span><span>API equivalent</span></span><strong></strong></button>
-                                                            <button data-mode="hours"><span><span>Agent hours</span></span><strong></strong></button>
-                                                            <button data-mode="turns"><span><span>Tasks</span></span><strong></strong></button>
-                                                            <button data-mode="efficiency"><span><span>Tokens per task</span></span><strong></strong></button>
-                                                    </div>
-                        <p data-mode-caption></p>
-                        <h3><span>Compare</span></h3>
-                        <div class="usage-actions-row">
-                            <button data-pin><span>Pin this reading</span></button>
-                            <button data-previous><span>Previous period</span></button>
+                        <div id="usage-lens-views" role="group" aria-label="Sources and views" tabindex="-1">
+                            <nav data-sources aria-label="Local sources" hidden></nav>
+                            <div class="usage-modes">
+                                <button data-mode="tokens"><span><span>Tokens</span></span><strong></strong></button>
+                                <button data-mode="cache"><span><span>Cache share</span></span><strong></strong></button>
+                                <button data-mode="cost"><span><span>API equivalent</span></span><strong></strong></button>
+                                <button data-mode="hours"><span><span>Agent hours</span></span><strong></strong></button>
+                                <button data-mode="turns"><span><span>Tasks</span></span><strong></strong></button>
+                                <button data-mode="efficiency"><span><span>Tokens per task</span></span><strong></strong></button>
+                            </div>
+                            <p data-mode-caption></p>
                         </div>
-                        <form data-compare-form>
-                            <label><span>From</span><input type="date" name="start" required></label>
-                            <label><span>To</span><input type="date" name="finish" required></label>
-                            <button><span>Set reference</span> ↗</button>
-                        </form>
-                        <p data-compare-error role="status"></p>
-                        <p><span>Set the reference, then move the timeline or choose a range. Both readings use the same filters.</span></p>
-                        <button data-stop-compare hidden><span>End comparison</span> ×</button>
+                        <section id="usage-lens-compare" aria-labelledby="usage-lens-compare-title">
+                            <h3 id="usage-lens-compare-title" tabindex="-1"><span>Compare</span></h3>
+                            <div class="usage-actions-row">
+                                <button data-pin><span>Pin this reading</span></button>
+                                <button data-previous><span>Previous period</span></button>
+                            </div>
+                            <form data-compare-form>
+                                <label><span>From</span><input type="date" name="start" required></label>
+                                <label><span>To</span><input type="date" name="finish" required></label>
+                                <button><span>Set reference</span> ↗</button>
+                            </form>
+                            <p data-compare-error role="status"></p>
+                            <p><span>Set the reference, then move the timeline or choose a range. Both readings use the same filters.</span></p>
+                            <button data-stop-compare hidden><span>End comparison</span> ×</button>
+                        </section>
+                    </div>
+                    <div data-pane="tools" class="usage-tools" hidden>
+                        <div class="tool-head">
+                            <div><strong data-tool-total></strong><span>All time · all projects</span></div>
+                            <button type="button" data-tool-period></button>
+                        </div>
+                        <div class="tool-signal">
+                            <div><strong data-tool-focus></strong><button data-tool-reset hidden aria-label="Show all tools">×</button><button data-tool-peak></button></div>
+                            <div class="tool-plot">
+                                <svg data-tool-signal viewBox="0 0 480 44" preserveAspectRatio="none" aria-hidden="true"></svg>
+                                <input type="range" min="0" step="1" data-tool-slider aria-label="Tool calls by day">
+                            </div>
+                            <small><span data-tool-range></span><span data-tool-reading></span></small>
+                        </div>
+                        <div class="tool-columns"><span>Tool</span><span data-tool-scope></span><span>All time</span></div>
+                        <div data-tool-list></div>
+                        <p>Counts include attempts across all projects in this source, regardless of network filters. A dash means no calls were recorded.</p>
+                        <p data-tools-wrapper hidden>Functions Exec counts wrapper calls. Nested operations are not inferred from code.</p>
+                        <p data-tools-partial hidden>Some records are incomplete. Counts may be low.</p>
                     </div>
                     <div id="usage-filters" data-pane="filters" hidden>
                         <div class="usage-facets">
@@ -203,6 +231,8 @@
                                             </dl>
                 </section>
             </div>
+            <button type="button" data-tool-summary hidden><span>Tool calls · all time</span><strong></strong> ↗</button>
+            <p data-tool-missing hidden>No tool calls with usable IDs and dates were recorded in this source.</p>
             <div class="usage-analytics">
                                                     <section class="usage-group">
                         <h3><span>Agent sessions</span></h3>
@@ -384,7 +414,7 @@
                         <p data-codex-only><span>Estimate in USD using the bundled short-context rates per million tokens, including 30-minute cache writes where priced. Unpriced usage is excluded. Your actual bill can differ.</span></p>
                         <h3><span>Reading the network</span></h3>
                         <p data-scale></p>
-                        <p><span>Colour follows the group. More connections mean more volume. Brightness follows the reading relative to the peak day in the range. In token mix, input travels inward and output travels outward. Pulses illustrate recorded activity. Hover or focus a label to trace related paths.</span></p>
+                        <p><span>Follow projects into the network and models out. Larger flows branch into more active points and pulse more often. Pulses illustrate relative volume, not individual requests. Brightness reflects activity relative to the peak day. Hover or focus a label to trace recorded relationships.</span></p>
                     </div>
                 </div>
             </div>
@@ -589,7 +619,7 @@
                             <span data-copy="networkInvalid"><span>Select a valid reference within the recorded year.</span></span>
                             <span data-copy="networkCompareHelp"><span>Set the reference, then move the timeline or choose a range. Both readings use the same filters.</span></span>
                             <span data-copy="networkLegend"><span>Reading the network</span></span>
-                            <span data-copy="networkLegendBody"><span>Colour follows the group. More connections mean more volume. Brightness follows the reading relative to the peak day in the range. In token mix, input travels inward and output travels outward. Pulses illustrate recorded activity. Hover or focus a label to trace related paths.</span></span>
+                            <span data-copy="networkLegendBody"><span>Follow projects into the network and models out. Larger flows branch into more active points and pulse more often. Pulses illustrate relative volume, not individual requests. Brightness reflects activity relative to the peak day. Hover or focus a label to trace recorded relationships.</span></span>
                             <span data-copy="networkCoarse"><span>The source groups activity by day. Sessions, tasks and time are unavailable for individual agents.</span></span>
                             <span data-copy="networkPath"><span>Recorded connections</span></span>
                             <span data-copy="networkFocus"><span>Explore</span></span>

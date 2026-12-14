@@ -51,7 +51,9 @@ By default, the first available source opens in the order Codex, Claude Code, Ol
 ## Reading the network
 
 - **Select** a project, model, role or token type to trace its contribution. Drag the network to rotate it. Open **Details** for the selected breakdown and estimate coverage. The mode menu below the title changes the measure.
-- **Explore time** with the day arrows, play button and curved scrubber. Tap the date to open the activity calendar. The 365-day window ends on the most recent reading, in the local time zone. The overview includes all recorded sessions with usable evidence.
+- **Tools** (the terminal icon) lists recorded calls across the entire source. Choose a tool to isolate its history, show the selected period, or jump to its busiest day in the current window. The network retains its project filters. Tool counts span all projects because the recording does not reliably attribute individual calls to token measurements.
+- **Follow the flow** from project labels into the coloured activity points and back out towards models. Larger flows fan out to more of the active vertices. Line width and pulse frequency reflect volume on a square-root scale relative to the peak day in the range or the total in period view. One cycle gathers energy along project branches, lights the active fibres and releases toward models. Direction and timing illustrate aggregate activity and do not reconstruct individual requests. Hover over a label or focus it with the keyboard to trace recorded relationships.
+- **Explore time** with the day arrows, play button and curved scrubber. Tap the date to open the activity calendar. The 365-day window ends on the latest usage reading or confirmed tool call in the local time zone. Tool-only days do not add token measurements. The overview includes all recorded sessions with usable evidence.
 - **Interpret the numbers** using the on-screen legend. Agent time sums observed task durations, including work in parallel. Tasks and time refer to all projects. A dash means unavailable. Missing days stay distinct from measured zeroes.
 
 ## Local discovery and limits
@@ -61,6 +63,14 @@ By default, the first available source opens in the order Codex, Claude Code, Ol
 - **Ollama** checks `~/.ollama` and the platform’s `Ollama` application data directory, including their `logs/` and `usage/` subdirectories. It reads timestamped [final API responses](https://docs.ollama.com/api/generate) with `done: true`, `prompt_eval_count` and `eval_count` in `usage.jsonl`, `responses.jsonl`, `ollama.jsonl` or `ollama-usage.jsonl` (optional numeric date suffix). Where present, [server logs](https://docs.ollama.com/troubleshooting) named `server.log` or `server-N.log` can provide partial history. Only paired prompt and generation timings bounded by same-day timestamps and a successful generation request are used. Response files take precedence for the whole day to avoid overlaps. Logs can rotate and omit counts. Installing a model or seeing a request status alone contributes no tokens. No system journal access, daemon or automatic request logging is required.
 - The application directories checked are `~/Library/Application Support` on macOS and `APPDATA` and `LOCALAPPDATA` on Windows. The viewer never crawls a disk or enumerates other users. Root links to relocated stores are supported. Nested links are skipped. JSONL and logs can also be compressed with gzip (`.gz`) or Zstandard (`.zst`). A large archive may take a while on first load. Reloading reuses up to 12,000 unchanged files per provider in memory. Stopping the process clears that cache.
 - **Scope** — Claude Code and Ollama show input and output in place of Codex task and duration metrics. Input includes reported cache activity. Ollama server timings do not identify a model, project, session or agent. Missing evidence is never inferred from chat text.
+
+### Tool coverage
+
+Open **Tools** from the toolbar or **Overview** to see all projects in the current source, independently of network filters. Select a tool to isolate its history. Drag across the bars, use the arrow keys or jump to **Peak** to move the shared timeline. **Show period** compares the current range against the complete archive.
+
+The viewer collects structured Codex calls and Claude Code assistant tool blocks with a stable call ID and timestamp. Each attempted call counts once, regardless of its outcome. Duplicate records and tool results do not add calls. A source must also have usable usage readings. Older calls can contribute to the all-time column outside the 365-day network window. A dash means no calls were found. No reliable call history is available from the supported Ollama records.
+
+TokenCortex uses a fixed list of display names. Unrecognized services and tools appear as **MCP** or **Other tool**. **Functions Exec** counts wrapper invocations only. The reader never infers nested tools by analyzing scripts or tool arguments. Missing IDs, ambiguous fork history and incomplete logs can lead to lower counts. Names of tools and aggregate counts are the only tool data sent to the local page.
 
 ## Data and privacy
 

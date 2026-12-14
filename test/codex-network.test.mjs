@@ -345,3 +345,72 @@ test('local labels follow project identity across days, disambiguate repeats and
     const hosted = describe(context,new Map(),key=>key);
     assert.ok([...hosted.values()].every(item=>!/(Orchid|Atlas)/.test(item.name)));
 });
+
+test('current width and packet frequency use the same increasing volume scale', () => {
+    const scale=runInNewContext(existing('routeScale')+'\nrouteScale');
+    assert.equal(scale(0,100),0);
+    assert.equal(scale(null,100),0);
+    assert.equal(scale(1,0),0);
+    assert.equal(scale(25,100),.5);
+    assert.equal(scale(110,100),1);
+    assert.ok(scale(5410,8000)>scale(220,8000)*4);
+});
+
+test('a fan reaches only coloured vertices in measured regions and keeps its IDs while rotating', () => {
+    const frame=runInNewContext(existing('frameCortex')+'\nframeCortex');
+    const targets=runInNewContext(existing('cortexTargets')+'\ncortexTargets');
+    const weights=runInNewContext(existing('currentWeights')+'\ncurrentWeights');
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const mesh=runInNewContext(existing('cortexMesh')+'\ncortexMesh');
+    const {points,partition}=mesh(positions);
+    const xy=new Float32Array(points.length*2);
+    const nodes=[{key:'alpha',value:630},{key:'beta',value:240},{key:'gamma',value:130}];
+    const {graph,anchors,regions}=partition(nodes,1000,1);
+    const records=[{keys:['alpha','model-A'],value:630},{keys:['beta','model-A'],value:240},
+        {keys:['gamma','model-B'],value:130}];
+    const observed=weights(1,'model-A',0,records);
+    assert.deepEqual(Array.from(observed, pair=>[...pair]),[['alpha',630],['beta',240]]);
+    const active=new Set([...graph.values()].flatMap(edge=>[edge.a,edge.b]));
+    for (const [w,h,vertical] of [[900,450,false],[328,295,true]]) {
+        const size=Math.min(w*.95,h*1.13);
+        const fan=power=>targets(points,anchors,observed,vertical,true,.125,power);
+        const strong=fan(.9), small=fan(.1);
+        assert.equal(fan(0).length,0);
+        assert.equal(targets(points,anchors,new Map(),vertical,true,.5,1).length,0);
+        assert.ok(strong.length>small.length);
+        assert.equal(strong.length,new Set(strong).size);
+        assert.ok(strong.every(id=>active.has(id) && observed.has(nodes[regions[id]].key)));
+        assert.ok(strong.some(id=>regions[id]===1));
+        assert.ok(strong.filter(id=>regions[id]===0).length>strong.length/2);
+        for (const yaw of [-2.4,-.29,1.3,2.7]) {
+            frame(points,yaw,-.18,[size/w,size/h],[0,0,1],xy);
+            assert.deepEqual(fan(.9),strong);
+            assert.ok(strong.every(id=>Number.isFinite(xy[id*2])&&Number.isFinite(xy[id*2+1])));
+        }
+    }
+});
+
+test('a sub-line group only receives its own single activity point', () => {
+    const targets=runInNewContext(existing('cortexTargets')+'\ncortexTargets');
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const mesh=runInNewContext(existing('cortexMesh')+'\ncortexMesh');
+    const {points,partition}=mesh(positions);
+    const {anchors,regions}=partition([{key:'x',value:1},{key:'y',value:999}],1000,20);
+    const ids=targets(points,anchors,new Map([['x',1]]),false,false,.5,.5);
+    assert.equal(ids.length,1);
+    assert.equal(regions[ids[0]],0);
+});
+
+test('energy travels in graph order, never across missing fibres, and rests at the loop boundary', () => {
+    const fronts=runInNewContext(existing('waveFronts')+'\nwaveFronts');
+    const level=runInNewContext(existing('waveLevel')+'\nwaveLevel');
+    const links=new Map([[1,[2]],[2,[1,3]],[3,[2,4]],[4,[3]],[9,[10]],[10,[9]]]);
+    assert.deepEqual(Array.from(fronts(links,[1,1]),ids=>[...ids]),[[1],[2],[3],[4]]);
+    assert.deepEqual(Array.from(fronts(links,[1,4]),ids=>[...ids]),[[1,4],[2,3]]);
+    for (const at of [.067,.272,.502,.694,.899]) {
+        assert.equal(level(at,at),1);
+        assert.equal(level(0,at),0);
+        assert.equal(level(1,at),0);
+        assert.ok(level(at-.036,at)<level(at+.036,at));
+    }
+});

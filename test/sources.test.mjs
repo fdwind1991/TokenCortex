@@ -291,3 +291,53 @@ test('the hundredth workspace remains selectable and private mode only changes l
     assert.deepEqual(named.days,privateMode.days);
     assert.doesNotMatch(JSON.stringify(privateMode),/Studio-/);
 });
+
+test('Claude calls in separate assistant chunks without usage remain source-wide and deduplicated', async t=>{
+    const home=await temporary(t);
+    const dir=await make(home,'projects','example');
+    const tool={timestamp:STAMP,sessionId:'private-id',type:'assistant',
+        message:{role:'assistant',content:[{type:'tool_use',id:'call-a',name:'Read',input:{file_path:SECRET}}]}};
+    await write(dir,'first.jsonl',[claude('one'),tool]);
+    await write(dir,'second.jsonl',[tool,{...tool,type:'user',message:{content:[{type:'tool_result',tool_use_id:'call-a',content:SECRET}]}}]);
+    const data=(await readSources(locations({claude:[home]}))).claude;
+    assert.equal(data.tokens,37);
+    assert.deepEqual(data.tools.totals,{'Read file':1});
+    assert.deepEqual(data.tools.days[DAY],{'Read file':1});
+    assert.ok(!JSON.stringify(data.tools).includes(SECRET));
+});
+
+test('extends Claude calendar from reconciled tool events and ignores late replays or conflicts', async t=>{
+    const home=await temporary(t);
+    const dir=await make(home,'projects','example');
+    const tool=(id,name,offset,sessionId='tools-only')=>({
+        timestamp:new Date(Date.parse(STAMP)+offset*86400000).toISOString(),
+        sessionId,type:'assistant',
+        message:{role:'assistant',content:[{type:'tool_use',id,name,input:{file_path:SECRET}}]},
+    });
+    await write(dir,'measured.jsonl',[claude('one')]);
+    await write(dir,'tools.jsonl',[tool('last-tool','Read',2)]);
+    const roots=locations({claude:[home]});
+    const before=(await readSources(roots)).claude;
+    assert.equal(before.date,'2026-09-22');
+    assert.equal(Object.keys(before.days).length,365);
+    assert.equal(before.tokens,37);
+    assert.equal(before.days[DAY].tokens,37);
+    assert.deepEqual(before.days[before.date],{tokens:null,hours:null,turns:null,models:{},projects:{},agents:{}});
+    assert.deepEqual(before.tools.days,{'2026-09-22':{'Read file':1}});
+
+    await write(dir,'archive.jsonl',[tool('last-tool','Read',3,'replay'),tool('conflict-tool','Read',4)]);
+    await write(dir,'conflict.jsonl',[tool('conflict-tool','Edit',5)]);
+    const after=(await readSources(roots)).claude;
+    assert.equal(after.date,before.date);
+    assert.deepEqual(after.days,before.days);
+    assert.deepEqual(after.tools,{...before.tools,partial:true});
+});
+
+test('keeps a Claude source with only tool observations absent from usage', async t=>{
+    const home=await temporary(t);
+    const dir=await make(home,'projects','example');
+    await write(dir,'tools.jsonl',[{timestamp:STAMP,sessionId:'only-tools',type:'assistant',
+        message:{role:'assistant',content:[{type:'tool_use',id:'only-tool',name:'Read'}]}}]);
+    const data=(await readSources(locations({claude:[home]}))).claude;
+    assert.equal(data,undefined);
+});
