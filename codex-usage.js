@@ -1,0 +1,6144 @@
+(() => {
+    const root = document.querySelector('[data-usage]');
+    if (!root || root.dataset.usageReady) return;
+    root.dataset.usageReady = '1';
+    const standalone = root.hasAttribute('data-standalone');
+    const meshURL = root.dataset.mesh || 'brain.points.json';
+    const dialog = root.querySelector('dialog');
+    const opener = root.querySelector('[data-open]');
+    const get = selector => dialog.querySelector(selector);
+    const all = selector => [...dialog.querySelectorAll(selector)];
+    const copy = key => get('[data-copy="' + key + '"]').textContent.trim();
+    const locale = root.lang;
+    const number = new Intl.NumberFormat(locale, {maximumFractionDigits:2});
+    const usd = new Intl.NumberFormat(locale, {style:'currency', currency:'USD', currencyDisplay:'code', maximumFractionDigits:2});
+    const compact = new Intl.NumberFormat(locale, {notation:'compact', maximumFractionDigits:2});
+    const percent = new Intl.NumberFormat(locale, {style:'percent', maximumFractionDigits:1});
+    const percentage = { format: value => value > 0 && value < .001 ? '<' + percent.format(.001) : percent.format(value) };
+    const shortDate = new Intl.DateTimeFormat(locale, {day:'numeric', month:'short', timeZone:'UTC'});
+    const fullDate = new Intl.DateTimeFormat(locale, {dateStyle:'long', timeZone:'UTC'});
+    const monthName = new Intl.DateTimeFormat(locale, {month:'short', timeZone:'UTC'});
+    const units = {
+        day:new Intl.NumberFormat(locale, {style:'unit', unit:'day'}),
+        hour:new Intl.NumberFormat(locale, {style:'unit', unit:'hour'})
+    };
+    const metrics = ['tokens','hours','turns'];
+    const mixKeys = ['freshInput','cacheRead','output','reasoning','cacheWrite','uncategorized'];
+    const roles = ['main','subs','guardian','other'];
+
+    const dayMs = 86400000;
+    const valid = value => Number.isFinite(value) && value >= 0;
+    const epoch = date => Date.parse(date + 'T00:00:00Z');
+    const iso = timestamp => new Date(timestamp).toISOString().slice(0,10);
+    const format = (value, metric = 'tokens') => {
+        if (!valid(value)) return '—';
+        if (metric==='cache') return percentage.format(value);
+        if (metric==='hoursPerTask' && value>0 && value<.01) return '<'+number.format(.01);
+        return (metric==='tokens'||metric==='efficiency' ? compact : metric==='cost'||metric==='costPerTask' ? usd : number).format(value);
+    };
+    const sum = values => values.reduce((total, value) => total + value, 0);
+    const metricName = key => key==='cache'?copy('mCache'):key==='efficiency'?copy('mEfficiency'):
+        get('[data-metric="' + key + '"] > span > span').textContent.trim();
+    const button = (text, value) => Object.assign(document.createElement('button'), {textContent:text, type:'button', value});
+    const readLink = () => /^#codex-usage(?:-(\d{4}-\d{2}-\d{2}))?$/.exec(location.hash);
+
+    function totals(rows) {
+        const models = new Map();
+        for (const {models:chartModels} of rows) {
+            for (const [model, vector] of Object.entries(chartModels ?? {})) {
+                if (!Array.isArray(vector) || vector.length !== mixKeys.length || !vector.every(valid)) continue;
+                const current = models.get(model) ?? mixKeys.map(() => 0);
+                vector.forEach((value, index) => { current[index] += value; });
+                models.set(model, current);
+            }
+        }
+        return models;
+    }
+
+    function estimate(models) {
+        const estimates = [...models].map(([model, vector]) => window.codexApiEstimate?.(model, vector))
+            .filter(value => value && valid(value.usd) && valid(value.pricedTokens) && value.pricedTokens > 0);
+        return {usd:sum(estimates.map(value => value.usd)), pricedTokens:sum(estimates.map(value => value.pricedTokens))};
+    }
+
+
+    // Keep an explicit choice on quiet days. Break equal token volumes in stable roster order.
+    function overviewRole(roster,totals,focus,limit=1) {
+        if (focus) return [focus];
+        return roster.filter(key=>totals.get(key)>0).sort((a,b)=>totals.get(b)-totals.get(a)).slice(0,limit);
+    }
+
+    function projectBreakdown(days, filters, source, knownRoles) {
+        const [, modelFilter, mixFilter, roleFilter = null] = filters;
+        const projects = new Map();
+        const combined = source === 'all';
+        const combineRoles = (row, project, model, mix, value) => {
+            if (!project.startsWith('codex:') || !model.startsWith('codex:')) return [];
+            const parts = row.codexAgents?.[project]?.[model];
+            if (!parts) return [];
+            const index = mixKeys.indexOf(mix);
+            const roles = Object.entries(parts).map(([role, vector]) => [role, vector?.[index]]);
+            // Attribution is useful only when the recorded role slices fit this exact token bucket.
+            if (roles.some(([, n]) => !Number.isSafeInteger(n) || n < 0) ||
+                roles.reduce((total, [, n]) => total+n, 0) > value) return [];
+            return roles;
+        };
+        const add = (ranking, name, value) => ranking.set(name, (ranking.get(name) ?? 0)+value);
+        for (const {row, records} of days) {
+            for (const {keys:[project, model, mix, role], value} of records) {
+                if ((modelFilter != null && model !== modelFilter) || (mixFilter != null && mix !== mixFilter)) continue;
+                const roles = combined ? combineRoles(row, project, model, mix, value) : role == null ? [] : [[role,value]];
+                const selected = roleFilter === null ? roles : roles.filter(([key]) => key === roleFilter);
+                const tokens = roleFilter === null ? value : selected.reduce((total, [, n]) => total+n, 0);
+                if (!tokens) continue;
+                if (!projects.has(project)) projects.set(project,{tokens:0, models:new Map(), roles:new Map(), attributed:0});
+                const summary = projects.get(project);
+                summary.tokens += tokens;
+                add(summary.models, model, tokens);
+                for (const [key, count] of selected) {
+                    if (!count || !knownRoles.has(key)) continue;
+                    add(summary.roles, key, count);
+                    summary.attributed += count;
+                }
+            }
+        }
+        const top = ranking => [...ranking].sort(([a,x],[b,y]) => y-x || a.localeCompare(b)).slice(0,2);
+        return new Map([...projects].map(([key,{tokens,models,roles,attributed}]) =>
+            [key,{tokens, models:top(models), roles:top(roles), unattributed:tokens-attributed}]));
+    }
+
+    // Only the coarse kinds, purposes and tiers from the validated feed reach the page.
+    function describeProjects(context, vocabulary, copy, useNames = false) {
+        const projects=new Map();
+        const groups=new Map();
+        for (const id of Object.keys(context).sort()) {
+            const {kind,size,purpose}=context[id];
+            const base=copy('kind'+kind[0].toUpperCase()+kind.slice(1));
+            const name=(useNames ? context[id].name : null) ?? vocabulary.get(purpose+'_'+kind) ?? vocabulary.get(purpose) ?? base;
+            if (!groups.has(name)) groups.set(name,[]);
+            groups.get(name).push(id);
+            const measured = ['xs','s','m','l','xl'].includes(size);
+            projects.set(id,{name,base,size:measured ? size : null, sizeEvidence:size});
+        }
+        // Sort by persistent alias, never by today's changing volume or the visible subset.
+        for (const ids of groups.values()) {
+            if (ids.length<2) continue;
+            ids.forEach((id,index)=>{
+                let suffix='';
+                for (let i=index+1;i>0;i=Math.floor((i-1)/26)) suffix=String.fromCharCode(65+(i-1)%26)+suffix;
+                projects.get(id).name+=' '+suffix;
+            });
+        }
+        return projects;
+    }
+
+
+    function usageIndex(data) {
+        const mixIndex = new Map(mixKeys.map((key, index) => [key, index]));
+        const hasRoles = Object.values(data.days ?? {}).some(day => day.agents != null);
+        const days = Object.entries(data.days ?? {}).map(([date, row]) => {
+            const records = [];
+            if (valid(row.tokens)) {
+                let attributed = 0;
+                const projects = row.projects ?? {unknown:row.models ?? {}};
+                for (const [project, models] of Object.entries(projects)) {
+                    for (const [model, vector] of Object.entries(models)) {
+                        const slices = row.agents?.[project]?.[model];
+                        for (const [role, parts] of slices ? Object.entries(slices) : [[null,vector]]) {
+                            for (let index = 0; index < mixKeys.length; index++) {
+                                const value = parts[index];
+                                if (!valid(value) || value === 0) continue;
+                                const keys = [project,model,mixKeys[index]];
+                                if (role !== null) keys.push(role);
+                                records.push({keys,value});
+                                attributed += value;
+                            }
+                        }
+                    }
+                }
+                // Totals in the legacy feed can precede both project and model attribution.
+                if (row.projects == null && attributed < row.tokens) {
+                    records.push({keys:['unknown', 'other', 'uncategorized'], value:row.tokens - attributed});
+                }
+            }
+            return {stamp:epoch(date), row, records};
+        }).sort((a,b) => a.stamp - b.stamp);
+
+        function aggregate(daysArray, filters) {
+            const [project, model, mix, role = null] = filters;
+            const groups = Array.from({length:hasRoles?4:3}, () => new Map());
+            const models = new Map();
+            const records = [];
+            let tokens = 0;
+            let measured = 0;
+            // A legacy record without a role only affects a matching project, model and token type.
+            const roleGaps = new Set();
+            for (const day of daysArray) {
+                if (valid(day.row.tokens)) measured++;
+                for (const record of day.records) {
+                    const {keys, value} = record;
+                    if ((project !== null && keys[0] !== project) || (model !== null && keys[1] !== model) ||
+                        (mix !== null && keys[2] !== mix)) continue;
+                    if (role !== null && keys[3] !== role) {
+                        if (keys[3] == null) roleGaps.add(day.row);
+                        continue;
+                    }
+                    records.push(record);
+                    tokens += value;
+                    const modelKey = keys[1];
+                    let vector = models.get(modelKey);
+                    if (!vector) {
+                        vector = Array(mixKeys.length).fill(0);
+                        models.set(modelKey, vector);
+                    }
+                    vector[mixIndex.get(keys[2])] += value;
+                    for (let index = 0; index < groups.length; index++) {
+                        const group = groups[index];
+                        const key = keys[index];
+                        group.set(key, (group.get(key) ?? 0) + value);
+                    }
+                }
+            }
+            measured -= roleGaps.size;
+            return {tokens:tokens || (measured && !roleGaps.size ? 0 : null), models, groups, records, measured, roleGaps};
+        }
+
+        return {days, aggregate, hasRoles};
+    }
+
+    function yearGPU(gl) {
+        const instanced=gl.getExtension('ANGLE_instanced_arrays');
+        const arrays=gl.getExtension('OES_vertex_array_object');
+        if (!instanced || !arrays) return null;
+
+        const program=gl.createProgram();
+        function attach(kind,source) {
+            const shader=gl.createShader(kind);
+            gl.shaderSource(shader,source);
+            gl.compileShader(shader);
+            gl.attachShader(program,shader);
+            gl.deleteShader(shader);
+        }
+        attach(gl.VERTEX_SHADER,`
+            attribute vec3 corner;
+            attribute vec3 block;
+            attribute vec3 amountOpacityMarker;
+            uniform vec4 projection;
+            uniform vec4 screen;
+            uniform float unit, unfold;
+            varying mediump vec2 uv;
+            varying mediump float side, amount, ground, flatMark;
+
+            void main() {
+                uv=corner.xy;
+                side=corner.z;
+                amount=amountOpacityMarker.x;
+                ground=amountOpacityMarker.y;
+                flatMark=amountOpacityMarker.z;
+                float hi=.42*smoothstep(.50,.80,unfold);
+                float lo=-hi;
+                float c=projection.x;
+                float s=projection.y;
+                float a=projection.z;
+                float b=projection.w;
+                vec3 p;
+                if (side<.5) {
+                    p=vec3(s>0. ? hi : lo,mix(lo,hi,uv.x),uv.y*block.z);
+                } else if (side<1.5) {
+                    p=vec3(mix(lo,hi,uv.x),c>0. ? hi : lo,uv.y*block.z);
+                } else {
+                    p=vec3(mix(lo,hi,uv.x),mix(lo,hi,uv.y),block.z);
+                }
+                p.z*=smoothstep(.65,1.,unfold);
+                p.xy+=block.xy;
+                vec2 at=screen.xy+unit*vec2(p.x*c-p.y*s,(p.x*s+p.y*c)*a-p.z*b);
+                gl_Position=vec4(2.*at.x/screen.z-1.,1.-2.*at.y/screen.w,0.,1.);
+            }`);
+        attach(gl.FRAGMENT_SHADER,`
+            precision mediump float;
+            uniform vec3 ink, accent;
+            uniform float outline, opacity;
+            varying mediump vec2 uv;
+            varying mediump float side, amount, ground, flatMark;
+
+            void main() {
+                if (flatMark>.5) {
+                    float edge=min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y));
+                    if (side<1.5 || edge>outline) discard;
+                    float crisp=1.-smoothstep(outline*.58,outline,edge);
+                    gl_FragColor=vec4(ink*crisp,crisp)*opacity;
+                } else if (ground>0.) {
+                    gl_FragColor=vec4(ink*ground,ground)*opacity;
+                } else {
+                    vec3 shade=accent;
+                    if (side<.5) shade*=.62;
+                    else if (side<1.5) shade*=.82;
+                    else shade=mix(accent,vec3(1.),.24*(1.-amount));
+                    gl_FragColor=vec4(shade,1.)*opacity;
+                }
+            }`);
+        gl.linkProgram(program);
+        if (!gl.getProgramParameter(program,gl.LINK_STATUS)) {
+            gl.deleteProgram(program);
+            return null;
+        }
+        const projection=gl.getUniformLocation(program,'projection');
+        const screen=gl.getUniformLocation(program,'screen');
+        const unit=gl.getUniformLocation(program,'unit');
+        const unfold=gl.getUniformLocation(program,'unfold');
+        const ink=gl.getUniformLocation(program,'ink');
+        const accent=gl.getUniformLocation(program,'accent');
+        const outline=gl.getUniformLocation(program,'outline');
+        const opacity=gl.getUniformLocation(program,'opacity');
+        const vao=arrays.createVertexArrayOES();
+        const vertexBuffer=gl.createBuffer();
+        const valuesBuffer=gl.createBuffer();
+        const corners=[[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]];
+        const geometry=new Float32Array([0,1,2].flatMap(side=>corners.flatMap(([u,v])=>[u,v,side])));
+        const previousVAO=gl.getParameter(arrays.VERTEX_ARRAY_BINDING_OES);
+        const previousArray=gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+        arrays.bindVertexArrayOES(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER,vertexBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER,geometry,gl.STATIC_DRAW);
+        const corner=gl.getAttribLocation(program,'corner');
+        gl.enableVertexAttribArray(corner);
+        gl.vertexAttribPointer(corner,3,gl.FLOAT,false,12,0);
+        gl.bindBuffer(gl.ARRAY_BUFFER,valuesBuffer);
+        for (const [name,offset] of [['block',0],['amountOpacityMarker',12]]) {
+            const location=gl.getAttribLocation(program,name);
+            gl.enableVertexAttribArray(location);
+            gl.vertexAttribPointer(location,3,gl.FLOAT,false,24,offset);
+            instanced.vertexAttribDivisorANGLE(location,1);
+        }
+        arrays.bindVertexArrayOES(previousVAO);
+        gl.bindBuffer(gl.ARRAY_BUFFER,previousArray);
+
+        const sceneProgram=gl.getParameter(gl.CURRENT_PROGRAM);
+        let pool=new Float32Array(0), lastGrid, instances=0;
+        return (grid,frame) => {
+            if (gl.isContextLost() || !frame.w || !frame.h || !(frame.unit>0)) return false;
+            const progress=frame.unfold ?? 1;
+            if (!grid.length || progress<=.50) return true;
+            const required=(grid.length+1)*6;
+            const grow=required>pool.length;
+            if (grow) pool=new Float32Array(2**Math.ceil(Math.log2(required)));
+            let cursor=0, selected;
+            function instance(point,mark) {
+                pool[cursor++]=point.x;
+                pool[cursor++]=point.y;
+                pool[cursor++]=point.height;
+                pool[cursor++]=Math.min(1,(point.tokens || 0)/Math.max(frame.peak,.000001));
+                pool[cursor++]=point.height ? 0 : point.tokens===null ? .065 : .16;
+                pool[cursor++]=mark;
+            }
+            const upload=grid!==lastGrid;
+            if (upload) {
+                for (const point of grid) {
+                    instance(point,0);
+                    if (point.stamp===frame.selected) selected=point;
+                }
+                // The final instance paints only the selected outline, even over foreground blocks.
+                if (selected) instance(selected,1);
+                instances=cursor/6;
+            }
+            try {
+                arrays.bindVertexArrayOES(vao);
+                gl.bindBuffer(gl.ARRAY_BUFFER,valuesBuffer);
+                if (grow) gl.bufferData(gl.ARRAY_BUFFER,pool.byteLength,gl.DYNAMIC_DRAW);
+                if (upload) {
+                    gl.bufferSubData(gl.ARRAY_BUFFER,0,pool.subarray(0,cursor));
+                    lastGrid=grid;
+                }
+                gl.useProgram(program);
+                gl.uniform4f(projection,frame.c,frame.s,frame.a,frame.b);
+                gl.uniform4f(screen,frame.origin[0],frame.origin[1],frame.w,frame.h);
+                gl.uniform1f(unit,frame.unit);
+                gl.uniform1f(unfold,progress);
+                gl.uniform1f(opacity,Math.min(1,(progress-.50)/.26));
+                gl.uniform3fv(ink,frame.ink);
+                gl.uniform3fv(accent,frame.accent);
+                gl.uniform1f(outline,Math.max(.06,Math.min(.24,.86/(frame.unit*Math.max(.34,frame.a)))));
+                instanced.drawArraysInstancedANGLE(gl.TRIANGLES,0,18,instances);
+                return true;
+            } finally {
+                arrays.bindVertexArrayOES(previousVAO);
+                gl.bindBuffer(gl.ARRAY_BUFFER,previousArray);
+                gl.useProgram(sceneProgram);
+            }
+        };
+    }
+
+
+    function terrain(scene, points, choose, selection, drawYear, preview, committed, signal) {
+        const canvas = scene.querySelector('canvas');
+        const ctx = canvas.getContext('2d');
+        let yaw, pitch, drag, frame, hoverFrame, hits = [];
+        function reset() {
+            yaw = -.24;
+            pitch = .80;
+            requestDraw();
+        }
+        function requestDraw() {
+            if (!scene.hidden && !frame) frame = requestAnimationFrame(draw);
+        }
+        function draw() {
+            const peak = Math.max(.000001,...points.map(p => p.tokens || 0));
+            frame = null;
+            const w = canvas.clientWidth, h = canvas.clientHeight;
+            if (!w || !h) return;
+            const ratio = Math.min(3,devicePixelRatio || 1);
+            if (canvas.width !== Math.round(w * ratio)) canvas.width = Math.round(w * ratio);
+            if (canvas.height !== Math.round(h * ratio)) canvas.height = Math.round(h * ratio);
+            ctx.resetTransform();
+            ctx.clearRect(0,0,canvas.width,canvas.height);
+            const style = getComputedStyle(scene);
+            const accent = getComputedStyle(canvas).color;
+            const ink = style.color;
+            const c = Math.cos(yaw), s = Math.sin(yaw), a = Math.sin(pitch), b = Math.cos(pitch);
+            const wrap = w < 600 ? 27 : 53;
+            const grid = points.map(p => {
+                const x = p.week % wrap, y = p.day + Math.floor(p.week / wrap) * 15;
+                return {...p,x,y,depth:x*s + y*c, height:p.tokens ? .1 + 6*p.tokens/peak : 0};
+            }).sort((u,v) => u.depth - v.depth);
+            const project = (x,y,z) => [x*c-y*s,(x*s+y*c)*a-z*b];
+            const corners = grid.flatMap(p => [project(p.x,p.y,p.height),project(p.x,p.y,0)]);
+            const xs = corners.map(v => v[0]), ys = corners.map(v => v[1]);
+            const left = Math.min(...xs), top = Math.min(...ys);
+            const width = Math.max(...xs)-left, height = Math.max(...ys)-top;
+            const unit = Math.min((w-26)/(width+1.6),(h-38)/(height+1.6));
+            ctx.setTransform(ratio,0,0,ratio,0,0);
+            const screen = (x,y,z) => {
+                const [u,v] = project(x,y,z);
+                return [w/2 + (u-left-width/2)*unit, h/2 + (v-top-height/2)*unit];
+            };
+            const rgb=color=>color.match(/[\d.]+/g).slice(0,3).map(v=>Number(v)/255);
+            // Same projection for picking, month labels, the GPU mesh and the 2D fallback.
+            const gpu=drawYear(grid,{c,s,a,b,unit,wrap,weekday:points[0].day,origin:screen(0,0,0),w,h,peak,
+                selected:selection(),ink:rgb(ink),accent:rgb(accent)});
+            const path = vertices => {
+                const poly = new Path2D();
+                vertices.forEach(([x,y],i) => i ? poly.lineTo(x,y) : poly.moveTo(x,y));
+                poly.closePath();
+                return poly;
+            };
+            function fill(poly,color,alpha) {
+                if (gpu) return;
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = color;
+                ctx.fill(poly);
+            }
+            hits = [];
+            let marker;
+            for (const p of grid) {
+                const face = z => [[-.42,-.42],[.42,-.42],[.42,.42],[-.42,.42]]
+                    .map(([dx,dy]) => screen(p.x+dx,p.y+dy,z));
+                const cap = face(p.height), base = face(0);
+                if (p.height) {
+                    for (const edge of [s > 0 ? 1 : 3,c > 0 ? 2 : 0]) {
+                        const next = (edge+1)%4;
+                        const side = path([base[edge],base[next],cap[next],cap[edge]]);
+                        fill(side,accent,1);
+                        fill(side,'black',edge%2 ? .38 : .18);
+                        hits.push([side,p]);
+                    }
+                }
+                const lid = path(cap);
+                fill(lid,p.height ? accent : ink,p.height ? 1 : p.tokens === null ? .065 : .16);
+                if (p.height) fill(lid,'white',.24 * (1-p.tokens/peak));
+                hits.push([lid,p]);
+                if (p.stamp === selection()) marker = lid;
+            }
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = ink;
+            ctx.lineWidth = 1.6;
+            if (marker && !gpu) ctx.stroke(marker);
+            ctx.font = '11px ' + style.fontFamily;
+            ctx.textAlign = 'center';
+            ctx.fillStyle = ink;
+            ctx.globalAlpha = .68;
+            const labels = [];
+            for (const p of grid) {
+                if (!p.label) continue;
+                const gap=wrap===27 ? 1.78 : 2.45;
+                const [x,y] = screen(p.x,p.y+(c >= 0 ? gap : -6-gap),0);
+                if (labels.some(([u,v]) => Math.abs(u-x)<34 && Math.abs(v-y)<15)) continue;
+                labels.push([x,y]);
+                ctx.fillText(p.label,Math.max(14,Math.min(w-14,x)),Math.max(11,Math.min(h-3,y+4)));
+            }
+        }
+        function hit(x,y) {
+            if (canvas.closest('[hidden],[inert]')) return null;
+            const rect=canvas.getBoundingClientRect();
+            ctx.save();
+            ctx.resetTransform();
+            const match=hits.findLast(([path])=>ctx.isPointInPath(path,x-rect.left,y-rect.top));
+            ctx.restore();
+            return match?.[1].stamp ?? null;
+        }
+        canvas.addEventListener('pointerdown',event=>{
+            if (!event.isPrimary || event.button!==0) return;
+            cancelAnimationFrame(hoverFrame);
+            canvas.setPointerCapture(event.pointerId);
+            drag={id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,before:committed()};
+            if (event.pointerType!=='mouse') preview(hit(drag.x,drag.y));
+        });
+        canvas.addEventListener('pointermove',event=>{
+            if (!drag) {
+                if (event.pointerType!=='mouse' || event.buttons) return;
+                cancelAnimationFrame(hoverFrame);
+                hoverFrame=requestAnimationFrame(()=>preview(hit(event.clientX,event.clientY)));
+                return;
+            }
+            if (drag.id!==event.pointerId) return;
+            const dx=event.clientX-drag.x, dy=event.clientY-drag.y;
+            if (!drag.moved && Math.hypot(dx,dy)<5) return;
+            if (!drag.moved) preview(drag.before);
+            drag.moved=true;
+            yaw=drag.yaw+dx*.009;
+            pitch=Math.max(.25,Math.min(1.48,drag.pitch+dy*.008));
+            requestDraw();
+        });
+        canvas.addEventListener('pointerleave',()=>{
+            cancelAnimationFrame(hoverFrame);
+            if (!drag) preview(committed());
+        });
+        canvas.addEventListener('pointerup',event=>{
+            if (drag?.id!==event.pointerId) return;
+            const moved=drag.moved;
+            drag=null;
+            if (!moved) {
+                const stamp=hit(event.clientX,event.clientY);
+                if (stamp!==null) choose(stamp);
+            }
+        });
+        canvas.addEventListener('pointercancel',event=>{
+            if (event.pointerId!==drag?.id) return;
+            preview(drag.before);
+            drag=null;
+        });
+        canvas.addEventListener('lostpointercapture',event=>{
+            if (event.pointerId===drag?.id) drag=null;
+        });
+        get('[data-reset-view]').addEventListener('click',reset);
+        const observer=new ResizeObserver(requestDraw);
+        observer.observe(canvas);
+        signal.addEventListener('abort',()=>{
+            observer.disconnect();
+            cancelAnimationFrame(frame);
+            cancelAnimationFrame(hoverFrame);
+        },{once:true});
+        reset();
+        return requestDraw;
+    }
+
+    // Keep x on calendar time. Monotone cubic segments cannot overshoot either
+    // endpoint. A gap uses a separate dashed chord and has no selectable value.
+    function curve(values, ceiling) {
+        const points = values.flatMap((v,i) => valid(v) ? [{
+            i, x:values.length === 1 ? 320 : 640*i/(values.length-1), y:180-180*v/ceiling
+        }] : []);
+        let line = '', bridge = '', area = '', markers = '';
+        const slope = (a,b) => (b.y-a.y)/(b.x-a.x);
+        const tangent = i => {
+            const prev = points[i-1], p = points[i], next = points[i+1];
+            if (!prev || !next) return 0;
+            const a = slope(prev,p), b = slope(p,next);
+            return a*b <= 0 ? 0 : 2*a*b/(a+b);
+        };
+        points.forEach(({x,y,i},n) => {
+            const prev = points[n-1];
+            if (values.length <= 45 || !prev || i-prev.i>1 || points[n+1]?.i !== i+1)
+                markers += 'M' + x + ' ' + y + 'h.01';
+            if (!prev) return;
+            const start = 'M' + prev.x + ' ' + prev.y;
+            const d = (x-prev.x)/3;
+            const segment = 'C' + [prev.x+d,prev.y+d*tangent(n-1),x-d,y-d*tangent(n),x,y].join(' ');
+            if (i-prev.i === 1) {
+                line += start + segment;
+                area += start + segment + 'V180H' + prev.x + 'Z';
+            } else bridge += start + segment;
+        });
+
+        points.forEach((point,i)=>{ point.tangent=tangent(i); });
+        return {points,line,bridge,area,markers};
+    }
+
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+
+    // Spatial correspondence only. The calendar reads its actual values from the daily series.
+    // Split the narrow layout into two bands before sorting columns to avoid long crossing paths.
+    function calendarSlots(points,wrap,weekday) {
+        const slots=new Map();
+        const sorted=points.slice().sort((a,b)=>b[1]-a[1]);
+        const offset=day=>Math.ceil(Math.min(365,day)*points.length/365);
+        for (let start=0; start<365;) {
+            const end=Math.min(365,start ? start+wrap*7 : wrap*7-weekday);
+            const band=sorted.slice(offset(start),offset(end)).sort((a,b)=>a[0]-b[0]);
+            for (let day=start; day<end;) {
+                const next=Math.min(end,day+7-(day+weekday)%7);
+                const column=band.slice(offset(day)-offset(start),offset(next)-offset(start));
+                column.sort((a,b)=>b[1]-a[1]);
+                column.forEach((point,i)=>slots.set(point,Math.floor((offset(day)+i)*365/points.length)));
+                day=next;
+            }
+            start=end;
+        }
+        return slots;
+    }
+
+    // Anatomical surface sampled from the site's Blender asset (Anderson Winkler, CC BY-SA 3.0).
+    function cortexBridges(points,anchors,graph) {
+        const owner=new Int32Array(points.length).fill(-1);
+        const parent=new Int32Array(points.length);
+        const sizes=new Int32Array(points.length).fill(1);
+        const groups=[...anchors].sort(([a],[b])=>a<b ? -1 : a>b ? 1 : 0);
+        const members=groups.map(([key,{active}],index)=>{
+            const ids=[...active].sort((a,b)=>a-b);
+            for (const id of ids) {
+                owner[id]=index;
+                parent[id]=id;
+            }
+            return ids;
+        });
+        function root(id) {
+            while (id!==parent[id]) {
+                parent[id]=parent[parent[id]];
+                id=parent[id];
+            }
+            return id;
+        }
+        // Existing measured edges have zero additional cost.
+        for (const {a,b,key} of graph.values()) {
+            const group=owner[a];
+            if (group===-1 || group!==owner[b] || groups[group]?.[0]!==key) continue;
+            let x=root(a), y=root(b);
+            if (x===y) continue;
+            if (sizes[x]<sizes[y]) [x,y]=[y,x];
+            parent[y]=x;
+            sizes[x]+=sizes[y];
+        }
+
+        const bridges=[];
+        function earlier(a,b,from,to) {
+            return a<from || (a===from && b<to);
+        }
+        for (const [index,ids] of members.entries()) {
+            if (ids.length<2) continue;
+            const key=groups[index][0];
+            const byRoot=new Map();
+            for (const id of ids) {
+                const component=root(id);
+                if (!byRoot.has(component)) byRoot.set(component,[]);
+                byRoot.get(component).push(id);
+            }
+            const parts=[...byRoot.values()], count=parts.length;
+            if (count<2) continue;
+            const inTree=new Uint8Array(count);
+            const distances=new Float64Array(count).fill(Infinity);
+            const starts=new Int32Array(count).fill(-1);
+            const ends=new Int32Array(count).fill(-1);
+            let current=0;
+
+            // Prim on the contracted graph. Compute each cross-component point pair
+            // once, keeping only the best connection for each unconnected component.
+            for (let joined=1;joined<count;joined++) {
+                inTree[current]=1;
+                const attached=parts[current];
+                let next=-1;
+                for (let i=0;i<count;i++) {
+                    if (inTree[i]) continue;
+                    let best=distances[i], from=starts[i], to=ends[i];
+                    for (const u of attached) {
+                        const [x,y,z]=points[u];
+                        for (const v of parts[i]) {
+                            const p=points[v];
+                            const dx=x-p[0], dy=y-p[1], dz=z-p[2];
+                            const distance=dx*dx+dy*dy+dz*dz;
+                            if (distance>best) continue;
+                            const a=Math.min(u,v), b=Math.max(u,v);
+                            if (distance===best && !earlier(a,b,from,to)) continue;
+                            best=distance;
+                            from=a;
+                            to=b;
+                        }
+                    }
+                    distances[i]=best;
+                    starts[i]=from;
+                    ends[i]=to;
+                    if (next<0 || best<distances[next] ||
+                        (best===distances[next] && earlier(from,to,starts[next],ends[next]))) next=i;
+                }
+                bridges.push({a:starts[next],b:ends[next],key});
+                current=next;
+            }
+        }
+        return bridges;
+    }
+
+    // The full unfiltered snapshot sets the available space. Reserve room for
+    // both short bursts and long-running projects, even on days they are quiet.
+    function projectProfile(days) {
+        const totals=new Map(), peaks=new Map();
+        let maximum=0, sum=0;
+        for (const {records} of days) {
+            const daily=new Map();
+            let volume=0;
+            for (const {keys:[key],value} of records) {
+                daily.set(key,(daily.get(key) ?? 0)+value);
+                volume+=value;
+            }
+            for (const [key,value] of daily) {
+                totals.set(key,(totals.get(key) ?? 0)+value);
+                peaks.set(key,Math.max(peaks.get(key) ?? 0,value));
+            }
+            maximum=Math.max(maximum,volume);
+            sum+=volume;
+        }
+        const weights=new Map();
+        for (const [key,value] of totals) if (value>0)
+            weights.set(key,Math.max(value/sum,peaks.get(key)/maximum));
+        return {weights,peaks};
+    }
+
+    function cortexMesh(positions) {
+        const points = [], cells = new Map(), outline = [], triangles = [];
+        const step = .105, radius = .32;
+        const key = (x,y,z) => (x+32)*4096+(y+32)*64+z+32;
+        const distance = (a,b) => (a[0]-b[0])**2+(a[1]-b[1])**2+(a[2]-b[2])**2;
+        for (let i=0;i<positions.length;i+=3) {
+            const point = positions.slice(i,i+3);
+            const id = key(...point.map(v => Math.floor(v/step)));
+            if (!cells.has(id)) {
+                cells.set(id,points.length);
+                points.push(point);
+            }
+        }
+        const neighbours = points.map((point,index) => {
+            const [x,y,z] = point.map(v => Math.floor(v/step));
+            const near = [];
+            for (let i=x-3;i<=x+3;i++) for (let j=y-3;j<=y+3;j++) for (let k=z-3;k<=z+3;k++) {
+                const other = cells.get(key(i,j,k));
+                if (other !== undefined && other !== index) {
+                    const d = distance(point,points[other]);
+                    if (d<radius*radius) near.push({other,d});
+                }
+            }
+            near.sort((a,b) => a.d-b.d || a.other-b.other);
+            for (const {other} of near.slice(0,4)) if (other>index) outline.push(point,points[other]);
+            if (near.length>2 && distance(points[near[0].other],points[near[1].other])<.038)
+                triangles.push(point,points[near[0].other],points[near[1].other]);
+            return near.slice(0,22);
+        });
+
+        function seed(value) {
+            let hash = 2166136261;
+            for (const char of value) hash = Math.imul(hash ^ char.charCodeAt(0),16777619);
+            return hash >>> 0;
+        }
+        const ranking = new Map();
+        function anchorRank(id) {
+            if (!ranking.has(id)) {
+                const code = seed(id);
+                const x = (code % 997)/997*1.72-.86;
+                const y = ((code >>> 10) % 491)/491*1.05-.49;
+                const z = ((code >>> 19) % 173)/173*1.43-.72;
+                const origin = [x,y,z];
+                const distances = points.map(p => distance(p,origin));
+                const ranked = points.map((_,i) => i).sort((a,b) => distances[a]-distances[b]);
+                ranking.set(id,{ranked,distances,code});
+            }
+            return ranking.get(id);
+        }
+
+        // Plan one disjoint territory per project for the entire loaded history.
+        // Spatial cuts use the original 3D points, never a camera or a day's rank.
+        const territories=new WeakMap();
+        function mapProjects(weights) {
+            if (territories.has(weights)) return territories.get(weights);
+            const atlas=new Map(), distances=new Float32Array(points.length);
+            const groups=Array.from(weights,([key,weight])=>({key,weight,hash:seed(key)}))
+                .sort((a,b)=>b.weight-a.weight || a.hash-b.hash || a.key.localeCompare(b.key))
+                .slice(0,points.length);
+            const minimum=Math.min(3,Math.floor(points.length/Math.max(1,groups.length)));
+            const extra=points.length-minimum*groups.length;
+            const sum=groups.reduce((n,g)=>n+g.weight,0);
+            let assigned=0, cumulative=0;
+            for (const group of groups) {
+                cumulative+=group.weight;
+                const end=Math.round(extra*cumulative/sum);
+                group.size=minimum+end-assigned;
+                assigned=end;
+            }
+            // Stable key order keeps a rank change from permuting the two halves.
+            groups.sort((a,b)=>a.hash-b.hash || a.key.localeCompare(b.key));
+            function divide(groups,ids) {
+                if (groups.length===1) {
+                    const {key,hash}=groups[0];
+                    const centre=[0,0,0];
+                    for (const i of ids) for (let d=0;d<3;d++) centre[d]+=points[i][d]/ids.length;
+                    // Sticking to a real vertex avoids a hollow centre on a folded surface.
+                    const core=ids.reduce((a,b)=>distance(centre,points[a])<=distance(centre,points[b]) ? a : b);
+                    for (const id of ids) distances[id]=distance(points[core],points[id]);
+                    ids.sort((a,b)=>distances[a]-distances[b] || a-b);
+                    atlas.set(key,{ids,distances,hash});
+                    return;
+                }
+                let axis=0, widest=-1;
+                for (let d=0;d<3;d++) {
+                    let lo=Infinity, hi=-Infinity;
+                    for (const i of ids) { lo=Math.min(lo,points[i][d]); hi=Math.max(hi,points[i][d]); }
+                    if (hi-lo>widest) { widest=hi-lo; axis=d; }
+                }
+                ids.sort((a,b)=>points[a][axis]-points[b][axis] || a-b);
+                let cut=groups[0].size, at=1;
+                while (at<groups.length-1 && 2*cut+groups[at].size<ids.length) cut+=groups[at++].size;
+                divide(groups.slice(0,at),ids.slice(0,cut));
+                divide(groups.slice(at),ids.slice(cut));
+            }
+            if (groups.length) divide(groups,points.map((_,i)=>i));
+            territories.set(weights,atlas);
+            return atlas;
+        }
+
+        // Every prefix starts at the same nucleus. Attach each new point to an
+        // earlier neighbour, interleaving short cross-links as the front expands.
+        function growProject({ids,hash},key) {
+            const lines=[], inside=new Set([ids[0]]);
+            function link(a,b) {
+                if (a>b) [a,b]=[b,a];
+                return {a,b,key,id:a*points.length+b,rank:lines.length};
+            }
+            for (let i=1;i<ids.length;i++) {
+                const a=ids[i], earlier=neighbours[a].filter(({other})=>inside.has(other));
+                let parent=earlier[0]?.other;
+                if (parent===undefined) {
+                    let best=Infinity;
+                    for (const b of inside) {
+                        const d=distance(points[a],points[b]);
+                        if (d<best) { best=d; parent=b; }
+                    }
+                }
+                lines.push(link(a,parent));
+                if (earlier.length>1 && i%3===0 && i<ids.length-1) {
+                    const offset=1+((Math.imul(a+1,1580030173)^hash)>>>0)%Math.min(4,earlier.length-1);
+                    lines.push(link(a,earlier[offset].other));
+                }
+                inside.add(a);
+            }
+            return lines;
+        }
+
+        // A common unit for all projects and all days prevents a small territory
+        // filling early when many projects peak on different dates. The last edge
+        // always adds a vertex. The very same unit is used in the details legend.
+        const unitFloors=new WeakMap();
+        function projectUnit(weights,peaks,unit) {
+            if (unitFloors.get(peaks)?.weights!==weights) {
+                const atlas=mapProjects(weights);
+                let floor=0;
+                for (const [key,value] of peaks) {
+                    const area=atlas.get(key);
+                    if (!area || !value) continue;
+                    const capacity=(area.lines ??= growProject(area,key)).length;
+                    if (capacity) floor=Math.max(floor,value/capacity);
+                }
+                unitFloors.set(peaks,{weights,floor});
+            }
+            return Math.max(unit,unitFloors.get(peaks).floor);
+        }
+
+        function projectLayout(nodes,unit,weights) {
+            const atlas=mapProjects(weights);
+            const regions=new Int16Array(points.length).fill(-1);
+            const graph=new Map(), counts=new Map(), anchors=new Map();
+            nodes.forEach(({key,value},index)=>{
+                const area=atlas.get(key);
+                if (!area || !(value>0)) return;
+                const {ids,distances}=area;
+                const core=ids[0], active=new Set([core]);
+                const lines=area.lines ??= growProject(area,key);
+                const count=Math.min(lines.length,Math.round(value/unit));
+                for (let i=0;i<count;i++) {
+                    const edge=lines[i];
+                    graph.set(edge.id,edge);
+                    active.add(edge.a);
+                    active.add(edge.b);
+                }
+                for (const id of active) regions[id]=index;
+                anchors.set(key,{core,active,distances,nearby:[core]});
+                counts.set(key,count);
+            });
+            return {regions,graph,counts,anchors};
+        }
+
+        function partition(nodes,total,unit,weights) {
+            if (weights) return projectLayout(total>0 ? nodes : [],unit,weights);
+            const regions = new Int16Array(points.length).fill(-1);
+            const groups = nodes.map(({key,value},index) => ({
+                key,value,index,quota:value>0 && total>0 ? Math.max(Math.round(value/unit) ? 2 : 1,Math.floor(value/total*points.length)) : 0,
+                rank:anchorRank(String(key)),ids:[]
+            })).filter(g => g.quota);
+            if (!groups.length) return {regions,graph:new Map(),counts:new Map(),anchors:new Map()};
+            const allocated = groups.reduce((sum,g) => sum+g.quota,0);
+            groups.sort((a,b) => a.quota-b.quota || String(a.key).localeCompare(String(b.key)));
+            groups.at(-1).quota += points.length-allocated;
+
+            // Reserve compact regions around each smaller group's stable centre first.
+            for (const group of groups) {
+                for (const id of group.rank.ranked) {
+                    if (regions[id] !== -1) continue;
+                    regions[id] = group.index;
+                    group.ids.push(id);
+                    if (group.ids.length===group.quota) break;
+                }
+            }
+
+            const graph = new Map(), counts = new Map(), anchors = new Map();
+            for (const group of groups) {
+                const {key,index,ids,rank,value} = group;
+                // Keep both a stable centre and a few outer candidates for useful leaders when turning.
+                const nearby = ids.slice(0,20);
+                const stride = Math.max(1,Math.floor((ids.length-nearby.length)/24));
+                for (let i=nearby.length;i<ids.length;i+=stride) nearby.push(ids[i]);
+                const active=new Set();
+                anchors.set(key,{nearby,distances:rank.distances,active});
+                const target = Math.round(value/unit);
+                const candidates = [];
+                const visited = new Set();
+                function consider(a,b,d) {
+                    if (a>b) [a,b] = [b,a];
+                    const id = a*points.length+b;
+                    if (visited.has(id)) return;
+                    visited.add(id);
+                    // Stable distributed ordering keeps existing links visible when activity grows.
+                    const hash = (Math.imul(a+1,1580030173) ^ Math.imul(b+1,3812015801) ^ rank.code) >>> 0;
+                    const phase = Math.min(1,Math.sqrt(Math.min(rank.distances[a],rank.distances[b]))/1.65);
+                    const order = hash/4294967296+.65*d;
+                    candidates.push({a,b,key,id,phase,order});
+                }
+                if (target) {
+                    for (const a of ids) for (const {other:b,d} of neighbours[a]) {
+                        if (regions[b]===index) consider(a,b,d);
+                    }
+                    // Gaps in the sampling can leave a small group with too few short pairs.
+                    // Consider its closest additional pairs, with a bound on geometric distance.
+                    if (candidates.length<target) {
+                        for (let i=0;i<ids.length;i++) {
+                            for (let j=i+1;j<ids.length;j++) {
+                                const a=ids[i], b=ids[j], d=distance(points[a],points[b]);
+                                if (d<.25) consider(a,b,d+1);
+                            }
+                        }
+                    }
+                    candidates.sort((a,b) => a.order-b.order || a.id-b.id);
+                }
+                const actual = Math.min(target,candidates.length);
+                for (let i=0;i<actual;i++) {
+                    const edge=candidates[i];
+                    graph.set(edge.id,edge);
+                    active.add(edge.a); active.add(edge.b);
+                }
+                // A tiny measured group has one coloured, pickable dot.
+                if (!actual && ids.length) active.add(Math.min(...ids));
+                counts.set(key,actual);
+            }
+            return {regions,graph,counts,anchors};
+        }
+
+        return {points,outline,triangles,partition,projectUnit};
+    }
+
+    function strongestKey(group) {
+        let key=null, maximum=0;
+        for (const [id,n] of group) if (id!=null && n>maximum) { key=id; maximum=n; }
+        return key;
+    }
+
+    // Camera navigation follows a measured branch without silently adding any filters.
+    function networkBranch(scope,filters,upper,layer) {
+        const parent=upper===null ? null : filters[upper] ?? strongestKey(scope.groups[upper]);
+        let targets=scope.groups[layer];
+        if (parent && !filters[upper] && !filters[layer]) {
+            targets=new Map();
+            for (const {keys,value} of scope.records) if (keys[upper]===parent && keys[layer]!=null) {
+                targets.set(keys[layer],(targets.get(keys[layer])||0)+value);
+            }
+        }
+        const key=filters[layer] ?? strongestKey(targets);
+        return [[upper,parent],[layer,key]].filter(([,id])=>id!=null);
+    }
+
+    // Tool calls are observations in a source's own calendar, independent of token filters.
+    function toolActivity(buckets,focus=null) {
+        const sums=new Map();
+        let total=0, peak=0;
+        const values=buckets.map(day=>{
+            let count=0, selected=0;
+            for (const [name,n] of Object.entries(day ?? {})) {
+                if (!Number.isSafeInteger(n) || n<=0) continue;
+                sums.set(name,(sums.get(name) ?? 0)+n);
+                count+=n;
+                if (name===focus) selected=n;
+            }
+            total+=count;
+            peak=Math.max(peak,count);
+            return (focus ? selected : count) || null;
+        });
+        return {sums,values,total,peak,count:focus ? sums.get(focus) ?? 0 : total};
+    }
+
+    function recordedSplit(groups) {
+        const value=key=>groups.get(key) ?? 0;
+        const input=value('freshInput')+value('cacheRead')+value('cacheWrite');
+        const output=value('output')+value('reasoning');
+        const unclassified=value('uncategorized');
+        // A missing breakdown is never evidence for a zero reading.
+        return {input:input || (unclassified ? null : 0),output:output || (unclassified ? null : 0),unclassified};
+    }
+
+    // The branch describes its parent model even when the token mix is narrowed.
+    // Effort is a setting recorded on the turn, never inferred from token volume.
+    function modelReasoning(span,filters,scope,source) {
+        const [project,model,,role]=filters;
+        const mix=scope.groups[2];
+        const {output,unclassified}=recordedSplit(mix);
+        const measured=mix.get('reasoning') ?? 0;
+        const provider=source==='all' ? model.split(':')[0] : source;
+        const complete=scope.tokens>0 && !scope.roleGaps.size && !unclassified;
+        const count=measured || (complete && provider==='codex' ? 0 : null);
+        const levels=new Map();
+        if (measured) for (const {row} of span) {
+            for (const [id,models] of Object.entries(row.efforts ?? {})) {
+                if (project && id!==project) continue;
+                for (const [name,efforts] of Object.entries(models[model] ?? {})) {
+                    if (role && role!==name) continue;
+                    for (const [key,n] of Object.entries(efforts)) {
+                        if (Number.isSafeInteger(n) && n>0) levels.set(key,(levels.get(key) ?? 0)+n);
+                    }
+                }
+            }
+        }
+        const entries=['none','minimal','low','medium','high','xhigh']
+            .filter(key=>levels.has(key)).map(key=>[key,levels.get(key)]);
+        return {count,share:count!==null && output>0 ? count/output : null,
+            partial:!complete && !!measured,entries};
+    }
+
+    function networkStats(span, summary, dim, scoped = false) {
+        const days = span.length;
+        const tokens = valid(summary.tokens) ? summary.tokens : null;
+        const groupedTokens = valid(tokens) ? new Map(summary.groups[dim]) : new Map();
+        const groupedCache = new Map([...groupedTokens.keys()].map(key => [key, 0]));
+        const groupedCost = new Map();
+        const groupedModels = new Map();
+        const coverage = {tokens:0, hours:0, turns:0, cost:0};
+        const match = new Set(summary.records);
+        const cacheIndex = mixKeys.indexOf('cacheRead');
+        const mixIndex = new Map(mixKeys.map((key, index) => [key, index]));
+        let hours = 0;
+        let turns = 0;
+        let cache = 0;
+
+        function addRecord(models, model, component, value) {
+            let vector = models.get(model);
+            if (!vector) {
+                vector = Array(mixKeys.length).fill(0);
+                models.set(model, vector);
+            }
+            vector[component] += value;
+        }
+
+        for (const {row, records} of span) {
+            if (valid(row.hours)) {
+                hours += row.hours;
+                coverage.hours++;
+            }
+            if (valid(row.turns)) {
+                turns += row.turns;
+                coverage.turns++;
+            }
+            if (!valid(row.tokens)) continue;
+            const attributed = !summary.roleGaps?.has(row);
+            if (attributed) coverage.tokens++;
+            let dayTokens = 0;
+            const dayModels = new Map();
+            for (const record of records) {
+                if (!match.has(record)) continue;
+                const {keys, value} = record;
+                const model = keys[1];
+                const component = mixIndex.get(keys[2]);
+                const group = keys[dim];
+                dayTokens += value;
+                addRecord(dayModels, model, component, value);
+                if (component === cacheIndex) cache += value;
+                if (!groupedTokens.has(group)) continue;
+                if (component === cacheIndex) groupedCache.set(group, groupedCache.get(group) + value);
+                let models = groupedModels.get(group);
+                if (!models) groupedModels.set(group, models = new Map());
+                addRecord(models, model, component, value);
+            }
+            if (attributed && (dayTokens === 0 || estimate(dayModels).pricedTokens > 0)) coverage.cost++;
+        }
+        for (const [group, amount] of groupedTokens) {
+            const price = estimate(groupedModels.get(group) ?? new Map());
+            groupedCost.set(group, amount === 0 ? 0 : price.pricedTokens > 0 ? price.usd : null);
+        }
+
+        const price = estimate(summary.models);
+        const cost = tokens === 0 ? 0 : valid(tokens) && price.pricedTokens > 0 ? price.usd : null;
+        const pricedShare = tokens > 0 && !summary.roleGaps?.size ? price.pricedTokens / tokens : null;
+        const metricHours = coverage.hours ? hours : null;
+        const metricTurns = coverage.turns ? turns : null;
+        const effortComparable = !scoped && days > 0 && coverage.turns === days && turns > 0;
+        return {
+            metrics:{
+                tokens,
+                cache:tokens > 0 && !summary.roleGaps?.size ? cache / tokens : null,
+                cost,
+                hours:metricHours,
+                turns:metricTurns,
+                efficiency:effortComparable && coverage.tokens === days && valid(tokens) ? tokens / turns : null,
+                costPerTask:effortComparable && coverage.tokens === days && coverage.cost === days &&
+                    (tokens === 0 || pricedShare === 1) && valid(cost) ? cost / turns : null,
+                hoursPerTask:effortComparable && coverage.hours === days ? hours / turns : null,
+            },
+            groups:{tokens:groupedTokens, cache:groupedCache, cost:groupedCost},
+            coverage,
+            days,
+            pricedShare,
+        };
+    }
+
+    function networkDelta(a, b) {
+        if (!valid(a) || !valid(b)) return {absolute:null, relative:null, status:'missing'};
+        const absolute = a - b;
+        const relative = b > 0 ? absolute / b : null;
+        const status = absolute === 0 ? 'same' : b === 0 ? 'new' : absolute > 0 ? 'up' : 'down';
+        return {absolute, relative, status};
+    }
+    // end network analytics
+
+    // A continuous day coordinate. Only the nearest real sample owns text and selection.
+    function playbackPosition(position, elapsed, duration, last) {
+        const cursor=Math.min(last,position+Math.max(0,elapsed)/duration);
+        const segment=Math.floor(cursor);
+        return {cursor,segment,sample:Math.round(cursor),phase:cursor-segment};
+    }
+
+    // Keep a stable, legible path scale across the visible period, including small local histories.
+    function pathUnit(maximum, discrete, budget=1900) {
+        const raw=Math.max(discrete ? 1 : 1e-12, maximum/budget);
+        const base=10**Math.floor(Math.log10(raw));
+        const step=[1,2,2.5,5,10].find(n => n*base>=raw);
+        return discrete ? Math.ceil(step*base) : step*base;
+    }
+
+    // Constrain the actual rotated silhouette until the user deliberately enters detail zoom.
+    // The projected bounds share the vertex shader's perspective and the picker's camera.
+    function frameCortex(points,yaw,pitch,fit,camera,xy) {
+        let at=0;
+        const cy=Math.cos(yaw), sy=Math.sin(yaw), cp=Math.cos(pitch), sp=Math.sin(pitch);
+        let x0=Infinity, x1=-Infinity, y0=Infinity, y1=-Infinity;
+        for (const p of points) {
+            const z=sy*p[0]+cy*p[2];
+            const perspective=1+.09*(sp*p[1]+cp*z);
+            const x=(cy*p[0]-sy*p[2])*perspective*fit[0];
+            const y=(cp*p[1]-sp*z)*perspective*fit[1];
+            if (xy) { xy[at++]=x; xy[at++]=y; }
+            x0=Math.min(x0,x); x1=Math.max(x1,x);
+            y0=Math.min(y0,y); y1=Math.max(y1,y);
+        }
+        const pad=.94;
+        const scale=Math.min(camera[2],2*pad/(x1-x0),2*pad/(y1-y0));
+        const detail=Math.min(1,Math.max(0,(camera[2]-1.17)/.32));
+        const ease=detail*detail*(3-2*detail);
+        const fitAxis=(low,high,pan) => {
+            const value=Math.min(pad-high*scale,Math.max(-pad-low*scale,pan));
+            return value+(pan-value)*ease;
+        };
+        return [fitAxis(x0,x1,camera[0]),fitAxis(y0,y1,camera[1]),scale+(camera[2]-scale)*ease];
+    }
+
+    // Allocate each port pair once. The same vertex ID belongs to both
+    // directions, including after camera motion and a change of partition.
+    function cortexContacts(points,anchors,edges,records,layer,vertical,ceiling) {
+        const ports=[new Map(),new Map()];
+        const ids=new Map(), regions=new Map();
+        for (const edge of edges) {
+            ports[edge.dim].set(edge.key,edge);
+            ids.set(edge,new Set());
+        }
+        for (const {keys,value} of records) {
+            const region=keys[layer];
+            if (!(value>0) || !anchors.has(region)) continue;
+            const source=ports[0].get(keys[0]) ?? ports[0].get(null);
+            const sink=ports[1].get(keys[1]) ?? ports[1].get(null);
+            if (!source || !sink) continue;
+            if (!regions.has(region)) regions.set(region,[]);
+            const group=regions.get(region);
+            let pair=group.find(item=>item.source===source && item.sink===sink);
+            if (!pair) {
+                pair={source,sink,weight:0,tips:0};
+                group.push(pair);
+            }
+            pair.weight+=value;
+        }
+        const contacts=new Map(), paths=new Map();
+        for (const [region,group] of regions) {
+            group.sort((a,b)=>b.weight-a.weight);
+            const total=group.reduce((sum,pair)=>sum+pair.weight,0);
+            const power=routeScale(total,ceiling);
+            const slot=group.reduce((sum,pair)=>sum+(pair.source.slot+pair.sink.slot)*pair.weight,0)/(2*total);
+            const weight=new Map([[region,total]]);
+            const shared=cortexTargets(points,anchors,weight,vertical,false,slot,power,group.length,paths);
+            if (!shared.length) continue;
+            contacts.set(region,shared);
+            // Represent each observed pair first, then apportion spare terminals
+            // by weight. A single-vertex region is a shared junction.
+            for (let i=0;i<Math.max(group.length,shared.length);i++) {
+                const pair=group[i] ?? group.reduce((a,b)=>a.weight/(a.tips+.5)>=b.weight/(b.tips+.5)?a:b);
+                const id=shared[i%shared.length];
+                const path=paths.get(id);
+                (path.pairs ??= []).push(pair);
+                ids.get(pair.source).add(id);
+                ids.get(pair.sink).add(id);
+                pair.tips++;
+            }
+        }
+        return {ids,contacts,paths};
+    }
+
+
+    function currentWeights(dim,key,layer,records) {
+        const weights=new Map();
+        for (const {keys,value} of records) {
+            if (keys[dim]!==key || keys[layer]==null || !(value>0)) continue;
+            const region=keys[layer];
+            weights.set(region,(weights.get(region)||0)+value);
+        }
+        return weights;
+    }
+
+    // Sample existing coloured vertices across the volume of each region.
+    // Work in mesh coordinates so rotating the camera never reassigns a tip.
+    function cortexTargets(points,anchors,weights,vertical,outward,slot,power,minimum=0,paths=null) {
+        const groups=[];
+        for (const [key,weight] of weights) {
+            const ids=anchors.get(key)?.active;
+            if (weight>0 && ids?.size) groups.push({ids,weight,used:0,slots:[]});
+        }
+        const targets=new Set();
+        const count=power>0 ? Math.max(minimum,1+Math.round(power**1.65*(vertical ? 9 : 12))) : 0;
+        const axis=vertical ? 1 : 0, cross=1-axis;
+        const sign=(outward ? 1 : -1)*(vertical ? -1 : 1);
+        for (let j=0;j<count;j++) {
+            // Weighted fair sampling keeps the most important relationship first.
+            let group;
+            for (const item of groups) if (item.used<item.ids.size &&
+                (!group || item.weight/(item.used+.5)>group.weight/(group.used+.5))) group=item;
+            if (!group) break;
+            const band=count===1 ? 0 : (j%2?1:-1)*Math.ceil(j/2)/Math.floor(count/2);
+            const aim=(slot-.5)*(vertical?1.32:-.97)+band*power*(vertical ? .62:.5);
+            const depth=minimum ? .82*((j*.618)%1-.5) : .27+.43*((j*.618)%1);
+            let best=Infinity, id;
+            for (const candidate of group.ids) {
+                if (targets.has(candidate)) continue;
+                const p=points[candidate];
+                const score=(p[axis]-sign*depth)**2+2.7*(p[cross]-aim)**2+.21*(p[2]-.26)**2;
+                if (score<best) { best=score; id=candidate; }
+            }
+            if (id===undefined) break;
+            group.slots.push(targets.size);
+            targets.add(id);
+            group.used++;
+        }
+        const result=[...targets];
+        if (!paths) return result;
+        // Give each tip a disjoint tour through its own region. Even if two
+        // pulses overtake each other, they can never compete for a vertex.
+        const rank=id=>Math.imul(id,0x9e3779b1)>>>0;
+        for (const {ids,used,slots} of groups) {
+            if (!used) continue;
+            const tours=slots.map(index=>[result[index]]);
+            const rest=Array.from(ids).filter(id=>!targets.has(id)).sort((a,b)=>rank(a)-rank(b));
+            rest.forEach((id,i)=>tours[i%used].push(id));
+            for (const tour of tours) paths.set(tour[0],{tour,power});
+        }
+        return result;
+    }
+
+    // Both ends read the same oscillator. A bounded variation in travel time
+    // keeps successive journeys distinct without frame-dependent randomness.
+    function cortexPulse({tour,power,pairs},index,previous,start=0) {
+        const seed=(Math.imul(tour[0]+1,0x85ebca6b)>>>0)/4294967296;
+        const handoff=.19;
+        const offset=previous?.offset ?? handoff+(1-handoff)*((.47+index*.618033989)%1);
+        const rate=(.183+.103*power)*(.84+.32*seed);
+        const angle=seed*2*Math.PI;
+        const origin=Math.sin(angle);
+        const initial=previous?.travel ?? 0;
+        // A reweighted tour may have gained or lost points. Keep the current
+        // destination through its discharge if it still belongs to this lane.
+        const held=previous ? tour.indexOf(previous.id) : -1;
+        const shift=held<0 ? 0 : (held+tour.length-previous.turn%tour.length)%tour.length;
+        return {
+            pairs,offset,focus:previous?.focus ?? 1,
+            step(seconds) {
+                // Integrate speed from the last layout handoff. A change of
+                // rank or volume must never rescale the entire time history.
+                const travel=this.travel=initial+(seconds-start)*rate;
+                // Three complete charge / release cycles per slow modulation.
+                // A pulse owns one contact on both sides until it has drained.
+                const cycles=3*travel;
+                const sway=Math.sin(angle+cycles*2.39);
+                const position=offset+cycles+.032*(sway-origin);
+                const turn=this.turn=Math.floor(position), fraction=position-turn;
+                const i=(turn+shift)%tour.length;
+                if (this.id!==tour[i]) this.fronts=null;
+                this.id=tour[i];
+                this.previous=tour[(i+tour.length-1)%tour.length];
+                // Change only this tip after its discharge, with both ends
+                // physically attached throughout the crossfade.
+                const t=this.id===this.previous ? 1 : Math.min(1,fraction/handoff);
+                this.mix=t*t*t*(10+t*(6*t-15));
+                this.clock=(fraction-handoff)/(1-handoff);
+                this.sway=sway;
+            },
+            packet(turns) {
+                // A faster, independently spaced train inside the broad wave.
+                // Keep the unwrapped distance until *after* applying its rate.
+                return (turns*(.78+.44*seed)+seed+.12*this.sway+1)%1;
+            }
+        };
+    }
+
+
+    // A wave can only advance along fibres that the current partition
+    // actually drew. Build each set of fronts once, then reuse it on every frame.
+    function waveFronts(links,tips) {
+        const seen=new Set(tips), fronts=[[...seen]];
+        while (fronts.at(-1).length) {
+            const next=[];
+            for (const id of fronts.at(-1)) for (const peer of links.get(id) ?? []) {
+                if (seen.has(peer)) continue;
+                seen.add(peer);
+                next.push(peer);
+            }
+            if (!next.length) break;
+            fronts.push(next);
+        }
+        return fronts;
+    }
+
+    // The asymmetric envelope lets one pulse build up, then drain before
+    // its next journey. Other pulses continue independently.
+    function waveLevel(clock,arrival,spread=1) {
+        const distance=(clock-arrival)/(spread*(clock<arrival ? .064 : Math.min(.137,1-arrival)));
+        const t=Math.max(0,1-distance*distance);
+        return t*t;
+    }
+
+    // Incoming and outgoing packets meet the neural wave at the same phase.
+    // Width and spacing change with measured volume, independent of frame rate.
+    function routeScale(value,ceiling) {
+        if (!(value>0 && ceiling>0)) return 0;
+        return Math.sqrt(Math.min(1,value/ceiling));
+    }
+
+
+    // Power is sqrt(share). A second square root used to compress a 25:1
+    // contrast down to just over 2:1 at the synapses. Keep a fine, readable
+    // minimum stroke but let large transfers carry most of the light.
+    function flowProfile(power) {
+        const load=power**1.72;
+        return {
+            width:.39+5.25*load,
+            opacity:.63+.37*power,
+            pulse:load,
+            // A visible travelling highlight is separate from energy delivered
+            // to the mesh. It can reveal a tiny route but never invent a reading.
+            carrier:power>0 ? .98-.46*power : 0,
+            rate:.56+3.46*load,
+            density:.78+2.78*load,
+        };
+    }
+
+    // Cap the painted radius independently of the volume-driven speed and
+    // energy. A collapsed Projects port can feed dozens of sources at once.
+    function streamInk(span,count,device,grouped) {
+        const lanes=Math.max(1,count);
+        const size=Math.min(1.05,device);
+        const width=Math.max(.31,2.36*size*Math.tanh(span/4.1))*(grouped ? .48 : 1);
+        // Keep the outside of each fibre inside the shared stroke at the bend.
+        // Taper before splitting, so the shoulder cannot form a second bulb.
+        const neck=width*(.69+.31/lanes);
+        const strand=Math.min(neck,Math.max(.32,Math.min(.86*size,width/Math.sqrt(lanes))));
+        // Share one stroke at the junction, then let individual wave fronts
+        // brighten as they separate. Never drop or resample a measured pair.
+        const base=(grouped ? .4 : 1)/(1+(lanes-1)*(grouped ? .32 : .145));
+        return {
+            width,
+            neck,strand,spread:neck-strand,
+            joint:(grouped ? .58 : 1)/lanes,
+            base,
+            crest:Math.min(1,base+(grouped ? .65 : 1.6)/Math.sqrt(lanes))
+        };
+    }
+
+    // Four local lights keep shading independent of how many labels happen
+    // to fit on screen. Only vertices that carry this reading can emit light.
+    function cortexLights(nodes,anchors,points,total,selected) {
+        const lights=[];
+        if (!(total>0)) return lights;
+        for (const {key,value,color} of nodes) {
+            if (!(value>0) || selected!=null && selected!==key) continue;
+            const ids=anchors.get(key)?.active;
+            if (!ids?.size) continue;
+            const centre=[0,0,0];
+            for (const id of ids) {
+                for (let i=0;i<3;i++) centre[i]+=points[id][i];
+            }
+            for (let i=0;i<3;i++) centre[i]/=ids.size;
+            const weight=Math.sqrt(Math.min(1,value/total));
+            lights.push({key,centre,color,weight,radius:.52+.58*weight});
+            if (lights.length===4) break;
+        }
+        return lights;
+    }
+
+    async function brainRenderer(surface,weekday,region=surface) {
+        const gl = surface.getContext('webgl',{alpha:true,antialias:true,depth:false});
+        if (!gl) return null;
+        const response = await fetch(meshURL,
+            {credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(6000)});
+        if (!response.ok) return null;
+        const {name,positions} = await response.json();
+        if (name!=='brain' || !Array.isArray(positions) || positions.length!==29400 ||
+            !positions.every(v => Number.isFinite(v) && Math.abs(v)<=2)) return null;
+        const {points,outline,triangles,partition,projectUnit} = cortexMesh(positions);
+        let wideSlots=calendarSlots(points,53,weekday), narrowSlots=calendarSlots(points,27,weekday);
+        const slots=p=>[wideSlots.get(p) ?? 0,narrowSlots.get(p) ?? 0];
+        const program = gl.createProgram();
+
+        function shader(kind,source) {
+            const stage = gl.createShader(kind);
+            gl.shaderSource(stage,source);
+            gl.compileShader(stage);
+            gl.attachShader(program,stage);
+            gl.deleteShader(stage);
+        }
+        shader(gl.VERTEX_SHADER,`
+            attribute vec3 pos;
+            attribute vec4 before;
+            attribute vec4 after;
+            attribute float phase;
+            attribute vec3 chartBefore, chartAfter;
+            attribute vec3 flowAndDays;
+            uniform vec4 calendarBasis, calendarGrid;
+            uniform vec2 angle, fit;
+            uniform vec3 camera;
+            uniform float progress, ratio, ambientTime, living, morph, flowAmount, pointQuality, yearMix;
+            uniform mediump float paper;
+            uniform float charge;
+            uniform vec4 lamp[4], radiance[4];
+            uniform vec2 assembly;
+            attribute float firing;
+            varying mediump vec4 stream;
+            uniform mediump float shape;
+            varying vec4 pigment;
+            varying float energy;
+            uniform vec3 probe;
+
+            void main() {
+                stream=vec4(0.);
+                if (shape>2.5) {
+                    gl_Position=vec4(pos.xy,0.,1.);
+                    pigment=before;
+                    stream=vec4(pos.z,after.xyz);
+                    energy=after.w;
+                    return;
+                }
+                // A moving sample rides a measured edge. Its second endpoint uses
+                // the chart slot because these samples fade out before a chart morph.
+                bool samplePoint = phase < -2.5;
+                float cursor = fract(chartAfter.x + ambientTime * (.33+.15*flowAmount));
+                vec3 p = samplePoint ? mix(pos,chartBefore,cursor) : pos;
+                p.xz = mat2(cos(angle.x),sin(angle.x),-sin(angle.x),cos(angle.x))*p.xz;
+                p.yz = mat2(cos(angle.y),sin(angle.y),-sin(angle.y),cos(angle.y))*p.yz;
+                float depth = smoothstep(-.77,.8,p.z);
+                // The advancing edge of a project is staggered from its core
+                // outwards. Existing fibres keep their colour and full opacity.
+                float easing = progress;
+                float front=samplePoint ? chartAfter.y : phase;
+                if (front>=2.) {
+                    float delay=(front-2.)*.55;
+                    easing=smoothstep(delay,delay+.45,progress);
+                }
+                vec4 tone = mix(before,after,easing);
+                float wave = 0.;
+                if (phase>=2. && after.a>before.a) {
+                    wave=.72*easing*(1.-easing)*(after.a-before.a);
+                } else if (phase>=0. && after.a>before.a && progress<1.) {
+                    float change = abs(progress-(.14+phase*.66));
+                    wave = (1.-smoothstep(.0,.21,change))*min(.36,(after.a-before.a)*.55);
+                }
+                // Only measured source/sink groups assign a direction to a surface wave.
+                float flowPhase=flowAndDays.x;
+                float ridge = fract(flowPhase-ambientTime*.21);
+                float current = flowAmount*step(0.,flowPhase)*(1.-smoothstep(.01,.20,abs(ridge-.52)));
+                float ripple = sin(dot(pos,vec3(3.1,-1.8,1.3))-ambientTime*.73);
+                float drift = living*(.28*ripple+current*.72)*smoothstep(.42,.82,tone.a);
+                vec3 chartPoint = mix(chartBefore,chartAfter,easing);
+                float alpha = min(1.,(tone.a*(1.+.23*drift)+wave)*(.38+depth*.62));
+                float chartOnly = samplePoint ? 0. : step(phase,-1.5);
+                alpha *= mix(1.-chartOnly,chartPoint.z,morph);
+                // Narrow the neural strands into a clean trace with slow travelling highlights.
+                float beam = fract(chartPoint.x*.8+chartPoint.y*.52-ambientTime*.23);
+                float spark = living * (1.-smoothstep(0.,.09,abs(beam-.5)));
+                float stroke = mix(.13+.33*spark,1.,chartOnly);
+                alpha *= mix(1.,stroke,morph);
+                // Crisp near fibres and sparse luminous junctions. On ivory, let ink carry the depth.
+                float lit = smoothstep(.25,.78,tone.a);
+                float activity = lit*(1.-morph);
+                float point = step(1.5,shape);
+                float jewel = smoothstep(.82,.995,fract(dot(pos,vec3(74.3,25.9,37.7))))*point;
+                // Wide screens need a brighter fibre core. Keep the rear anatomy subdued.
+                vec2 anatomy = p.xy*fit*(1.+p.z*.09)*camera.z+camera.xy;
+                float proximity = probe.z*(1.-smoothstep(.035,.31,length((anatomy-probe.xy)/fit)));
+                float band = .5+.5*sin(dot(pos,vec3(6.2,-4.4,2.5))-ambientTime*1.34);
+                float crest = living * mix(.65*smoothstep(.72,1.,band),current,step(0.,flowPhase));
+                // Only vertices of the active partition receive a packet. The
+                // same value lights the coloured point and its incident fibres.
+                float impulse=firing*(1.-morph)*(1.-yearMix);
+                if (front>=2.) impulse*=smoothstep(.0,.45,tone.a);
+                float reservoir=charge*activity*(1.-yearMix)*(.42+.58*flowAmount);
+                float glow = clamp(crest+.84*proximity+impulse,0.,1.);
+                float core = mix(.91-.16*paper,1.,point)*(.82+.18*flowAmount);
+                // Separate the rear hemisphere and the brighter, camera-facing crests.
+                core *= mix(.86,1.,depth);
+                alpha *= mix(1.,core*(1.+.50*(1.-depth)+.36*glow),activity);
+                // Keep the luminous centre small and let the coloured halo breathe.
+                energy = activity*(1.-yearMix)+1.2*impulse+.43*reservoir;
+                alpha*=1.+reservoir*.29;
+                alpha = min(alpha+(shape>.5 ? .68 : .025)*impulse*(.35+.65*depth),1.);
+                float shine = .23*morph*spark + activity*(1.-paper)*(.28*glow+jewel*.49);
+                if (samplePoint) {
+                    alpha *= living*lit*smoothstep(0.,.16,cursor)*(1.-smoothstep(.75,1.,cursor));
+                    alpha *= 1.-smoothstep(0.,.23,max(morph,yearMix));
+                    shine = .78*(1.-paper);
+                }
+                vec2 bars = vec2(chartPoint.x*2.-1.,1.-chartPoint.y*2.);
+                vec2 xy = mix(anatomy,bars,morph);
+                // The same mesh vertices, including both endpoints of every fibre, gather
+                // at the projected bases of the columns. Reversing uses the identical path.
+                float travel=0.;
+                if (yearMix>0.) {
+                    float day = (calendarGrid.w<53. ? flowAndDays.z : flowAndDays.y)+calendarGrid.z;
+                    float week=floor(day/7.);
+                    float x=mod(week,calendarGrid.w);
+                    float y=mod(day,7.)+15.*floor(week/calendarGrid.w);
+                    vec2 cell=calendarGrid.xy+x*calendarBasis.xy+y*calendarBasis.zw;
+                    travel=smoothstep(.02+.075*(1.-depth),.71,yearMix);
+                    xy=mix(xy,cell,travel);
+                    xy.y+=.36*travel*(1.-travel)*p.z;
+                    if (shape>1.5) {
+                        if (!samplePoint) alpha=mix(alpha,.52,smoothstep(.17,.55,yearMix)*(1.-chartOnly));
+                        alpha*=1.-smoothstep(.64,.82,yearMix);
+                    } else {
+                        alpha*=1.-smoothstep(.08,shape<.5 ? .32 : .54,yearMix);
+                    }
+                }
+                float flash=clamp(.21*reservoir+.92*impulse,0.,1.);
+                vec3 tint=mix(tone.rgb,vec3(.99),min(1.,shine+flash*(1.-paper)));
+                // Diffuse spill is evaluated on the anatomy in object space.
+                // The grazing reflection follows the camera, so the back of a
+                // lobe can be in shadow even if it overlaps a lit one on screen.
+                if (morph<1. && yearMix<1. && assembly.x<1.) {
+                    vec3 field=vec3(0.);
+                    float light=0.;
+                    for (int i=0;i<4;i++) {
+                        vec3 delta=pos-lamp[i].xyz;
+                        float falloff=max(0.,1.-dot(delta,delta)*lamp[i].w);
+                        float beam=falloff*falloff*radiance[i].a;
+                        field+=beam*radiance[i].rgb;
+                        light+=beam;
+                    }
+                    float facing=.48+.52*depth;
+                    float rim=1.-smoothstep(.0,.48,abs(p.z-.12));
+                    float surfaceLight=clamp(light*(facing+.22*rim),0.,1.);
+                    float response=(1.-morph)*(1.-yearMix)*(1.-assembly.x);
+                    bool shell=shape<.5 || (phase == -1. && before.a>.06 && before.a<.25 && before.a==after.a);
+                    if (shell) {
+                        float shade=mix(.37,.54,paper)+surfaceLight*mix(1.34,.83,paper);
+                        alpha*=mix(1.,shade,response);
+                        tint=mix(tint,field/max(.001,light),response*min(.89,2.1*surfaceLight));
+                    } else {
+                        float reflection=response*activity*surfaceLight;
+                        tint=mix(tint,field/max(.001,light),.17*reflection);
+                        tint+=vec3(.16,.18,.21)*rim*reflection*(1.-paper);
+                        energy+=.38*reflection;
+                    }
+                }
+                pigment=vec4(tint*(1.-.3*flash*paper),alpha);
+                gl_Position = vec4(xy,0.,1.);
+                float size = 6.+depth*4.+wave*8.+jewel*(7.+drift*2.)+glow*4.;
+                if (samplePoint) size = 12.+depth*6.;
+                gl_PointSize = ratio*(shape>1.5 ? mix(2.1,size,lit) : 1.4+depth);
+                gl_PointSize = mix(gl_PointSize,ratio*(shape>1.5 ? 7.5 : 1.4+depth)*(.52+.48*chartOnly),morph);
+                gl_PointSize = mix(gl_PointSize,ratio*10.,travel);
+                gl_PointSize = (gl_PointSize+ratio*(impulse*14.+reservoir*4.))*pointQuality;
+
+                // Build the same resting anatomy as the file cursor advances.
+                // No project colours or flow packets exist before the first reading.
+                if (assembly.x>0. && phase == -1. && before.a>0. && before.a<.25 && before.a==after.a) {
+                    float seed=fract(dot(pos,vec3(83.1,43.2,71.7)));
+                    float order=clamp(.5+.41*pos.x+.10*pos.y+.09*pos.z+.11*(seed-.5),.03,.97);
+                    float gap=assembly.y-order;
+                    float joined=smoothstep(-.046,.028,gap);
+                    float front=(1.-smoothstep(.0,.115,abs(gap)))*smoothstep(.0,.055,assembly.y);
+                    float trace=fract(order-.21*ambientTime);
+                    float pulse=living*joined*(1.-smoothstep(.0,.12,abs(trace-.5)));
+                    float spark=step(.78,seed);
+                    float brightness=clamp(front+.53*pulse+.24*joined*spark,0.,1.);
+                    vec3 violet=mix(vec3(.69,.58,1.),vec3(.29,.17,.74),paper);
+                    vec3 mint=mix(vec3(.38,.93,.88),vec3(.02,.43,.45),paper);
+                    vec3 tint=mix(violet,mint,smoothstep(-.65,.58,pos.y+.4*pos.z));
+                    tint=mix(tint,vec3(1.,.91,.73),brightness*(.94-.76*paper));
+                    float base=shape<.5 ? .008 : (shape<1.5 ? .084 : .31);
+                    float ink=shape<.5 ? .055 : (shape<1.5 ? .39 : .69);
+                    float opacity=(base+ink*(joined+.84*front+.29*pulse))*(.48+.52*depth);
+                    pigment=mix(pigment,vec4(tint,min(1.,opacity)),assembly.x);
+                    // The unreached points gather into their own slots. Their
+                    // underlying fibres stay in place as a faint silhouette.
+                    if (shape>1.5) {
+                        vec2 offset=vec2(.12+.26*seed,.16*sin(94.*seed+ambientTime));
+                        gl_Position.xy+=offset*fit*assembly.x*(1.-joined)*spark*living;
+                        gl_PointSize=mix(gl_PointSize,ratio*(3.3+4.*joined+brightness*(9.+spark*11.)),assembly.x);
+                        energy=mix(energy,.3+joined*.6+brightness,assembly.x);
+                    }
+                }
+            }`);
+        shader(gl.FRAGMENT_SHADER,`
+            precision mediump float;
+            uniform mediump float shape;
+            varying vec4 pigment;
+            varying float energy;
+
+            varying mediump vec4 stream;
+            uniform mediump float paper;
+            void main() {
+                if (shape>2.5) {
+                    if (shape>3.5) {
+                        float falloff=max(0.,1.-dot(stream.yz,stream.yz));
+                        float a=pigment.a*falloff*falloff*falloff;
+                        gl_FragColor=vec4(pigment.rgb*a,a);
+                        return;
+                    }
+                    float d=abs(stream.x), u=fract(stream.y+.1);
+                    float peak=(1.-smoothstep(.01,.095,abs(u-.1)))*stream.w;
+                    float tail=smoothstep(.02,.1,u)*(1.-smoothstep(.1,.56,u))*stream.w;
+                    // A dense moving core and a softer, wider bow at the front
+                    // of the wave. In light mode preserve a coloured ink edge.
+                    float small=1.-smoothstep(.34,1.15,stream.z);
+                    float pulse=min(1.,peak+.38*tail+.74*energy);
+                    float width=stream.z+(.15+.36*small)*pulse;
+                    float line=1.-smoothstep(width-.5,width+.5,d);
+                    float core=1.-smoothstep(.0,.69*width+.48,d);
+                    float halo=1.-smoothstep(.0,min(6.6,stream.z*2.35+1.6),d);
+                    float ridge=smoothstep(.35,.7,width)*(1.-smoothstep(.0,.33*width+.18,abs(d-.74*width)));
+                    float shine=min(1.,.51*tail+.93*peak+1.35*energy);
+                    float a=line*(.65+.22*core+.15*shine)+halo*halo*(.11+.30*shine+.19*energy);
+                    vec3 ink=mix(pigment.rgb,vec3(.99),min(.86,core*(.09+.82*shine)+.16*ridge*shine)*(1.-.82*paper));
+                    ink*=1.-.28*paper*small*shine;
+                    a=clamp(a,0.,1.)*pigment.a;
+                    gl_FragColor=vec4(ink*a,a);
+                    return;
+                }
+                float a=pigment.a;
+                if (shape>1.5) {
+                    float d=length(gl_PointCoord-.5);
+                    float halo=(.105+.065*energy)*(1.-smoothstep(.05,.5,d));
+                    float centre=min(1.,energy);
+                    a*=min(1.,halo+1.-smoothstep(.065+.042*centre,.16+.038*centre,d));
+                }
+                gl_FragColor=vec4(pigment.rgb*a,a);
+            }`);
+        gl.linkProgram(program);
+        if (!gl.getProgramParameter(program,gl.LINK_STATUS)) {
+            gl.deleteProgram(program);
+            return null;
+        }
+        gl.useProgram(program);
+        const uniform = key => gl.getUniformLocation(program,key);
+        const angle = uniform('angle'), fitUniform = uniform('fit'), ratio = uniform('ratio');
+        const shape = uniform('shape'), progress = uniform('progress');
+        const paper = uniform('paper');
+        const ambientTime = uniform('ambientTime'), livingUniform = uniform('living'), morphUniform = uniform('morph');
+        const cameraUniform=uniform('camera'), flowUniform=uniform('flowAmount'), qualityUniform=uniform('pointQuality');
+        const probeUniform=uniform('probe');
+        let probeX=0,probeY=0,probeWeight=0,hovering=false,coastX=0,coastY=0,routeKey;
+        const yearUniform=uniform('yearMix');
+        const calendarBasis=uniform('calendarBasis'), calendarGrid=uniform('calendarGrid');
+        const stride=21;
+        const buffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+        for (const [attribute,width,offset] of [['pos',3,0],['before',4,12],['after',4,28],['phase',1,44],['chartBefore',3,48],['chartAfter',3,60],['flowAndDays',3,72]]) {
+            const loc = gl.getAttribLocation(program,attribute);
+            gl.enableVertexAttribArray(loc);
+            gl.vertexAttribPointer(loc,width,gl.FLOAT,false,stride*4,offset);
+        }
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+
+        const defaultYaw=-.29, defaultPitch=-.18;
+        let yaw=defaultYaw, pitch=defaultPitch, drag, frame=null, running=false;
+        let fit=[0,0], changed=0, linesLength=0, pointsLength=0;
+        let poseCallback, pose=new Map(), lastPoseAt=-Infinity;
+        let chartMode=false, morphOrigin=0, morphStart=0, paintedMorph=0, paintedProgress=1;
+        let bars=new Map(), previousBars=new Map();
+        let viewYaw=yaw, viewPitch=pitch, time=0, lastDraw=0, capacity=0, living=0;
+        let lastLayout, lastNodes=[], lastUnit, lastBase, focusKey, target=new Map(), rendered=new Map();
+        let staticVertices, staticPoints, transformVertices=new Float32Array(0), dirty=true;
+        let level=0, centroid=null, centroidKey=null, camera=[0,0,1,0,0];
+        let lastRigAt=0, viewCamera=camera, intensity=0, luminance=0, compare=false, flows=new Map();
+        let lastFrame=0, averageFrame=16.7, journey=null;
+        let renderYear, yearData, inYear=false, yearMix=0, yearAt=0;
+        function returningFromYear(returning) {
+            if (dialog.classList.toggle('is-year-return',returning)!==region.inert) region.inert=returning;
+        }
+        const scales=[1,1.17,1.34,1.71];
+        const clamp=(n,lo,hi) => Math.max(lo,Math.min(hi,n));
+        const transparent = [0,0,0,0];
+        const noChart = [.5,.5,0];
+        function morphValue(now) {
+            if (reduced.matches || !running || !morphStart) return Number(chartMode);
+            const t=Math.max(0,Math.min(1,(now-morphStart)/720));
+            const ease=t*t*(3-2*t);
+            return morphOrigin+(Number(chartMode)-morphOrigin)*ease;
+        }
+        function barAt(key,progress) {
+            const to=bars.get(key), from=previousBars.get(key);
+            if (!to && !from) return null;
+            return {
+                x:(from ?? to).x+((to ?? from).x-(from ?? to).x)*progress,
+                y:(from ?? to).y+((to ?? from).y-(from ?? to).y)*progress
+            };
+        }
+        function chartVertex(bar,within,offset,other) {
+            if (!bar) return other ? [.06+other.x*.05,other.y+offset,0] : noChart;
+            return [.06+(bar.x-.06)*within,bar.y+offset,1];
+        }
+        const noise = value => (Math.imul(value+61,123458211) >>> 0)/4294967296;
+        const tone = (css,alpha) => {
+            const match = getComputedStyle(css).color.match(/[0-9.]+/g);
+            const color = match ? match.slice(0,3).map(v => Number(v)/255) : [.7,.7,.7];
+            return [...color,alpha];
+        };
+        function schedule() {
+            if (frame===null) frame=requestAnimationFrame(draw);
+        }
+        function fraction(now) {
+            if (journey) return journey.phase;
+            return reduced.matches || !running || !changed ? 1 : 1-(1-clamp((now-changed)/780,0,1))**2;
+        }
+        function projected([px,py,pz],yaw,pitch) {
+            const cy=Math.cos(yaw), sy=Math.sin(yaw), cp=Math.cos(pitch), sp=Math.sin(pitch);
+            const rotatedX=cy*px-sy*pz, rotatedZ=sy*px+cy*pz;
+            const rotatedY=cp*py-sp*rotatedZ, depth=sp*py+cp*rotatedZ;
+            const perspective=1+depth*.09;
+            return [rotatedX*fit[0]*perspective,rotatedY*fit[1]*perspective,depth];
+        }
+
+        function aim(now,active) {
+            const scale=dialog.classList.contains('is-inspecting') ? Math.min(scales[level],1.17) : scales[level];
+            const [x,y,z]=centroid ?? [0,0,0];
+            const yawOffset=level && centroid ? clamp(x*.26-z*.10,-.28,.28) : 0;
+            const pitchOffset=level && centroid ? clamp(-y*.31,-.23,.23) : 0;
+            const [u,v]=projected([x,y,z],yaw+yawOffset,pitch+pitchOffset);
+            const nudge=scale<=1.17 ? (level ? .32 : 0) : [.0,.32,.73,.92][level];
+            const goal=[clamp(-u*scale*nudge,-.72,.72),clamp(-v*scale*nudge,-.58,.58),scale,yawOffset,pitchOffset];
+            const ease=active && lastRigAt ? 1-Math.exp(-Math.min(now-lastRigAt,45)/142) : 1;
+            lastRigAt=now;
+            let moving=false;
+            camera=goal.map((value,i) => {
+                if (Math.abs(value-camera[i])<.001) return value;
+                moving=true;
+                return camera[i]+(value-camera[i])*ease;
+            });
+            return moving && active;
+        }
+
+        function setCentroid(anchorKey) {
+            const region=lastLayout.anchors.get(anchorKey);
+            if (!region || !region.nearby.length) return;
+            let weight=0;
+            const centre=[0,0,0];
+            for (const id of region.nearby.slice(0,20)) {
+                const relevance=1/(.14+region.distances[id]);
+                weight+=relevance;
+                for (let i=0;i<3;i++) centre[i]+=points[id][i]*relevance;
+            }
+            const location=centre.map(v => v/weight);
+            // Keep the remembered centre when a missing observation or another view cannot resolve the key.
+            centroid=centroidKey===anchorKey && centroid ?
+                location.map((value,i) => centroid[i]+(value-centroid[i])*.35) : location;
+            centroidKey=anchorKey;
+        }
+
+        // Reserve for the common eight labels, growing only on layout changes.
+        const segments=32, twigs=22;
+        let routeStrip=new Float32Array(8*(segments+2+13*(twigs+2))*2*stride);
+        function routeLayout(layout,state) {
+            const {edges,vertical,records,layer,ceiling}=state;
+            const continuing=layout.vertical===vertical && layout.edges?.length===edges.length &&
+                edges.every((edge,i)=>layout.edges[i]===edge);
+            if (continuing && layout.records===records && layout.ceiling===ceiling && layout.layer===layer) return;
+            layout.routes=new Map();
+            layout.layer=layer;
+            layout.edges=edges;
+            layout.records=records;
+            layout.ceiling=ceiling;
+            layout.vertical=vertical;
+            const shared=records && cortexContacts(points,layout.anchors,edges,records,layer,vertical,ceiling);
+            layout.contacts=shared?.contacts;
+            const paths=shared?.paths ?? new Map();
+            const pulses=layout.pulses=new Map();
+            if (!layout.links) {
+                const links=layout.links=new Map();
+                for (const {a,b} of layout.fibres.values()) {
+                    if (!links.has(a)) links.set(a,[]);
+                    if (!links.has(b)) links.set(b,[]);
+                    links.get(a).push(b);
+                    links.get(b).push(a);
+                }
+            }
+            let size=0;
+            for (const edge of edges) {
+                const ids=shared ? [...shared.ids.get(edge)] :
+                    cortexTargets(points,layout.anchors,edge.weights,vertical,edge.dim===1,edge.slot,edge.target,0,paths);
+                const route=ids.map(id=>{
+                    if (!pulses.has(id)) {
+                        const region=layout.keys[layout.regions[id]];
+                        const prior=lastPulses?.get(id);
+                        const keep=prior && prior.region===region && prior.layer===layer;
+                        const pulse=cortexPulse(paths.get(id),pulses.size,keep ? prior : null,streamTime);
+                        pulse.region=region;
+                        pulse.layer=layer;
+                        pulses.set(id,pulse);
+                    }
+                    return pulses.get(id);
+                });
+                layout.routes.set(edge,route);
+                // Reserve overlap once. A change of tip never reallocates the GPU buffer.
+                size+=(segments+2+route.length*2*(twigs+2))*2*stride;
+            }
+            if (size>routeStrip.length) {
+                routeStrip=new Float32Array(2**Math.ceil(Math.log2(size)));
+                const needed=(routeOffset*stride+routeStrip.length+routeOffset)*4;
+                if (needed>capacity) {
+                    capacity=2**Math.ceil(Math.log2(needed));
+                    gl.bufferData(gl.ARRAY_BUFFER,capacity,gl.DYNAMIC_DRAW);
+                    gl.bufferSubData(gl.ARRAY_BUFFER,0,staticVertices);
+                    gl.bufferSubData(gl.ARRAY_BUFFER,staticVertices.byteLength,transformVertices.subarray(0,routeOffset*stride-staticVertices.length));
+                }
+            }
+        }
+        const firing=gl.getAttribLocation(program,'firing'), chargeUniform=uniform('charge');
+        const assemblyUniform=uniform('assembly');
+        let introduction=null, handoff=null;
+        let streamTime=0,lastPulses;
+        let signals=new Float32Array(0);
+        const vertexSlots=new Map();
+        function register(id,index) {
+            if (!vertexSlots.has(id)) vertexSlots.set(id,[]);
+            vertexSlots.get(id).push(index);
+        }
+        const projectedXY=new Float32Array(points.length*2);
+        const viewport=[0,0,1,1];
+        let channelState, routeOffset=0, fullWidth=1, fullHeight=1;
+        const samples=new Float32Array((segments+1)*3);
+        function fire(id,strength) {
+            const slots=vertexSlots.get(id);
+            if (slots) for (const slot of slots) signals[slot]=Math.max(signals[slot],strength);
+        }
+        const lampUniform=uniform('lamp[0]'), radianceUniform=uniform('radiance[0]');
+        const lamp=new Float32Array(16), radiance=new Float32Array(16);
+        const startLamp=new Float32Array(16), startRadiance=new Float32Array(16);
+        const pool=Array.from({length:4},()=>({key:null,light:null,peak:0,tip:null,response:0}));
+        const spill=new Float32Array(4*6*stride);
+        const corners=[-1,-1,1,-1,1,1,-1,-1,1,1,-1,1];
+        function lightScene(sources) {
+            if (journey) {
+                startLamp.set(lamp);
+                startRadiance.set(radiance);
+            }
+            // Keep the same emitter through ranking changes. Unused slots fade in place.
+            for (const slot of pool) slot.light=sources.find(item=>item.key===slot.key);
+            for (const item of sources) {
+                if (pool.some(slot=>slot.light===item)) continue;
+                const slot=pool.find(slot=>!slot.light);
+                slot.light=item;
+                slot.key=item.key;
+                slot.response=0;
+            }
+        }
+        function illuminate(elapsed,active) {
+            const blend=active ? 1-Math.exp(-elapsed/140) : 1;
+            const phase=journey ? paintedProgress : blend;
+            const sourceLamp=journey ? startLamp : lamp;
+            const sourceRGB=journey ? startRadiance : radiance;
+            const show=(1-paintedMorph)*(1-yearMix);
+            const paper=lastBase[0]<.5;
+            let written=0;
+            for (let i=0;i<4;i++) {
+                const slot=pool[i], target=slot.light, k=i*4;
+                slot.response=active ? slot.response+(slot.peak-slot.response)*(1-Math.exp(-elapsed/78)) : 0;
+                // The brightest contact nudges the reflection in object space.
+                // Playback already interpolates whole regions between readings.
+                const pull=active && !journey ? .15*slot.peak : 0;
+                slot.peak=0;
+                const amplitude=target ? (.52+.48*target.weight)*(.44+.56*luminance)*
+                    (.84+.56*slot.response) : 0;
+                const fade=sourceRGB[k+3]<.002 ? 1 : phase;
+                if (target) {
+                    for (let j=0;j<3;j++) {
+                        const centre=target.centre[j];
+                        const aim=pull ? centre+(slot.tip[j]-centre)*pull : centre;
+                        lamp[k+j]=sourceLamp[k+j]+(aim-sourceLamp[k+j])*fade;
+                        radiance[k+j]=sourceRGB[k+j]+(target.color[j]-sourceRGB[k+j])*fade;
+                    }
+                    lamp[k+3]=sourceLamp[k+3]+(1/(target.radius*target.radius)-sourceLamp[k+3])*fade;
+                }
+                radiance[k+3]=sourceRGB[k+3]+(amplitude-sourceRGB[k+3])*phase;
+                if (show*radiance[k+3]<.002) continue;
+                // Cast a soft pool behind the same projected centre, across the
+                // full canvas so there is no rectangular cutoff at the brain.
+                const [u,v,z]=projected(lamp.subarray(k,k+3),viewYaw,viewPitch);
+                const x=viewport[0]+viewport[2]*(1+viewCamera[0]+viewCamera[2]*u)/2;
+                const y=viewport[1]+viewport[3]*(1+viewCamera[1]+viewCamera[2]*v)/2;
+                const radius=Math.min(viewport[2],viewport[3])*(.48+.23/Math.sqrt(lamp[k+3]));
+                const amount=show*radiance[k+3]*(paper ? .089 : .175)*clamp(.85+.45*z,.48,1);
+                for (let j=0;j<corners.length;j+=2) {
+                    spill[written]=2*(x+radius*corners[j])/pixelWidth-1;
+                    spill[written+1]=2*(y+radius*corners[j+1])/pixelHeight-1;
+                    for (let c=0;c<3;c++) spill[written+3+c]=radiance[k+c];
+                    spill[written+6]=amount;
+                    spill[written+7]=corners[j];
+                    spill[written+8]=corners[j+1];
+                    written+=stride;
+                }
+            }
+            gl.uniform4fv(lampUniform,lamp);
+            gl.uniform4fv(radianceUniform,radiance);
+            if (!written) return;
+            // Reuse the reserved tail of the stream buffer before its route upload.
+            gl.bufferSubData(gl.ARRAY_BUFFER,routeOffset*stride*4,spill.subarray(0,written));
+            gl.viewport(0,0,pixelWidth,pixelHeight);
+            gl.uniform1f(shape,4);
+            gl.drawArrays(gl.TRIANGLES,routeOffset,written/stride);
+            gl.viewport(...viewport);
+        }
+        function drawCurrents(elapsed,active) {
+            signals.fill(0,0,routeOffset);
+            let written=0;
+            const state=channelState?.();
+            const flowing=state && !yearData && !chartMode && paintedMorph<.1;
+            const envelope=flowing && active ? living*luminance : 0;
+            if (envelope>0) streamTime+=elapsed*.001;
+            let charge=0;
+            if (flowing) {
+                const {geometry,edges,vertical}=state;
+                const {dx,dy}=geometry;
+                // Project through the live viewport, also during the loader handoff.
+                const left=viewport[0]*fullWidth/pixelWidth, w=viewport[2]*fullWidth/pixelWidth;
+                const top=(pixelHeight-viewport[1]-viewport[3])*fullHeight/pixelHeight, h=viewport[3]*fullHeight/pixelHeight;
+                const device=Math.min(1.35,Math.max(.78,Math.min(w,h)/420));
+                const blend=active ? 1-Math.exp(-elapsed/175) : 1;
+                const layout=journey && journey.phase<.5 ? journey.layout : lastLayout;
+                routeLayout(layout,state);
+                lastPulses=layout.pulses;
+                for (const pulse of layout.pulses.values()) {
+                    pulse.step(streamTime);
+                    const lit=!pulse.pairs || pulse.pairs.some(({source,sink})=>
+                        !source.distant && !sink.distant && source.lit && sink.lit);
+                    pulse.focus+=(Number(lit)-pulse.focus)*blend;
+                    const reflected=pulse.focus*waveLevel(pulse.clock,.502);
+                    charge+=reflected;
+                    if (reflected>0) for (const slot of pool) {
+                        if (slot.key===pulse.region && reflected>slot.peak) {
+                            slot.peak=reflected;
+                            slot.tip=points[pulse.id];
+                        }
+                    }
+                }
+                // Only a soft reflection of local activity reaches the whole mesh.
+                charge/=Math.max(1,layout.pulses.size);
+                for (const edge of edges) {
+                    const {pin,dim}=edge;
+                    const route=layout.routes.get(edge);
+                    if (pin.x===undefined || !edge.rgb || !route.length) continue;
+                    const x0=pin.x+dx, y0=pin.y+dy;
+                    const sign=dim===0 ? 1 : -1;
+                    const targetAlpha=edge.distant ? .1 : !edge.lit ? .16 : edge.traced ? 1 : .96;
+                    edge.alpha+=(targetAlpha-edge.alpha)*blend;
+                    edge.power+=(edge.target-edge.power)*blend;
+                    const power=edge.power;
+                    const alpha=edge.alpha*(1-paintedMorph*10);
+                    // Integrate speed instead of multiplying an absolute clock by
+                    // a changing speed, which would jump on every new reading.
+                    const {rate,density,opacity,pulse,carrier,width:span}=flowProfile(power);
+                    if (active) edge.phase+=elapsed*.001*rate;
+                    const packet=active && edge.lit && !edge.distant ? living : 0;
+                    const force=packet*alpha*pulse;
+                    const landing=dim===0 ? .272 : .694;
+                    // Inbound fronts charge deeper branches. Outbound fronts
+                    // travel back to their model tips before leaving the brain.
+                    if (force) for (const lane of route) {
+                        if (lane.clock<landing-.064-Math.max(0,-sign*.214) ||
+                            lane.clock>landing+.137+Math.max(0,sign*.214)) continue;
+                        const fronts=lane.fronts ??= waveFronts(layout.links,[lane.id]);
+                        const gain=lane.focus*force/Math.sqrt(1+.18*(route.length-1));
+                        fronts.forEach((ids,index)=>{
+                            const at=landing+sign*.214*index/Math.max(3,fronts.length-1);
+                            const strength=gain*waveLevel(lane.clock,at,.54)/(1+.14*index);
+                            if (strength>.004) for (const id of ids) fire(id,strength);
+                        });
+                    }
+                    const pitch=(vertical ? 73 : 171)*device/density;
+                    const rgb=edge.rgb;
+                    // A larger trunk separates sooner into a wider fan. Its ends
+                    // rotate with the exact vertices that already carry this activity.
+                    const branches=[];
+                    const limit=vertical ? h*.112 : w*.23;
+                    let nearest=limit, count=0;
+                    for (const lane of route) {
+                        if (lane.mix<1) addTip(lane.previous,1-lane.mix,lane);
+                        if (lane.mix>0) addTip(lane.id,lane.mix,lane);
+                    }
+                    function addTip(id,visibility,lane) {
+                        const px=viewCamera[0]+viewCamera[2]*projectedXY[id*2];
+                        const py=viewCamera[1]+viewCamera[2]*projectedXY[id*2+1];
+                        if (Math.abs(px)>1 || Math.abs(py)>1) return;
+                        const x=left+w*(1+px)/2, y=top+h*(1-py)/2;
+                        const distance=sign*(vertical ? y-y0 : x-x0);
+                        if (distance<1) return;
+                        const rim=Math.min(1,(1-Math.max(Math.abs(px),Math.abs(py)))/.05,(distance-1)/12);
+                        visibility*=rim*rim*(3-2*rim);
+                        if (!visibility) return;
+                        nearest=Math.min(nearest,limit+(distance-limit)*visibility);
+                        count+=visibility;
+                        branches.push({id,x,y,visibility,lane});
+                    }
+                    if (!branches.length) continue;
+                    const ink=streamInk(span,count,device,pin.rest);
+                    const {width,neck,strand}=ink;
+                    // Tips fade across the camera edge. Ease the shoulder as the
+                    // second fibre enters rather than switching at one full tip.
+                    const pairMix=Math.min(1,Math.max(0,count-1));
+                    const reach=nearest*(.72-.42*power);
+                    const forkX=vertical ? x0 : x0+sign*reach;
+                    const forkY=vertical ? y0+sign*reach : y0;
+                    // Distribute the fibres across the trunk instead of making
+                    // all of them converge on one white dot at the split.
+                    // Overlap and feather the fork in travelled pixels, with
+                    // phase zero still at the shared cross section.
+                    const overlap=Math.min(reach*.49,3+width*4);
+                    const extension=sign*overlap;
+                    ribbon(x0,y0,forkX+(vertical?0:extension),forkY+(vertical?extension:0),segments,width,neck,null,Math.min(1,count));
+                    branches.sort((a,b)=>vertical ? a.x-b.x : a.y-b.y);
+                    let position=0;
+                    for (const {id,x,y,visibility,lane} of branches) {
+                        const spread=ink.spread*((2*position+visibility)/count-1);
+                        position+=visibility;
+                        ribbon(forkX+(vertical?spread:0),forkY+(vertical?0:spread),x,y,twigs,strand,(.31+.25*power)*Math.min(1.1,device),id,visibility,lane);
+                    }
+
+                    function ribbon(ax,ay,bx,by,steps,startWidth,endWidth,vertex,visibility=1,lane=null) {
+                        const trunk=vertex===null;
+                        const phase=trunk ? edge.phase%1 : lane.packet(edge.phase);
+                        const focus=trunk ? 1 : lane.focus;
+                        const region=trunk ? null : layout.colors.get(layout.keys[layout.regions[vertex]]);
+                        const tint=region || rgb;
+                        // Express pulse phase in travelled pixels, including bends.
+                        let length=0;
+                        for (let j=0;j<=steps;j++) {
+                            const t=j/steps, k=j*3;
+                            const across=t*t*(3-2*t);
+                            const along=t*(1.14+t*(.15-.29*t));
+                            const x=ax+(bx-ax)*(vertical?across:along);
+                            const y=ay+(by-ay)*(vertical?along:across);
+                            if (j) length+=Math.hypot(x-samples[k-3],y-samples[k-2]);
+                            samples[k]=x; samples[k+1]=y; samples[k+2]=length;
+                        }
+                        // Duplicate the outer vertices between neighbouring strips
+                        // to keep disconnected routes in one draw without joins.
+                        for (let j=0;j<=steps;j++) {
+                            const k=j*3, hi=Math.min(k+3,steps*3), lo=Math.max(k-3,0);
+                            const vx=samples[hi]-samples[lo], vy=samples[hi+1]-samples[lo+1];
+                            const t=j/steps;
+                            const narrow=Math.max(0,2*t-1);
+                            const taper=startWidth+(endWidth-startWidth)*(trunk ? narrow*narrow*(3-2*narrow) : t);
+                            // Thin and submerge the filament as it enters the mesh.
+                            const immersion=trunk ? 1 : .30+.7*(1-t)**2;
+                            const distance=samples[k+2];
+                            const blendAt=trunk ? (length-distance)/overlap : distance/overlap;
+                            const join=Math.min(1,Math.max(0,blendAt));
+                            const cap=trunk ? Math.min(1,distance/(width*2.7)) : 1;
+                            const feather=cap*join*join*(3-2*join);
+                            const fromLabel=trunk ? .23*distance/reach : .23+.77*distance/Math.max(.001,length);
+                            const tintMix=trunk ? 0 : t*t*(3-2*t);
+                            const at=landing-sign*(1-fromLabel)*.205;
+                            // Keep each branch independent all the way to the fork.
+                            // Shared pixels show the strongest passing pulse, never
+                            // an additive flash when two pulses happen to overlap.
+                            let surge=0;
+                            if (trunk) {
+                                for (const pulse of route) surge=Math.max(surge,pulse.focus*waveLevel(pulse.clock,at,.46));
+                            } else surge=focus*waveLevel(lane.clock,at,.46);
+                            surge*=force;
+                            const extent=taper*3.3+2;
+                            const norm=extent/Math.max(.001,Math.hypot(vx,vy));
+                            const remaining=(trunk ? reach-distance : -distance)/pitch;
+                            // The slower crest passes the split continuously. The
+                            // finer packets resolve separately as the fibres fan out.
+                            const detail=trunk ? 1 : Math.min(1,distance/Math.max(14,overlap*3.5));
+                            const opening=detail*detail*(3-2*detail);
+                            const separation=1-pairMix*(1-opening);
+                            const exposure=trunk ? (pin.rest ? .64 : 1) :
+                                ink.joint+opening*(ink.base+surge*(ink.crest-ink.base)-ink.joint);
+                            const coverage=exposure*visibility*feather*opacity*alpha*(.2+.8*focus)*Math.min(1,immersion+.52*surge);
+                            for (let side=-1;side<=1;side+=2) {
+                                const a=written;
+                                routeStrip[a]=2*(samples[k]-side*vy*norm)/fullWidth-1;
+                                routeStrip[a+1]=1-2*(samples[k+1]+side*vx*norm)/fullHeight;
+                                routeStrip[a+2]=side*extent;
+                                for (let c=0;c<3;c++) routeStrip[a+3+c]=rgb[c]+(tint[c]-rgb[c])*tintMix;
+                                routeStrip[a+6]=coverage;
+                                routeStrip[a+7]=phase+sign*remaining;
+                                routeStrip[a+8]=taper;
+                                // Keep carrier shimmer subordinate to the single
+                                // travelling crest, particularly on a busy branch.
+                                routeStrip[a+9]=packet*focus*carrier*(trunk ? 1 : separation*(.94-.59*power));
+                                routeStrip[a+10]=visibility*surge*(trunk ? 1 : separation);
+                                written+=stride;
+                                if ((!j && side===-1) || (j===steps && side===1)) {
+                                    routeStrip.copyWithin(written,a,a+stride);
+                                    written+=stride;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            illuminate(elapsed,active);
+            gl.uniform1f(chargeUniform,envelope*charge);
+            if (!flowing) return;
+            const start=routeOffset*stride*4;
+            if (written) {
+                gl.bufferSubData(gl.ARRAY_BUFFER,start,routeStrip.subarray(0,written));
+                gl.viewport(0,0,pixelWidth,pixelHeight);
+                gl.uniform1f(shape,3);
+                gl.drawArrays(gl.TRIANGLE_STRIP,routeOffset,written/stride);
+                gl.viewport(...viewport);
+            }
+            // Zoom can hide all direct tips. The internal wave continues along
+            // the mapped fibres visible through the camera, including mid-cycle.
+            const signalStart=start+routeStrip.byteLength;
+            gl.bufferSubData(gl.ARRAY_BUFFER,signalStart,signals.subarray(0,routeOffset));
+            gl.vertexAttribPointer(firing,1,gl.FLOAT,false,0,signalStart);
+            gl.enableVertexAttribArray(firing);
+        }
+
+        // The scan borrows the live camera, program, buffer and static mesh.
+        // Leave the actual partition empty until the reader returns a dataset.
+        function beginAssembly(status) {
+            const events=new AbortController();
+            const {signal}=events;
+            const repaint=()=>resize();
+            const resetClock=()=>{
+                introduction.tick=0;
+                repaint();
+            };
+            introduction={status,level:0,tick:0};
+            const stage=surface.parentElement;
+            stage.tabIndex=0;
+            bindRotation(stage,signal);
+            load([],0);
+            status.addEventListener('assembly-progress',repaint,{signal});
+            document.addEventListener('visibilitychange',resetClock,{signal});
+            reduced.addEventListener('change',resetClock,{signal});
+            matchMedia('(prefers-color-scheme: dark)').addEventListener('change',repaint,{signal});
+            return success=>{
+                events.abort();
+                if (drag && stage.hasPointerCapture(drag.id)) stage.releasePointerCapture(drag.id);
+                drag=null;
+                coastX=coastY=0;
+                stage.removeAttribute('tabindex');
+                if (success && introduction.tick && !reduced.matches) {
+                    handoff={box:surface.getBoundingClientRect(),level:introduction.level,start:0};
+                }
+                introduction=null;
+                gl.uniform2f(assemblyUniform,0,0);
+                if (frame!==null) cancelAnimationFrame(frame);
+                frame=null;
+                dirty=true;
+            };
+        }
+        function assemble(now) {
+            if (document.hidden || gl.isContextLost() || !surface.clientWidth || !surface.clientHeight) return;
+            const active=!reduced.matches;
+            const elapsed=introduction.tick ? now-introduction.tick : 0;
+            if (!dirty && !drag && active && elapsed<15) return schedule();
+            const value=Number(introduction.status.dataset.fraction);
+            const level=Number.isFinite(value) ? clamp(value,0,1) : introduction.level;
+            introduction.level+=active && elapsed ? (level-introduction.level)*(1-Math.exp(-elapsed/175)) : level-introduction.level;
+            introduction.tick=now;
+            if (dirty) fitSurface(surface);
+            dirty=false;
+            if (active) {
+                time+=elapsed/1000;
+                // One full turn every 30 seconds, independent of file progress.
+                // Move the drag origin too, so pointer events add to the spin.
+                const turn=elapsed*(2*Math.PI/30000);
+                yaw+=turn;
+                if (drag) drag.yaw+=turn;
+            }
+            viewYaw=yaw;
+            viewPitch=pitch;
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.uniform2f(angle,viewYaw,viewPitch);
+            gl.uniform3f(cameraUniform,...frameCortex(points,viewYaw,viewPitch,fit,camera));
+            gl.uniform1f(paper,matchMedia('(prefers-color-scheme: dark)').matches ? 0 : 1);
+            gl.uniform1f(ambientTime,time);
+            gl.uniform1f(livingUniform,active ? 1 : 0);
+            gl.uniform2f(assemblyUniform,1,introduction.level);
+            gl.uniform1f(shape,0);
+            gl.drawArrays(gl.TRIANGLES,0,triangles.length);
+            gl.uniform1f(shape,1);
+            gl.drawArrays(gl.LINES,triangles.length,outline.length);
+            gl.uniform1f(shape,2);
+            gl.drawArrays(gl.POINTS,triangles.length+outline.length,points.length);
+            if (active) schedule();
+        }
+
+        function draw(now) {
+            frame=null;
+            if (introduction) return assemble(now);
+            if (!region.clientWidth || !region.clientHeight || !dialog.open || document.hidden || !lastLayout || gl.isContextLost()) {
+                lastDraw=lastFrame=lastRigAt=0;
+                return;
+            }
+            if (lastFrame && now-lastFrame<75) averageFrame+=((now-lastFrame)-averageFrame)*.08;
+            lastFrame=now;
+            const compact=region.clientWidth<640 || averageFrame>25;
+            const t=fraction(now);
+            const morph=morphValue(now);
+            const morphing=morph!==Number(chartMode);
+            const active=running && !reduced.matches;
+            const targetLiving=active && (lastLayout.total>0 || journey?.layout.total>0) ? 1 : 0;
+            const elapsed=lastDraw ? Math.min(64,now-lastDraw) : 33;
+            // Lower idle GPU work on compact or busy displays and use the screen rate on interaction.
+            if (!yearData && (t===1 || journey?.held) && !morphing && targetLiving===1 && elapsed<(averageFrame>25 ? 46 : compact ? 31 : 15) && !drag && !dirty) {
+                schedule();
+                return;
+            }
+            lastDraw=now;
+            let opening=0;
+            if (handoff) {
+                if (!handoff.start) handoff.start=now;
+                opening=active && !drag && !yearData && !chartMode ? clamp(1-(now-handoff.start)/640,0,1) : 0;
+                opening=opening*opening*(3-2*opening);
+                gl.uniform2f(assemblyUniform,opening,1-(1-handoff.level)*opening**3);
+                if (!opening) handoff=null;
+            }
+            fitSurface(region,opening);
+            dirty=false;
+            if (yearData) {
+                const delta=Number(inYear)-yearMix;
+                const step=yearAt ? Math.min(120,now-yearAt)/980 : 0;
+                yearAt=now;
+                yearMix+=active ? clamp(delta,-step,step) : delta;
+                if (!inYear && yearMix<=.48) returningFromYear(false);
+                const {unit,c,s,a,w,h,origin,weekday,wrap}=yearData.frame;
+                gl.uniform4f(calendarBasis,2*unit*c/w,-2*unit*s*a/h,-2*unit*s/w,-2*unit*c*a/h);
+                gl.uniform4f(calendarGrid,2*origin[0]/w-1,1-2*origin[1]/h,weekday,wrap);
+                if (yearMix===0 && !inYear) yearData=null;
+            }
+            gl.uniform1f(yearUniform,yearMix);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            if (yearMix===1 && inYear) {
+                renderYear(yearData.grid,yearData.frame);
+                return;
+            }
+            if (active) {
+                time+=elapsed/1000;
+                living+=(targetLiving-living)*Math.min(1,elapsed/240);
+                if (Math.abs(targetLiving-living)<.005) living=targetLiving;
+            } else {
+                living=0;
+            }
+            if (active && !drag && !yearData && !chartMode && targetLiving) {
+                const decay=Math.exp(-elapsed/205);
+                yaw+=coastX*205*(1-decay);
+                pitch=clamp(pitch+coastY*205*(1-decay),-1.3,1.3);
+                coastX*=decay; coastY*=decay;
+            } else if (!drag) { coastX=coastY=0; }
+            probeWeight+=(((hovering || routeKey) && active && !drag ? 1 : 0)-probeWeight)*(1-Math.exp(-elapsed/110));
+            const hotspot=pose.get(routeKey);
+            gl.uniform3f(probeUniform,hotspot ? 2*hotspot.x-1 : probeX,hotspot ? 1-2*hotspot.y : probeY,probeWeight);
+            const rigMoving=aim(now,active);
+            const sway=(compare ? .30 : 1)*(1-opening);
+            viewYaw=yaw+camera[3]+.041*Math.sin(time*.49)*living*sway;
+            viewPitch=pitch+camera[4]+.028*Math.sin(time*.37+.7)*living*sway;
+            viewCamera=frameCortex(points,viewYaw,viewPitch,fit,camera,projectedXY);
+            gl.uniform3f(cameraUniform,...viewCamera.slice(0,3));
+            gl.uniform2f(angle,viewYaw,viewPitch);
+            gl.uniform1f(paper,lastBase[0]<.5 ? 1 : 0);
+            gl.uniform1f(ambientTime,time);
+            gl.uniform1f(livingUniform,living*sway);
+            luminance=journey ? journey.intensity+(intensity-journey.intensity)*t :
+                active ? luminance+(intensity-luminance)*(1-Math.exp(-elapsed/175)) : intensity;
+            gl.uniform1f(flowUniform,luminance);
+            const sizeFactor=clamp(Math.sqrt(Math.min(region.clientWidth,region.clientHeight)/415),.82,1.55);
+            gl.uniform1f(qualityUniform,sizeFactor*(averageFrame>35 ? .92 : 1));
+            gl.uniform1f(progress,t);
+            gl.uniform1f(morphUniform,morph);
+            paintedMorph=morph;
+            paintedProgress=t;
+            drawCurrents(elapsed,active);
+            gl.uniform1f(shape,0);
+            if (yearMix<.32 && (!compact || paintedMorph<.15)) gl.drawArrays(gl.TRIANGLES,0,triangles.length);
+            gl.uniform1f(shape,1);
+            if (yearMix<.54) gl.drawArrays(gl.LINES,triangles.length,outline.length+linesLength);
+            gl.uniform1f(shape,2);
+            if (yearMix<.82) gl.drawArrays(gl.POINTS,triangles.length+outline.length+linesLength,points.length+pointsLength);
+            gl.disableVertexAttribArray(firing);
+            const settling=poseCallback && updatePose(now,active);
+            if (yearData) renderYear(yearData.grid,{...yearData.frame,unfold:yearMix});
+            if (handoff || yearData || (!journey && t<1) || morphing || targetLiving>0 || living>0 || settling || rigMoving) schedule();
+        }
+
+        // A single backing store covers the dialog. Only the camera viewport moves
+        // when an overlay changes size. The same rectangle is used for picking and wires.
+        function resize() {
+            dirty=true;
+            schedule();
+        }
+        let pixelWidth=0, pixelHeight=0;
+        function fitSurface(plane=region,opening=0) {
+            const full=surface.getBoundingClientRect();
+            const rect=plane.getBoundingClientRect();
+            if (opening) {
+                const from=handoff.box;
+                for (const key of ['x','y','width','height']) rect[key]+=(from[key]-rect[key])*opening;
+            }
+            if (!full.width || !full.height || !rect.width || !rect.height) return;
+            if (dirty || !pixelWidth) {
+                const w=surface.clientWidth, h=surface.clientHeight;
+                const dpr=Math.min(w<640 ? 1.75 : 1.85,devicePixelRatio||1,Math.sqrt(3000000/(w*h)));
+                pixelWidth=Math.max(1,Math.round(w*dpr));
+                pixelHeight=Math.max(1,Math.round(h*dpr));
+                if (surface.width!==pixelWidth) surface.width=pixelWidth;
+                if (surface.height!==pixelHeight) surface.height=pixelHeight;
+            }
+            fullWidth=full.width; fullHeight=full.height;
+            const sx=pixelWidth/full.width, sy=pixelHeight/full.height;
+            const width=Math.max(1,Math.round(rect.width*sx));
+            const height=Math.max(1,Math.round(rect.height*sy));
+            const size=Math.min(width*.95,height*1.13);
+            fit=[size/width,size/height];
+            viewport[0]=Math.round((rect.left-full.left)*sx); viewport[1]=Math.round((full.bottom-rect.bottom)*sy);
+            viewport[2]=width; viewport[3]=height;
+            gl.viewport(...viewport);
+            gl.uniform2f(fitUniform,...fit);
+            gl.uniform1f(ratio,Math.sqrt(sx*sy));
+        }
+        const viewportObserver=new ResizeObserver(resize);
+        viewportObserver.observe(surface);
+        if (surface!==region) viewportObserver.observe(region);
+
+        function screenProjector() {
+            return point => {
+                const [u,v,depth]=projected(point,viewYaw,viewPitch);
+                return {
+                    x:.5*(1+u*viewCamera[2]+viewCamera[0]),
+                    y:.5*(1-v*viewCamera[2]-viewCamera[1]),
+                    depth
+                };
+            };
+        }
+
+        function updatePose(now,smooth) {
+            if (!lastLayout) return false;
+            const elapsed=now-lastPoseAt;
+            if (smooth && !drag && elapsed<31) return true;
+            const next=new Map(), project=screenProjector();
+            const blend=smooth ? 1-Math.exp(-elapsed/(drag ? 34 : 80)) : 1;
+            const clamp=value => Math.max(0,Math.min(1,value));
+            let settling=false;
+            const layout=journey && journey.phase<.5 ? journey.layout : lastLayout;
+            for (const [key,{nearby,distances,active,core}] of layout.anchors) {
+                // A project marker stays at the nucleus while its pulses travel.
+                const shared=core===undefined && layout.contacts?.get(key);
+                const tips=key===focusKey && String(key).startsWith('tool:') && active?.size ? active : nearby;
+                let score=-Infinity, anchor, marker, opacity=1;
+                for (const seed of shared || tips) {
+                    const lane=shared && layout.pulses.get(seed);
+                    const i=lane ? (lane.mix<.5 ? lane.previous : lane.id) : seed;
+                    const point=project(points[i]);
+                    if (point.x<0 || point.x>1 || point.y<0 || point.y>1) continue;
+                    const visibility=.67*point.depth-distances[i];
+                    // Track one visible lane. Other arrivals must not pull the
+                    // region marker across the screen while it is still lit.
+                    const retain=lane && pose.get(key)?.marker===seed;
+                    if (retain || visibility>score) {
+                        anchor=point;
+                        score=visibility;
+                        marker=seed;
+                        opacity=lane ? Math.abs(2*lane.mix-1) : 1;
+                        if (retain) break;
+                    }
+                }
+                if (!anchor && shared) {
+                    for (const id of nearby) {
+                        const point=project(points[id]);
+                        if (point.x>=0 && point.x<=1 && point.y>=0 && point.y<=1) { anchor=point; break; }
+                    }
+                }
+                if (!anchor && !shared && nearby.length) anchor=project(points[nearby[0]]);
+                if (!anchor) continue;
+                if (chartMode && !bars.has(key)) continue;
+                const targetX=clamp(anchor.x), targetY=clamp(anchor.y);
+                const previous=pose.get(key), bar=barAt(key,paintedProgress);
+                const chartMix=bar ? paintedMorph : 0;
+                const smoothPose=previous && !chartMix && !shared && core===undefined;
+                const anatomyX=smoothPose ? previous.x+(targetX-previous.x)*blend : targetX;
+                const anatomyY=smoothPose ? previous.y+(targetY-previous.y)*blend : targetY;
+                if (!chartMix && Math.hypot(targetX-anatomyX,targetY-anatomyY)>.0005) settling=true;
+                next.set(key,{
+                    x:anatomyX*(1-chartMix)+(bar?.x ?? 0)*chartMix,
+                    y:anatomyY*(1-chartMix)+(bar?.y ?? 0)*chartMix,
+                    marker,opacity:handoff ? 0 : marker===undefined && shared ? .35 : opacity
+                });
+            }
+            pose=next;
+            lastPoseAt=now;
+            poseCallback?.(pose);
+            return settling;
+        }
+
+        function pick(event) {
+            if (!lastLayout) return;
+            const bounds=region.getBoundingClientRect();
+            const x=event.clientX-bounds.left, y=event.clientY-bounds.top;
+            const source=journey && journey.phase<.5 ? journey : null;
+            const nodes=source?.nodes ?? lastNodes;
+            const regions=(source?.layout ?? lastLayout).regions;
+            if (paintedMorph>=.65) {
+                for (const [key] of bars) {
+                    const bar=barAt(key,paintedProgress);
+                    if (Math.abs(y/bounds.height-bar.y)>.055 || x/bounds.width<.035 || x/bounds.width>bar.x+.045) continue;
+                    nodes.find(node => node.key===key)?.activate();
+                    return;
+                }
+                return;
+            }
+            const project=screenProjector();
+            const radius=event.pointerType==='touch' ? 22 : 15;
+            let best=-Infinity, picked=-1;
+            points.forEach((point,i) => {
+                const region=regions[i];
+                if (region<0) return;
+                const u=project(point);
+                const depth=u.depth;
+                const d=(u.x*bounds.width-x)**2+(u.y*bounds.height-y)**2;
+                if (d<=radius*radius) {
+                    // With several overlapping samples, prefer the nearby surface facing the viewer.
+                    const score=depth-d/(radius*radius)*1.5;
+                    if (score>best) { best=score; picked=region; }
+                }
+            });
+            if (picked!==-1) nodes[picked]?.activate();
+        }
+        // The loader and the dashboard share camera angles and sensitivity.
+        // Only a gesture on the dashboard can pick a node or start momentum.
+        function bindRotation(control,signal) {
+            const interactive=control===region;
+            const on=(type,fn)=>control.addEventListener(type,fn,{signal});
+            on('pointerdown',event=>{
+                if (!event.isPrimary || event.button!==0 || drag) return;
+                control.setPointerCapture(event.pointerId);
+                coastX=coastY=0;
+                drag={id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,moved:false,
+                    time:event.timeStamp,sensitivity:clamp(4/control.clientWidth,.0042,.012)};
+            });
+            on('pointermove',event=>{
+                if (drag?.id!==event.pointerId) {
+                    if (interactive && !drag && event.pointerType==='mouse' && paintedMorph<.1) {
+                        hovering=true;
+                        probeX=2*event.offsetX/control.clientWidth-1;
+                        probeY=1-2*event.offsetY/control.clientHeight;
+                    }
+                    return;
+                }
+                const x=event.clientX-drag.x, y=event.clientY-drag.y;
+                if (!drag.moved && Math.hypot(x,y)<7) return;
+                drag.moved=true;
+                if (paintedMorph<.65) {
+                    const lastYaw=yaw,lastPitch=pitch,dt=Math.max(10,event.timeStamp-drag.time);
+                    yaw=drag.yaw+x*drag.sensitivity;
+                    pitch=clamp(drag.pitch+y*drag.sensitivity*.78,-1.3,1.3);
+                    drag.time=event.timeStamp;
+                    if (interactive) {
+                        coastX=.52*coastX+.48*clamp((yaw-lastYaw)/dt,-.002,.002);
+                        coastY=.52*coastY+.48*clamp((pitch-lastPitch)/dt,-.0015,.0015);
+                    }
+                }
+                schedule();
+            });
+            if (interactive) on('pointerleave',()=>{hovering=false;});
+            on('pointerup',event=>{
+                if (drag?.id!==event.pointerId) return;
+                if (interactive && !drag.moved) pick(event);
+                if (!drag?.moved || event.timeStamp-drag.time>85) coastX=coastY=0;
+                drag=null;
+                schedule();
+            });
+            function cancel(event) {
+                if (drag?.id!==event.pointerId) return;
+                drag=null;
+                coastX=coastY=0;
+            }
+            on('pointercancel',cancel);
+            on('lostpointercapture',cancel);
+            on('keydown',event=>{
+                if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key)) return;
+                event.preventDefault();
+                coastX=coastY=0;
+                if (event.key==='Home') { yaw=defaultYaw; pitch=defaultPitch; }
+                yaw+=event.key==='ArrowLeft'?-.18:event.key==='ArrowRight'?.18:0;
+                pitch=clamp(pitch+(event.key==='ArrowUp'?-.13:event.key==='ArrowDown'?.13:0),-1.3,1.3);
+                dirty=true;
+                schedule();
+            });
+        }
+        bindRotation(region);
+
+        function load(nodes,total,options={}) {
+            const unit=options.unit>0 ? options.unit : 1e7;
+            const selected=options.focusKey ?? null;
+            const nextFlows=options.directions instanceof Map ? options.directions : new Map();
+            const sameFlow=nextFlows.size===flows.size && [...nextFlows].every(([key,value]) => flows.get(key)===value);
+            const nextLevel=Number.isInteger(options.zoom) ? clamp(options.zoom,0,3) : level;
+            const anchorKey=options.anchorKey ?? selected;
+            const cameraChanged=nextLevel!==level || (anchorKey!==centroidKey && nextLevel>0);
+            // Only keep the two adjacent datasets. Never synthesize an observation.
+            const generation=performance.now();
+            const progress=options.sweep ? 1 : fraction(generation);
+            const previous=journey;
+            journey=options.sweep && lastLayout ?
+                {nodes:lastNodes,layout:lastLayout,intensity,phase:0} : null;
+            const nextIntensity=clamp(Number(options.intensity)||0,0,1);
+            const nextCompare=Boolean(options.compare);
+            const motionChanged=nextIntensity!==intensity || nextCompare!==compare;
+            level=nextLevel;
+            intensity=nextIntensity;
+            compare=nextCompare;
+            flows=new Map(nextFlows);
+            const colors=new Map(nodes.map(node => [node.key,tone(node.swatch,selected===null || selected===node.key ? .96 : .055)]));
+            const {projectMap}=options;
+            const priorLayout=projectMap && projectMap===lastLayout?.projectMap ? lastLayout : null;
+            const priorColors=priorLayout?.colors;
+            const sameLayout=lastLayout?.projectMap===projectMap && lastUnit===unit && total===lastLayout?.total && lastNodes.length===nodes.length &&
+                nodes.every((node,i) => node.key===lastNodes[i].key && node.value===lastNodes[i].value);
+            const base=tone(dialog,1);
+            const sameTheme=lastBase?.every((value,i) => value===base[i]) &&
+                nodes.every(node => colors.get(node.key).every((value,i) => lastNodes.find(n => n.key===node.key)?.color[i]===value));
+            lastNodes=nodes.map(node => ({...node,color:colors.get(node.key)}));
+            if (!sameLayout) {
+                lastLayout={...partition(lastNodes,total,unit,projectMap),projectMap,total,keys:lastNodes.map(node=>node.key)};
+                // Structural fibres stitch a region together but never increase
+                // the number of measured lines, group quotas or token totals.
+                const {anchors,graph}=lastLayout;
+                const fibres=lastLayout.fibres=new Map(graph);
+                for (const bridge of cortexBridges(points,anchors,graph)) {
+                    const id=bridge.a*points.length+bridge.b;
+                    fibres.set(id,{...bridge,bridge:true,phase:-1});
+                }
+            }
+            lastLayout.colors=colors;
+            if (anchorKey==='all') { centroid=null; centroidKey=anchorKey; }
+            else if (anchorKey!==null && cameraChanged && !options.keepPivot) setCentroid(anchorKey);
+            // Completing a sweep must leave the existing target on screen. Uploading it
+            // again starts an unnecessary fade and resets the progress uniform to zero.
+            if (sameLayout && sameTheme && selected===focusKey && sameFlow && (!previous || previous.phase===1)) {
+                if (previous || journey) {
+                    journey=null;
+                    changed=0;
+                    schedule();
+                }
+                if (cameraChanged || motionChanged) { dirty=true; schedule(); }
+                return lastLayout.counts;
+            }
+            lastUnit=unit;
+            focusKey=selected;
+
+            // Snapshot the current fade before rapid scrubbing replaces its target.
+            previousBars=new Map([...bars].map(([key]) => [key,barAt(key,progress)]));
+            const leading=lastNodes.filter(node => node.value>0)
+                .sort((a,b) => b.value-a.value || String(a.key).localeCompare(String(b.key))).slice(0,5);
+            const emitters=selected==null ? leading : lastNodes.filter(node=>node.key===selected);
+            lightScene(cortexLights(emitters,lastLayout.anchors,points,total,selected));
+            bars=new Map(leading.map((node,i) => [node.key,{
+                x:.06+.88*node.value/leading[0].value,
+                y:(i+.5)/leading.length
+            }]));
+            const baseChanged=lastBase?.join(',')!==base.join(',');
+            if (baseChanged) {
+                const fixed=(p,alpha) => {
+                    const value=[...base.slice(0,3),alpha];
+                    return [...p,...value,...value,-1,...noChart,...noChart,-1,...slots(p)];
+                };
+                staticVertices=new Float32Array([
+                    ...triangles.flatMap(p => fixed(p,base[0]<.5 ? .021 : .032)),
+                    ...outline.flatMap(p => fixed(p,base[0]<.5 ? .164 : .188))
+                ]);
+                staticPoints=new Float32Array(points.flatMap(p => fixed(p,.245)));
+            }
+            lastBase=base;
+            const seen=new Set(), activeVertices=[], activeDots=[], next=new Map(), nextRendered=new Map();
+            const pairs=lastLayout.fibres;
+            vertexSlots.clear();
+            const dotSlots=[];
+            const staticCount=staticVertices.length/stride;
+            function direction(key,vertex) {
+                const sign=flows.get(key), distances=lastLayout.anchors.get(key)?.distances;
+                if ((sign!==1 && sign!==-1) || !distances) return -1;
+                const distance=clamp(Math.sqrt(distances[vertex])/1.65,0,1);
+                return sign<0 ? 1-distance : distance;
+            }
+            // Draw the nucleus independently of the first edge, including the
+            // transition between a single measured point and a growing region.
+            if (projectMap) {
+                const keys=new Set([...(priorLayout?.anchors.keys() ?? []),...lastLayout.anchors.keys()]);
+                for (const key of keys) {
+                    const id=(lastLayout.anchors.get(key) ?? priorLayout.anchors.get(key)).core;
+                    const from=priorColors?.get(key), to=colors.get(key);
+                    if (!from && !to) continue;
+                    seen.add(id);
+                    dotSlots.push([id,activeDots.length/stride]);
+                    activeDots.push(...points[id],...(from ?? [...to.slice(0,3),0]),...(to ?? [...from.slice(0,3),0]),-1,
+                        ...chartVertex(previousBars.get(key),1,0,bars.get(key)),
+                        ...chartVertex(bars.get(key),1,0,previousBars.get(key)),-1,...slots(points[id]));
+                }
+            }
+            for (const id of new Set([...rendered.keys(),...pairs.keys()])) {
+                const old=rendered.get(id), nextEdge=pairs.get(id);
+                // Sample the same edge transition as GLSL if a scrub interrupts it.
+                const t=old?.phase>=2 ? clamp((progress-(old.phase-2)*.55)/.45,0,1) : progress;
+                const fade=old?.phase>=2 ? t*t*(3-2*t) : t;
+                const from=old ? old.before.map((v,i) => v+(old.after[i]-v)*fade) : transparent;
+                if (!nextEdge && from[3]<.006) continue;
+                const edge=nextEdge ?? old.edge;
+                const color=nextEdge && colors.get(edge.key);
+                const to=!color ? [...from.slice(0,3),0] : edge.bridge ? [...color.slice(0,3),.54*color[3]] : color;
+                const before=old ? from : [...to.slice(0,3),0];
+                // A mere change of focus has a fade. Newly allocated lines also carry the pulse.
+                let phase=nextEdge && !target.has(id) && changed && !compare && !journey ? edge.phase ?? -1 : -1;
+                if (priorLayout && !compare && edge.rank!==undefined && !chartMode) {
+                    const start=priorLayout.counts.get(edge.key) ?? 0;
+                    const end=lastLayout.counts.get(edge.key) ?? 0;
+                    if (edge.rank>=Math.min(start,end) && edge.rank<Math.max(start,end)) {
+                        // Retraction visits the outermost fibres first.
+                        phase=2+(edge.rank+.5-start)/(end-start);
+                    }
+                }
+                const barBefore=previousBars.get(old?.edge.key ?? edge.key), barAfter=bars.get(edge.key);
+                const segment=.10+noise(id*37)*.25;
+                const start=noise(id*71)*(1-segment), notch=(noise(id*193)-.5)*.014;
+                const first=staticCount+activeVertices.length/stride;
+                register(edge.a,first);
+                register(edge.b,first+1);
+                activeVertices.push(...points[edge.a],...before,...to,phase,
+                    ...chartVertex(barBefore,start,notch,barAfter),...chartVertex(barAfter,start,notch,barBefore),direction(edge.key,edge.a),...slots(points[edge.a]),
+                    ...points[edge.b],...before,...to,phase,
+                    ...chartVertex(barBefore,start+segment,notch,barAfter),...chartVertex(barAfter,start+segment,notch,barBefore),direction(edge.key,edge.b),...slots(points[edge.b]));
+                // Stable sampling keeps the glow tied to real fibres during history playback.
+                if (!edge.bridge && noise(id*113)<.22) {
+                    const reverse=direction(edge.key,edge.a)>direction(edge.key,edge.b);
+                    const start=points[reverse?edge.b:edge.a], end=points[reverse?edge.a:edge.b];
+                    activeDots.push(...start,...before,...to,-3,...end,noise(id*97),phase,0,-1,...slots(start));
+                }
+                nextRendered.set(id,{before,after:to,edge,phase});
+                if (nextEdge) next.set(id,nextEdge);
+                for (const vertex of [edge.a,edge.b]) {
+                    if (seen.has(vertex)) continue;
+                    seen.add(vertex);
+                    const dash=noise(vertex*11), jitter=(noise(vertex*173)-.5)*.034;
+                    dotSlots.push([vertex,activeDots.length/stride]);
+                    activeDots.push(...points[vertex],...before,...to,phase,
+                        ...chartVertex(barBefore,dash,jitter,barAfter),...chartVertex(barAfter,dash,jitter,barBefore),direction(edge.key,vertex),...slots(points[vertex]));
+                }
+            }
+            // Positive groups below one line still have a precise pickable point in their region.
+            const dotsByRegion=new Map();
+            lastLayout.regions.forEach((region,i) => {
+                if (!projectMap && region>=0 && !dotsByRegion.has(region)) dotsByRegion.set(region,i);
+            });
+            for (const [region,i] of dotsByRegion) {
+                const node=lastNodes[region];
+                if (!lastLayout.counts.get(node.key)) {
+                    const color=colors.get(node.key);
+                    dotSlots.push([i,activeDots.length/stride]);
+                    activeDots.push(...points[i],...color,...color,-1,
+                        ...chartVertex(previousBars.get(node.key),1,0,bars.get(node.key)),
+                        ...chartVertex(bars.get(node.key),1,0,previousBars.get(node.key)),direction(node.key,i),...slots(points[i]));
+                }
+            }
+            // Each ranked bar adds a precise centre line and an endpoint for its callout.
+            for (const key of new Set([...previousBars.keys(),...bars.keys()])) {
+                const before=previousBars.get(key), after=bars.get(key);
+                const source=colors.get(key) ?? lastNodes.find(node => node.key===key)?.color ?? base;
+                const from=[...source.slice(0,3),before ? source[3] : 0];
+                const to=[...source.slice(0,3),after ? source[3] : 0];
+                const at=lastLayout.anchors.get(key)?.nearby[0];
+                const origin=at===undefined ? [0,0,0] : points[at];
+                const add=(out,within,offset) => out.push(...origin,...from,...to,-2,
+                    ...chartVertex(before,within,offset,after),...chartVertex(after,within,offset,before),-1,...slots(origin));
+                add(activeVertices,0,0);
+                add(activeVertices,1,0);
+                add(activeDots,1,0);
+            }
+            linesLength=activeVertices.length/stride;
+            pointsLength=activeDots.length/stride;
+            // Contiguous lines and points keep the anatomy at three draw calls. The shell
+            // stays resident. Only copy the cached points when the active layout changes.
+            const dynamicLength=activeVertices.length+staticPoints.length+activeDots.length;
+            routeOffset=(staticVertices.length+dynamicLength)/stride;
+            for (const [id,i] of dotSlots) register(id,staticCount+linesLength+points.length+i);
+            if (signals.length<routeOffset) signals=new Float32Array(2**Math.ceil(Math.log2(routeOffset)));
+            const needed=(staticVertices.length+dynamicLength+routeStrip.length+routeOffset)*4;
+            if (dynamicLength>transformVertices.length)
+                transformVertices=new Float32Array(2**Math.ceil(Math.log2(dynamicLength)));
+            transformVertices.set(activeVertices);
+            transformVertices.set(staticPoints,activeVertices.length);
+            transformVertices.set(activeDots,activeVertices.length+staticPoints.length);
+            const grow=needed>capacity;
+            if (grow) {
+                capacity=2**Math.ceil(Math.log2(needed));
+                gl.bufferData(gl.ARRAY_BUFFER,capacity,gl.DYNAMIC_DRAW);
+            }
+            if (grow || baseChanged) gl.bufferSubData(gl.ARRAY_BUFFER,0,staticVertices);
+            if (dynamicLength) gl.bufferSubData(gl.ARRAY_BUFFER,staticVertices.byteLength,transformVertices.subarray(0,dynamicLength));
+            changed=generation;
+            target=next;
+            rendered=nextRendered;
+            resize();
+            return lastLayout.counts;
+        }
+        return {
+            year(grid,projection,returning=false) {
+                returningFromYear(returning && yearMix>.48 && running && !reduced.matches);
+                if (inYear!==Boolean(grid)) yearAt=0;
+                if (!grid) {
+                    if (inYear) { inYear=false; resize(); }
+                    return false;
+                }
+                if (renderYear===undefined) renderYear=yearGPU(gl);
+                if (!renderYear) return false;
+                yearData={grid,frame:projection};
+                inYear=true;
+                resize();
+                return true;
+            },
+            run(active) {
+                if (running!==active) lastDraw=lastFrame=lastRigAt=0;
+                running=active;
+                if (!active) changed=0;
+                resize();
+            },
+            load,
+            projectUnit,
+            beginAssembly,
+            resize,
+            traceRoute(key) { routeKey=key; schedule(); },
+            layoutChanged() { schedule(); },
+            rebind(firstWeekday) {
+                if (weekday!==firstWeekday) {
+                    weekday=firstWeekday;
+                    wideSlots=calendarSlots(points,53,weekday);
+                    narrowSlots=calendarSlots(points,27,weekday);
+                    lastBase=null;
+                }
+                routeKey=null;
+                hovering=false;
+                drag=null;
+                coastX=coastY=0;
+                region.inert=false;
+                inYear=false;
+                if (yearData) yearAt=performance.now();
+            },
+            seek(phase,held=false) {
+                if (!journey) return;
+                journey.phase=phase;
+                journey.held=held;
+                schedule();
+            },
+            reset() {
+                coastX=coastY=0;
+                yaw=defaultYaw;
+                pitch=defaultPitch;
+                resize();
+            },
+            chart(value) {
+                const mode=Boolean(value);
+                if (mode===chartMode) return;
+                const now=performance.now();
+                morphOrigin=morphValue(now);
+                chartMode=mode;
+                morphStart=now;
+                dirty=true;
+                schedule();
+            },
+            anchors() {
+                if (!poseCallback) updatePose(performance.now(),false);
+                return new Map(pose);
+            },
+            onPose(callback,channels) {
+                channelState=channels;
+                poseCallback=typeof callback==='function' ? callback : null;
+                lastPoseAt=-Infinity;
+                dirty=true;
+                schedule();
+                return () => { if (poseCallback===callback) poseCallback=null; };
+            }
+        };
+    }
+
+
+
+    let releaseView, renderer;
+    function render(data,retained={}) {
+        if (!data || !valid(data.tokens) || (!valid(data.hours) && !(standalone && data.hours === null)) || !data.days || !data.roles) return;
+        const dates = Object.keys(data.days).sort();
+        if (dates.length !== 365 || dates.at(-1) !== data.date) return;
+        const end = epoch(data.date);
+        const first = epoch(dates[0]);
+        if (!Number.isFinite(first) || !Number.isFinite(end) || (end - first) / dayMs >= 365) return;
+
+        // Source changes keep the live GPU surface. Release only bindings which outlive
+        // the replaced source labels (document, retained controls and observers).
+        const lifetime=new AbortController(), {signal}=lifetime;
+        const listen=(target,type,fn,options={})=>target.addEventListener(type,fn,{...options,signal});
+        const observe=(node,fn)=>{
+            const observer=new ResizeObserver(fn);
+            observer.observe(node);
+            signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
+        };
+        const calendarStart = end - 364 * dayMs;
+        const dayRows = dates.map(date => data.days[date]);
+        const recorded = dayRows.filter(row => metrics.some(key => valid(row[key])));
+        const active = recorded.filter(row => metrics.some(key => valid(row[key]) && row[key] > 0));
+        const profile = get('[data-profile]');
+        const accountStats = all('[data-stat]');
+        const hasProfile = data.profile && accountStats.every(el => valid(data.profile[el.dataset.stat]));
+        const stamp = get('time');
+        if (hasProfile) {
+            stamp.previousElementSibling.hidden=true;
+            get('[data-account-date]').hidden=false;
+        }
+        stamp.dateTime = hasProfile ? data.profile.date : data.date;
+        stamp.textContent = fullDate.format(epoch(stamp.dateTime));
+        root.querySelector('[data-total="hours"]').textContent = format(data.hours,'hours');
+        get('[data-hours]').textContent = format(data.hours,'hours');
+        const accountTokens = root.querySelector('[data-total="tokens"]');
+        accountTokens.parentElement.hidden = !hasProfile;
+        if (hasProfile) accountTokens.textContent = format(data.profile.billions * 1e9);
+        profile.hidden = !hasProfile;
+        if (hasProfile) for (const el of accountStats) {
+            const key = el.dataset.stat;
+            const value = data.profile[key];
+            if (key === 'taskHours') {
+                const days = Math.floor(value / 24);
+                el.textContent = (days ? units.day.format(days) + ' ' : '') + units.hour.format(value % 24);
+            } else if (key.endsWith('Days')) {
+                el.textContent = units.day.format(value);
+            } else {
+                el.textContent = format(value * 1e9);
+            }
+        }
+
+        const counts = {...data.roles};
+        counts.subs = sum(Object.entries(counts).filter(([role]) => !roles.includes(role)).map(([,value]) => value));
+        for (const list of all('.usage-roles')) {
+            const ordered = [...list.children].filter(row => counts[row.dataset.role])
+                .sort((a,b) => counts[b.dataset.role] - counts[a.dataset.role]);
+            const total = sum(ordered.map(row => counts[row.dataset.role]));
+            list.parentElement.hidden = !total;
+            for (const row of ordered) {
+                const count = counts[row.dataset.role];
+                row.querySelector('b').textContent = number.format(count);
+                row.querySelector('small').textContent = percentage.format(count / total);
+                row.style.setProperty('--share', (100 * count / total) + '%');
+                const dt = row.querySelector('dt');
+                const role = button('',row.dataset.role);
+                role.append(...dt.childNodes);
+                dt.append(role);
+                const output = list.parentElement.querySelector('output');
+                role.setAttribute('aria-pressed','false');
+                role.addEventListener('click',() => {
+                    for (const other of list.querySelectorAll('button')) other.setAttribute('aria-pressed',String(other === role));
+                    output.hidden = false;
+                    output.textContent = role.textContent + ' · ' + number.format(count) + ' / ' + number.format(total) + ' · ' + percentage.format(count/total);
+                });
+                row.hidden = false;
+                list.append(row);
+            }
+        }
+        const allModels = totals(dayRows);
+        const priceAvailable = estimate(allModels).pricedTokens > 0;
+        get('[data-metric="cost"]').hidden = !priceAvailable;
+        get('[data-metric="turns"]').hidden = !dayRows.some(row => valid(row.turns));
+        const modelLabels = {
+            other:'otherModel',guardian_unreported:'guardianUnreported',unlisted:'privateModel',
+            turn_gap:'turnGap','codex-auto-review':'autoReview','gpt-reserve':'reserveRoute'
+        };
+        const projectLabels = {
+            rest:'restGroup',unknown:'unknown',scratch:'projectScratch',registered:'projectRegistered',
+            local_folder:'projectFolder',git_context:'projectGit',worktree:'projectWorktree',standalone:'projectStandalone'
+        };
+        const providerNames={codex:'Codex',claude:'Claude',ollama:'Ollama'};
+        const localKey=key=>data.source==='all' && typeof key==='string' ? key.slice(key.indexOf(':')+1) : key;
+        const stats = {
+            localTokens:format(data.tokens),
+            sessions:number.format(sum(roles.map(role => counts[role] ?? 0))),
+            activeDays:number.format(active.length),
+            modelCount:allModels.size ? number.format([...allModels.keys()].filter(model => !Object.hasOwn(modelLabels,localKey(model))).length) : '—'
+        };
+        for (const [name,value] of Object.entries(stats)) get('[data-overview="' + name + '"] dd').textContent = value;
+        get('[data-partial]').hidden = !data.partial;
+
+
+        // The entire instrument shares one calendar cursor, one time window and a common set of filters.
+        const {days,aggregate,hasRoles} = usageIndex(data);
+        const none = Array(hasRoles ? 4 : 3).fill(null);
+        const filters = [...none];
+        const vocabulary=new Map(all('[data-project-copy]').map(el=>[el.dataset.projectCopy,el.textContent.trim()]));
+        const projects=describeProjects(data.projectContext ?? {},vocabulary,copy,standalone);
+        const palette = ['iris','moss','lagoon','fjord','ochre','rose'];
+        const {weights:territories}=projectProfile(days);
+        const keys = aggregate(days,none).groups.map(group => [...group.keys()].sort());
+        const roleNames = new Map(all('[data-role]').map(row => [row.dataset.role,row.querySelector('dt').textContent.trim()]));
+        // The entire roster stays available in the role chart, even on quiet days.
+        const roleOrder=[...roleNames.keys()].filter(k=>k!=='subs' && counts[k]>0);
+        const hue = (dim,key) => {
+            if (['unknown','guardian_unreported','other','rest','turn_gap','unlisted'].includes(localKey(key))) return 'var(--muted)';
+            const index=dim===2 ? [1,0,2,3,5,4][mixKeys.indexOf(key)] : keys[dim].indexOf(key);
+            const base=palette[(index+dim*3)%6];
+            return 'var(--'+base+(index>=6?'-alt':'')+')';
+        };
+        const label = (dim,key) => {
+            if (dim===3) return roleNames.get(key) ?? copy('roleNotRecorded');
+            if (dim===2) return copy(key);
+            if (data.source==='all') {
+                const colon=key.indexOf(':');
+                const provider=providerNames[key.slice(0,colon)];
+                const id=localKey(key);
+                const labels=dim===1 ? modelLabels : projectLabels;
+                const name=Object.hasOwn(labels,id) ? copy(labels[id]) : dim===1 ? id :
+                    (projects.get(key)?.name ?? copy('kindUnknown'));
+                return provider ? name+' · '+provider : name;
+            }
+            if (dim===1) return Object.hasOwn(modelLabels,key) ? copy(modelLabels[key]) : key;
+            if (Object.hasOwn(projectLabels,key)) return copy(projectLabels[key]);
+            return projects.get(key)?.name ?? (copy('kindUnknown')+' '+key.slice(1));
+        };
+        const toggle = (attr,value) => {
+            for (const el of all('[data-'+attr+']')) el.setAttribute('aria-pressed',String(el.getAttribute('data-'+attr)===String(value)));
+        };
+        const bind = (attr,fn) => {
+            for (const el of all('[data-'+attr+']')) el.addEventListener('click',() => fn(el.getAttribute('data-'+attr)));
+        };
+        const text = (node,value) => { if (node.textContent!==String(value)) node.textContent=value; };
+        // Crossfade real readings. Numeric interpolation would suggest unsampled values.
+        function glideText(el,next) {
+            if (el.textContent===next) return;
+            if (el.textContent && !playback && visible() && motion()) {
+                el.getAnimations().filter(a=>a.id==='usage-read').forEach(a=>a.cancel());
+                el.animate([{opacity:.42,translate:'0 .2rem'},{opacity:1,translate:'0 0'}],
+                    {id:'usage-read',duration:410,easing:'cubic-bezier(.16,.67,.23,1)'});
+            }
+            text(el,next);
+        }
+        const calendar = get('[data-calendar]'), scene = get('[data-scene]');
+        const play = get('[data-play]');
+        const scrubber = get('[data-trend-scrubber]'), custom = get('[data-custom]');
+        const linkedDay = link => {
+            const stamp=link?.[1] && epoch(link[1]);
+            return stamp>=calendarStart && stamp<=end && iso(stamp)===link[1] ? stamp : end;
+        };
+        const currentLink=readLink();
+        let selected=linkedDay(currentLink);
+        const stacked=data.source==='all' && !currentLink;
+        let view='brain', layer=stacked ? 1 : 0, depth=false, zoomPreview=null, branch=[];
+        let filterOpener, chartOrigin, keepPivot=false;
+        const share=get('[data-share]'), handoff=get('[data-handoff]');
+        let windowStart, windowEnd, period, readings, peakDay, measured, playback, whole=stacked;
+        let metric='tokens', series='daily', brain=retained.brain, loading, paused=retained.paused ?? false;
+        let historyByGroup, context, filtered, comparison, perDay, allReadings, animateFrame, lastActive;
+        const motion = () => !reduced.matches && !paused;
+        const visible = () => !signal.aborted && dialog.open && !document.hidden;
+        const dayAt = stamp => days[(stamp-first)/dayMs];
+        const visibleDays = () => whole ? period : [dayAt(selected)];
+        const noOwn = () => filters.map((key,i) => i===layer ? null : key);
+        const colorFor = () => {
+            if (metric==='cache'||globalModes.has(metric)) return 'var(--iris)';
+            const dim = filters[layer] ? layer : filters.findIndex(Boolean);
+            return dim<0 ? 'var(--iris)' : hue(dim,filters[dim]);
+        };
+        const transition = (el,show) => {
+            if (!show && el.hidden) { el.inert=true; return; }
+            if (show===!el.hidden && el.inert===!show) return;
+            el.inert=!show;
+            const prev = el.getAnimations().filter(a => a.id==='usage-swap');
+            const from = el.hidden ? 0 : Number(getComputedStyle(el).opacity);
+            const transform=prev.length ? getComputedStyle(el).transform : null;
+            prev.forEach(a => a.cancel());
+            if (!motion() || !visible()) { el.hidden=!show; return; }
+            el.hidden=false;
+            // Moving the interaction plane would offset 3D picking from the GPU projection.
+            const fixed=view==='year' && el.matches('.usage-sheet,.usage-year,[data-scene]');
+            const a = el.animate([{opacity:from,transform:fixed?'none':transform || 'translateY('+(1-from)*6+'px)'},{opacity:+show,transform:show||fixed?'none':'translateY(-5px)'}],
+                {id:'usage-swap',duration:(show?300:175)*Math.max(.35,Math.abs(+show-from)),easing:'cubic-bezier(.2,.72,.24,1)'});
+            a.onfinish=() => { el.hidden=el.inert; };
+        };
+        // Stable labels and the projected flow use the same project / model / token tuples
+        // as the WebGL surface. Endpoints follow its camera including during a drag.
+        const space=get('.usage-space'), surface=get('[data-cortex]'), wires=get('[data-wires]');
+        const cortex=get('[data-brain-hit]') ?? surface;
+        const compactScene=matchMedia('(max-width:760px) and (min-height:576px), (max-width:760px) and (orientation:portrait)');
+        const pathBudget=()=>compactScene.matches || innerHeight<576 ? 990 : 1900;
+        const wideScene=matchMedia('(min-width:1000px) and (min-height:576px)');
+        const svgTag=tag=>document.createElementNS(wires.namespaceURI,tag);
+        const anchors=new Map(), activeAnchors=new Set(), wirePool=new Map(), pins=none.map(()=>new Map());
+        const rails=all('[data-orbit]');
+        if (!hasRoles) rails.pop().hidden=true;
+        else text(get('[data-role-count]'),'('+roleOrder.length+')');
+        space.classList.toggle('has-roles',hasRoles);
+        const recovery=get('.usage-recovery');
+        rails[0].querySelector('.usage-nodes').append(recovery);
+        const shortMix={freshInput:'shortInput',cacheRead:'shortRead',cacheWrite:'shortWrite',reasoning:'shortReason',uncategorized:'shortUnknown'};
+        function shortLabel(dim,key) {
+            if (dim===1 && key==='guardian_unreported') return copy('guardianLegacy');
+            if (dim===1 && key==='turn_gap') return copy('turnGapShort');
+            if (dim===1 && key==='qwen2.5-coder:7b') return copy('qwenShort');
+            if (dim===2 && shortMix[key]) return copy(shortMix[key]);
+            if (dim===3 && key==='main') return copy('shortMain');
+            if (dim===3 && key==='independent_reviewer') return copy('shortReview');
+            return label(dim,key);
+        }
+        const rankLabels=Array.from({length:5},()=>{
+            get('[data-fallback]').append(button('',''));
+            const el=document.createElement('span');
+            get('[data-ranks]').append(el);
+            return el;
+        });
+        let edges=[], pose=new Map(), chart=false, geometry, layoutFrame, magneticUntil=0;
+        // Preview the real intersections of a destination with the current selection.
+        // Leave the filters, playback clock and numeric readings intact.
+        let traced=null;
+        function traceRoute(pin=null) {
+            if (traced===pin) return;
+            traced=pin;
+            const connected=new Set(), regions=new Map();
+            if (pin && view==='brain' && !chart && projection?.ordinary && !playback) {
+                for (const {keys,value} of filtered.records) {
+                    if (keys[pin.dim]!==pin.el.value) continue;
+                    keys.forEach((key,i)=>{
+                        const port=pins[i]?.get(key);
+                        connected.add(i===0 && !port?.el.classList.contains('is-present') ? projectHub : port);
+                    });
+                    regions.set(keys[layer],(regions.get(keys[layer])||0)+value);
+                }
+            }
+            const highlight=regions.size>0;
+            let strongest, maximum=0;
+            for (const [region,value] of regions) if (value>maximum) { strongest=region; maximum=value; }
+            brain?.traceRoute(strongest);
+            for (const edge of edges) {
+                const match=connected.has(edge.pin);
+                edge.pin.el.classList.toggle('is-distant',edge.distant=highlight && !match);
+                edge.pin.el.classList.toggle('is-traced',edge.traced=highlight && match);
+            }
+            for (const group of pins) for (const item of group.values()) {
+                item.el.classList.toggle('is-linked',highlight && connected.has(item));
+            }
+        }
+        function makePin(dim,key) {
+            const el=button('',key), name=document.createElement('span'), n=document.createElement('b');
+            const dot=document.createElement('i'), size=document.createElement('small');
+            const tier=dim===0 ? projects.get(key)?.size : null;
+            size.textContent=tier?.toUpperCase() ?? '';
+            name.textContent=shortLabel(dim,key);
+            if (data.source==='all' && dim<2) {
+                const prefix=key.slice(0,key.indexOf(':')), provider=providerNames[prefix];
+                if (provider) {
+                    const model=name.textContent.slice(0,-(' · '+provider).length);
+                    name.textContent=dim===1 && prefix==='claude' ? model.replace(/^claude-/i,'') : model;
+                    if (dim===1) {
+                        size.textContent=provider;
+                        el.dataset.modelOrigin=prefix;
+                    }
+                }
+            }
+            el.title=label(dim,key)+(tier?' · '+copy('size'+tier):'');
+            el.style.setProperty('--pin',hue(dim,key));
+            el.className='usage-pin';
+            el.append(dot,name,size,n);
+            el.addEventListener('click',()=>choose(dim,key));
+            rails[dim].querySelector('.usage-nodes').append(el);
+            const pin={el,dot,n,dim,name,fullName:name.textContent};
+            pins[dim].set(key,pin);
+            el.addEventListener('pointerenter',e=>{ if (e.pointerType==='mouse') traceRoute(pin); });
+            el.addEventListener('pointerleave',()=>{ if (traced===pin) traceRoute(); });
+            el.addEventListener('focus',()=>{ if (el.matches(':focus-visible')) traceRoute(pin); });
+            el.addEventListener('blur',()=>{ if (traced===pin) traceRoute(); });
+            return pin;
+        }
+        function connect(pin,dim,value,lit,shown,slot,ceiling,weights) {
+            let edge=wirePool.get(pin);
+            if (!edge) {
+                edge={pin,dim,key:pin.rest ? null : pin.el.value,phase:(wirePool.size*.381966)%1,power:0,alpha:0};
+                wirePool.set(pin,edge);
+            }
+            edge.weights=weights;
+            edge.slot=slot;
+            edge.lit=lit;
+            edge.target=routeScale(value,ceiling);
+            if (!motion()) {
+                edge.power=edge.target;
+                edge.alpha=lit ? .96 : .16;
+            }
+            shown.add(edge);
+        }
+        function channelState() {
+            if (!geometry || view!=='brain' || chart || !edges.length) return null;
+            return {geometry,edges,vertical:compactScene.matches,layer,records:projection.ordinary ? filtered.records : null,
+                ceiling:whole ? context.tokens : periodVolume};
+        }
+        // Only a project that has no individual label uses the Projects control
+        // as a shared port. Its registered models still own their exact tips.
+        const projectHub={el:rails[0].querySelector('[data-expand]'),dot:document.createElement('i'),dim:0,rest:true};
+        projectHub.dot.className='usage-other-port';
+        projectHub.el.append(projectHub.dot);
+        const reason=button('','reasoning');
+        reason.id='usage-model-reasoning';
+        reason.dataset.modelReasoning='';
+        reason.hidden=true;
+        const reasonCount=document.createElement('b'), fraction=document.createElement('span');
+        const efforts=document.createElement('small');
+        reasonCount.dataset.reasonCount='';
+        reason.append('Reasoning ',reasonCount,fraction,efforts);
+        reason.addEventListener('click',()=>choose(2,'reasoning'));
+        function updateReasoning(rail,model,slot) {
+            const open=!!model && !chart;
+            space.classList.toggle('has-reasoning',open);
+            rail.classList.toggle('has-reasoning',open);
+            if (!open) return transition(reason,false);
+            const el=pins[1].get(model).el;
+            if (el.nextElementSibling!==reason) el.after(reason);
+            rail.style.setProperty('--focus-slot',slot);
+            reason.style.setProperty('--pin',hue(1,model));
+            const span=visibleDays();
+            const parent=filters[2] ? aggregate(span,filters.map((v,i)=>i===2?null:v)) : filtered;
+            const {count,share,partial,entries}=modelReasoning(span,filters,parent,data.source);
+            const pressed=filters[2]==='reasoning';
+            reason.disabled=!count && !pressed;
+            reason.setAttribute('aria-pressed',String(pressed));
+            text(reasonCount,format(count));
+            text(fraction,share===null ? count===null ? 'Unavailable' : '' :
+                percentage.format(share)+(partial ? ' of known output' : ' of output'));
+            const notes=[label(1,model), count===null ? 'No separate reasoning count' :
+                'Reasoning: '+number.format(count)+' tokens'+(partial ? ' · classified output only' : '')];
+            if (share!==null) notes.push(fraction.textContent);
+            const names={none:'None',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Extra high'};
+            const signature=JSON.stringify(entries);
+            if (efforts.dataset.values!==signature) {
+                efforts.dataset.values=signature;
+                efforts.replaceChildren();
+                for (const [key,n] of entries) {
+                    const item=document.createElement('span'), name=document.createElement('span');
+                    name.dataset.effort=key;
+                    text(name,names[key]);
+                    item.append(name,' '+format(n));
+                    efforts.append(item);
+                }
+            }
+            efforts.hidden=!entries.length;
+            for (const [key,n] of entries) notes.push(names[key]+' effort: '+number.format(n));
+            if (entries.length && sum(entries.map(([,n])=>n))<count) notes.push('Effort only partially recorded');
+            reason.title=notes.join(' · ');
+            reason.setAttribute('aria-label',reason.title+(reason.disabled ? '' : pressed?' · Remove reasoning filter':' · Filter to reasoning'));
+            transition(reason,true);
+        }
+        function updateOrbits() {
+            traceRoute();
+            const shown=new Set();
+            const grouped=!projection.ordinary && ['tokens','cost'].includes(metric);
+            const readings=new Map(grouped ? projection.items.map(item=>[item.key,item]) : []);
+            space.classList.toggle('has-destinations',grouped);
+            rails.forEach((rail,dim)=>{
+                const dist=filters[dim] ? aggregate(visibleDays(),filters.map((k,i)=>i===dim?null:k)) : filtered;
+                const totals=dist.groups[dim];
+                const limit=dim===1 ? totals.size : compactScene.matches || dim>=2 || innerHeight<576 ? 3 : 4;
+                const focus=filters[dim];
+                const projected=grouped && layer===dim;
+                const preview=dim===layer && projection.ordinary ? zoomPreview : null;
+                const heading=rail.querySelector('[data-expand]');
+                if (dim<2) {
+                    const unit=projected || metric==='tokens' ? '' : copy('tokens');
+                    if (unit) heading.dataset.unit=unit;
+                    else delete heading.dataset.unit;
+                }
+                const ids=dim===3 ? overviewRole(roleOrder,totals,focus,wideScene.matches?3:1) :
+                    [...totals.keys()].sort((a,b)=>totals.get(b)-totals.get(a) || a.localeCompare(b)).slice(0,limit);
+                if (projected && readings.size) {
+                    const ranked=[...readings].sort((a,b)=>b[1].value-a[1].value).map(([key])=>key);
+                    const cap=dim===3 ? (wideScene.matches?3:1) : limit;
+                    ids.splice(0,ids.length,...ranked.slice(0,cap));
+                }
+                if (focus && !ids.includes(focus)) ids.splice(Math.min(ids.length,limit-1),1,focus);
+                if (dim===0 && !recovery.hidden) ids.length=0;
+                if (playback) {
+                    const slots=Array(ids.length).fill(null), arrivals=[];
+                    for (const key of ids) {
+                        const el=pins[dim].get(key)?.el;
+                        const slot=el?.classList.contains('is-present') ? Number(el.style.getPropertyValue('--slot')) : -1;
+                        if (slot>=0 && slot<slots.length) slots[slot]=key;
+                        else arrivals.push(key);
+                    }
+                    ids.splice(0,ids.length,...slots.map(key=>key ?? arrivals.shift()));
+                }
+                if (dim===0) {
+                    const others=projection.ordinary ? [...filtered.groups[0]].filter(([key])=>!ids.includes(key)) : [];
+                    projectHub.dot.hidden=!others.length;
+                    if (others.length) {
+                        const amount=sum(others.map(([,n])=>n));
+                        connect(projectHub,0,amount,true,shown,.5,whole ? context.tokens : periodVolume,null);
+                        projectHub.el.title=others.length+' more projects · '+format(amount);
+                    } else projectHub.el.removeAttribute('title');
+                }
+                if (dim===1) {
+                    rail.classList.toggle('many-models',ids.length>(compactScene.matches ? 3 : 7));
+                    rail.classList.toggle('dense-models',ids.length>5);
+                    const summary=rail.querySelector('[data-model-summary]');
+                    if (summary) {
+                        summary.hidden=!compactScene.matches || ids.length<=5;
+                        if (!summary.hidden) {
+                            const key=focus || ids[0];
+                            const title=label(dim,key);
+                            text(summary,(key.startsWith('claude:') ? title.replace(/^claude-/i,'') : title)+'  ·  +'+(ids.length-1)+'  ↗');
+                            summary.setAttribute('aria-label','View all '+ids.length+' models · '+title);
+                            summary.style.color=hue(dim,key);
+                        }
+                    }
+                }
+                const focusSlot=ids.indexOf(focus);
+                rail.style.setProperty('--n',Math.max(1,ids.length));
+                if (dim!==3) rail.firstElementChild.setAttribute('aria-label',rail.firstElementChild.textContent+' · '+totals.size);
+                for (const [key,pin] of pins[dim]) if (!ids.includes(key)) {
+                    if (document.activeElement===pin.el) rail.querySelector('[data-expand]').focus({preventScroll:true});
+                    pin.el.inert=true;
+                    pin.el.classList.remove('is-present');
+                }
+                ids.forEach((key,i)=>{
+                    const pin=pins[dim].get(key) ?? makePin(dim,key);
+                    const n=totals.get(key)||0;
+                    if (dim===1) {
+                        if (standalone) {
+                            pin.el.style.setProperty('--after-model',i>focusSlot ? 1 : 0);
+                            pin.el.setAttribute('aria-expanded',String(!chart && focus===key));
+                            if (focus===key) pin.el.setAttribute('aria-controls',reason.id);
+                            else pin.el.removeAttribute('aria-controls');
+                        }
+                        // Keep the distinguishing version visible in a narrow rail.
+                        // Full model and provider stay in title, aria and selection.
+                        const title=compactScene.matches && ids.length>5
+                            ? pin.fullName.replace(/^gpt-(?=[0-9])/i,'').replace(/^claude-/i,'')
+                            : pin.fullName;
+                        if (pin.name.textContent!==title) pin.name.textContent=title;
+                    }
+                    pin.el.inert=false;
+                    pin.el.classList.add('is-present');
+                    pin.el.classList.toggle('is-muted',dim!==3 && !!focus && key!==focus);
+                    pin.el.classList.toggle('is-preview',preview===key);
+                    pin.el.classList.toggle('is-idle',dim===3 && !n);
+                    pin.el.setAttribute('aria-pressed',String(focus===key));
+                    pin.el.style.setProperty('--slot',i);
+                    pin.el.style.setProperty('--portion',dist.tokens ? n/dist.tokens:0);
+                    const item=projected ? readings.get(key) : null;
+                    const color=item?.swatch.style.color ?? hue(dim,key);
+                    pin.el.style.setProperty('--pin',color);
+                    const focused=projection.ordinary && zoomLevel>0 && layer===dim && dim<2;
+                    pin.el.classList.toggle('has-reading',!!item || focused && (!focus || focus===key));
+                    const missingRole=dist.roleGaps.size || dim===3 && dist.records.some(record=>record.keys[3]==null);
+                    const value=projected ? item?.readout ?? '—' : missingRole ? dim<2 && n ? scopedAmount(n,'tokens',dist) : '—' :
+                        !dist.measured ? '—' : dim>=2 ? percentage.format(dist.tokens?n/dist.tokens:0) : format(n);
+                    const reading=preview===key && dist.tokens && !missingRole ? percentage.format(n/dist.tokens) : value;
+                    glideText(pin.n,reading);
+                    if (dim===3) pin.el.title=(focus||i?'':copy('largestRole')+' · ')+label(dim,key)+' · '+number.format(counts[key])+' '+copy('sessionUnit');
+                    pin.el.setAttribute('aria-label',(preview===key ? copy('zoomPreview')+' · ' : '')+pin.el.title+' · '+(item?.description ?? reading));
+                    if (dim>=2) return;
+                    const slot=(i+.5)/ids.length;
+                    if (grouped && item) connect(pin,dim,item.value,true,shown,slot,projection.total,new Map([[key,item.value]]));
+                    if (projection.ordinary && n) {
+                        // Each pin owns one trunk. Internal relationships come
+                        // from the existing partition, never from paired totals.
+                        const lit=(!focus || focus===key) && (!preview || preview===key);
+                        if (filtered.groups[dim].has(key)) connect(pin,dim,n,lit,shown,slot,whole ? context.tokens : periodVolume,null);
+                    }
+                });
+                if (dim===1 && standalone) updateReasoning(rail,focus,focusSlot);
+            });
+            // Do not retain historical mesh partitions through an inactive label.
+            for (const edge of edges) if (!shown.has(edge)) {
+                edge.alpha=0;
+                edge.weights=null;
+            }
+            edges=[...shown].sort((a,b)=>a.dim-b.dim || b.target-a.target);
+            const weights=grouped ? projection.items.map(item=>[item.key,item.value]) : [...filtered.groups[layer]];
+            const leading=weights.filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]).slice(0,4);
+            activeAnchors.clear();
+            for (const [key,n] of leading) {
+                activeAnchors.add(key);
+                if (!anchors.has(key)) {
+                    const marker=svgTag('circle');
+                    marker.style.opacity=0;
+                    wires.append(marker);
+                    anchors.set(key,marker);
+                }
+                const marker=anchors.get(key);
+                marker.style.color=readings.get(key)?.swatch.style.color ?? hue(layer,key);
+                marker.setAttribute('r',(compactScene.matches?2.45:3.1)+4.2*Math.sqrt(n/Math.max(1,grouped ? projection.total : filtered.tokens)));
+            }
+            magneticUntil=motion()?performance.now()+675:0;
+            scheduleLayout();
+        }
+        function scheduleLayout() {
+            if (layoutFrame) return;
+            layoutFrame=requestAnimationFrame(()=>{
+                layoutFrame=null;
+                if (!visible() || chart) return;
+                const box=space.getBoundingClientRect(), c=cortex.getBoundingClientRect();
+                const full=surface.getBoundingClientRect();
+                if (standalone && !compactScene.matches) {
+                    // Budget for one or two lines using the actual remaining height.
+                    const rail=rails[1], n=Number(rail.style.getPropertyValue('--n'));
+                    const expanded=rail.classList.contains('has-reasoning');
+                    const focusSlot=expanded ? Number(rail.style.getPropertyValue('--focus-slot')) : 0;
+                    const row=(rail.querySelector('.usage-nodes').clientHeight-(expanded?reason.offsetHeight:0))/n;
+                    rail.classList.toggle('inline-models',row<40 || innerHeight<576);
+                    const stride=Math.max(1,Math.ceil(16/Math.max(1,row)));
+                    if (stride>1 || rail.classList.contains('sampled-models')) {
+                        rail.classList.toggle('sampled-models',stride>1);
+                        for (const {el} of pins[1].values()) {
+                            el.classList.toggle('port-only',(Number(el.style.getPropertyValue('--slot'))-focusSlot)%stride!==0);
+                        }
+                    }
+                }
+                geometry={left:c.left-box.left,top:c.top-box.top,w:c.width,h:c.height,
+                    dx:box.left-full.left,dy:box.top-full.top};
+                for (const edge of edges) {
+                    const {pin}=edge;
+                    const rgb=getComputedStyle(pin.dot).backgroundColor.match(/[0-9.]+/g);
+                    edge.rgb=rgb ? rgb.slice(0,3).map(v=>Number(v)/255) : [.7,.7,.7];
+                    const d=pin.dot.getBoundingClientRect();
+                    pin.x=d.left+d.width/2-box.left;
+                    pin.y=d.top+d.height/2-box.top;
+                }
+                brain?.layoutChanged();
+                followPose(pose);
+                if (performance.now()<magneticUntil) scheduleLayout();
+            });
+        }
+        function followPose(next) {
+            pose=next;
+            if (view==='tools') {
+                const marker=get('[data-tool-marker]');
+                const point=inspectedTool && pose.get(toolKey(inspectedTool));
+                marker.hidden=!point;
+                if (point) {
+                    marker.style.left=point.x*100+'%';
+                    marker.style.top=point.y*100+'%';
+                }
+                return;
+            }
+            if (chart || view!=='brain'|| !geometry) return;
+            const {left,top,w,h}=geometry;
+            for (const [key,marker] of anchors) {
+                const point=pose.get(key);
+                if (!point || !activeAnchors.has(key)) {
+                    marker.style.opacity=0;
+                    continue;
+                }
+                marker.setAttribute('cx',left+w*point.x);
+                marker.setAttribute('cy',top+h*point.y);
+                marker.style.opacity=point.opacity ?? 1;
+            }
+        }
+        observe(cortex,scheduleLayout);
+        listen(compactScene,'change',()=>{if (visible()) paint();});
+        listen(wideScene,'change',()=>{if (visible()) paint();});
+        space.addEventListener('transitionend',scheduleLayout);
+        observe(get('.usage-context'),()=>{ brain?.resize(); scheduleLayout(); });
+        observe(get('.usage-masthead'),()=>{ brain?.resize(); scheduleLayout(); });
+        function updateNumbers(span,roleUnknown=false) {
+            const total=key=>{
+                const values=span.map(day=>day.row[key]).filter(valid);
+                return values.length ? sum(values) : null;
+            };
+            const price=cost(filtered);
+            for (const [key,value] of Object.entries({tokens:roleUnknown ? null : filtered.tokens,hours:total('hours'),turns:total('turns'),cost:price.amount})) {
+                const el=get('[data-metric="'+key+'"]');
+                const output=el.querySelector('strong');
+                const partial=filtered.roleGaps.size && (key==='tokens'||key==='cost') && valid(value);
+                const next=scopedAmount(value,key);
+                if (next!==output.textContent && !playback && visible() && motion()) {
+                    output.animate([{opacity:.55,transform:'translateY(2px)'},{opacity:1,transform:'none'}],{duration:480,easing:'ease-out'});
+                }
+                text(output,next);
+                el.title=(partial?copy('filterRoleUnknown')+' · ≥ ':'')+(valid(value)?number.format(value):copy(key==='tokens' && roleUnknown?'filterRoleUnknown':'empty'))+' · '+
+                    (key==='turns'||key==='hours' ? get('[data-hours-scope]').textContent : key==='cost' ? get('[data-detail="costCoverage"]').parentElement.firstElementChild.textContent+' '+(valid(price.share)?percentage.format(price.share):'—') : copy('readoutLabel'));
+            }
+            if (standalone && root.dataset.split) {
+                const {input,output,unclassified}=recordedSplit(filtered.groups[2]);
+                const known=span.some(day=>valid(day.row.tokens)) && !roleUnknown;
+                text(get('[data-split="in"] strong'),format(known ? input : null));
+                text(get('[data-split="out"] strong'),format(known ? output : null));
+                if (data.source==='all') {
+                    const note=get('[data-combined-note]');
+                    text(note,(known && unclassified ? format(unclassified)+' unclassified · ' : '')+'Source readings may overlap');
+                }
+            }
+            text(get('[data-detail-metric]'),metricName(metric));
+        }
+        function showChart(dim) {
+            clearRolePreview();
+            stop();
+            const entering=!chart;
+            if (entering) {
+                chartOpener=rails[dim].querySelector('[data-expand]');
+                chartOrigin={layer,parentLayer,filters:filters.slice()};
+            }
+            layer=dim;
+            parentLayer=null;
+            chart=true;
+            focusScroll=true;
+            space.classList.add('has-chart');
+            get('.usage-canvas-tools').inert=true;
+            space.classList.toggle('inspects-roles',layer===3);
+            for (const rail of rails) rail.inert=true;
+            transition(get('.usage-inspect'),true);
+            text(get('[data-list-title]'),rails[layer].firstElementChild.textContent.replace('↗','').trim());
+            get('[data-table]').scrollTop=0;
+            updateRibbon();
+            paint();
+            if (entering) get('.usage-inspect [data-return]').focus({preventScroll:true});
+        }
+        const panelTrail=[];
+        let panelOpener, chartOpener, chartScroll=0;
+        function usingToolCounts() {
+            return view==='tools' || view==='year' && panelTrail.at(-1)?.name==='tools';
+        }
+        function usable(node) {
+            return node?.isConnected && !node.disabled && !node.closest('[hidden],[inert]') && node.getClientRects().length;
+        }
+        function panel(name,overview=false) {
+            clearRolePreview();
+            traceRoute();
+            const sheet=get('.usage-sheet');
+            const wasCalls=usingToolCounts();
+            if (overview) panelTrail.length=0;
+            let restore=null;
+            if (!overview && view!=='brain') {
+                if (name==='brain') restore=panelTrail.pop();
+                else if (view!==name) {
+                    const earlier=panelTrail.findIndex(pane=>pane.name===name);
+                    if (earlier!==-1) [restore]=panelTrail.splice(earlier);
+                    else panelTrail.push({name:view,top:get('[data-pane="'+view+'"]').scrollTop,
+                        trigger:document.activeElement,preview:view==='year' ? calendarPreview : null});
+                }
+            } else if (view==='brain' && name!=='brain') {
+                panelOpener=zoomLevel===3 && name==='details' ? get('[data-zoom="1"]') : get('[data-panel="'+name+'"]');
+            }
+            if (restore) name=restore.name;
+            if (!custom.hidden) closeDates();
+            const back=name==='brain';
+            stop();
+            const previous=view;
+            if (name!=='brain') showWindowNotice('');
+            if (name==='filters' && !restore) filterOpener=document.activeElement;
+            if (chart && previous==='brain' && !back) chartScroll=get('[data-table]').scrollTop;
+            const returningToChart=!overview && back && previous!=='brain' && chart;
+            if (chart && back && !returningToChart) {
+                chart=false;
+                if (chartOrigin && filters.every((k,i)=>k===chartOrigin.filters[i])) {
+                    ({layer,parentLayer}=chartOrigin);
+                }
+                chartOrigin=null;
+                space.classList.remove('has-chart','inspects-roles');
+                get('.usage-canvas-tools').inert=false;
+                for (const rail of rails) rail.inert=false;
+            }
+            if (back && zoomLevel===3) zoomLevel=2;
+            if (previous==='tools') brain?.traceRoute(null);
+            view=name;
+            calendarPanel(previous,name,restore?.preview);
+            get('.usage-transport').inert=name==='year';
+            if (previous==='details' && name!=='details') clearDetailPreview();
+            dialog.classList.toggle('is-inspecting',['details','lens','tools'].includes(name));
+            dialog.classList.toggle('covers-network',!back && !dialog.classList.contains('is-inspecting'));
+            if (name==='lens') setupComparison();
+            const tools=name==='tools';
+            space.inert=!back && !tools;
+            const onChart=back && chart;
+            space.classList.toggle('has-chart',onChart);
+            for (const rail of rails) rail.inert=!back || chart;
+            get('.usage-canvas-tools').inert=!back || chart;
+            transition(get('.usage-inspect'),onChart);
+            dialog.classList.toggle('shows-tools',tools);
+            if (!tools) get('[data-tool-marker]').hidden=true;
+            const calls=usingToolCounts();
+            if (calls!==wasCalls) {
+                dialog.classList.toggle('shows-calls',calls);
+                get('[data-tool-metrics]').hidden=!calls;
+                get('[data-usage-metrics]').hidden=calls;
+                scrubber.toggleAttribute('data-tool-slider',calls);
+                get('[data-peak]').toggleAttribute('data-tool-peak',calls);
+                if (!calls) scrubber.setAttribute('aria-label','Select a day in the chart');
+                syncToolWindow();
+            }
+            // Keep the active filters available when looking at their breakdown.
+            get('.usage-scope').inert=!back && name!=='filters' && name!=='year';
+            if (!back) sheet.classList.toggle('is-calendar',name==='year');
+            transition(sheet,!back);
+            if (!back) {
+                const trigger=get('[data-panel="'+name+'"]');
+                text(get('[data-caption]'),trigger.getAttribute('aria-label') && name!=='year' ? trigger.getAttribute('aria-label') : name==='year' ? copy('calendar') : trigger.textContent.trim());
+                for (const pane of all('[data-pane]')) {
+                    transition(pane,pane.dataset.pane===name);
+                    if (pane.dataset.pane===name) pane.scrollTop=restore?.top ?? 0;
+                }
+                if (name==='year') focusCalendarPreview();
+                else sheet.querySelector('[data-return]').focus({preventScroll:true});
+            } else {
+                const origin=previous==='filters' ? filterOpener :
+                    returningToChart ? get('.usage-inspect [data-return]') :
+                    previous==='brain' ? chartOpener : panelOpener;
+                const fallback=get('[data-panel="'+previous+'"]');
+                const opener=usable(origin) ? origin : usable(fallback) ? fallback : cortex;
+                opener.focus({preventScroll:true});
+            }
+            paint();
+            if (returningToChart) get('[data-table]').scrollTop=chartScroll;
+            if (back && panelOpener===get('[data-zoom="1"]') && usable(panelOpener)) panelOpener.focus({preventScroll:true});
+            if (back) panelOpener=null;
+            if (restore && usable(restore.trigger)) {
+                restore.trigger.focus({preventScroll:true});
+            }
+        }
+
+        const rows = new Map();
+        const sparkCache=new Map();
+        function sparkline(row) {
+            const id=layer+':'+row.key;
+            let path=sparkCache.get(id);
+            if (!path) {
+                const values=historyByGroup.map(day=>{
+                    if (!day.measured || layer===3 && day.records.some(({keys})=>keys[3]==null)) return null;
+                    return day.groups[layer].get(row.key) ?? 0;
+                });
+                const shape=curve(values,Math.max(1,...values.filter(valid)));
+                path={solid:shape.line+shape.markers,bridge:shape.bridge};
+                sparkCache.set(id,path);
+            }
+            if (row.line.getAttribute('d')!==path.solid) row.line.setAttribute('d',path.solid);
+            if (row.bridge.getAttribute('d')!==path.bridge) row.bridge.setAttribute('d',path.bridge);
+        }
+        const list = get('[data-list]');
+        const roleColumns = document.createElement('div');
+        roleColumns.className='usage-role-columns';
+        roleColumns.hidden=true;
+        roleColumns.setAttribute('aria-hidden','true');
+        for (const key of ['networkRole','filterLifetimeSessions',null,'tokens',null]) {
+            const heading=document.createElement('span');
+            if (key) text(heading,copy(key));
+            roleColumns.append(heading);
+        }
+        list.before(roleColumns);
+        // The large role list is a transient lens. Keep the actual filters,
+        // measured day and global hour readings intact until activation.
+        let rolePreview=null, previewTimer;
+        function previewRole(key) {
+            clearTimeout(previewTimer);
+            if (rolePreview===key || !chart || layer!==3 || view!=='brain') return;
+            rolePreview=key;
+            if (key) list.dataset.rolePreview=key;
+            else delete list.dataset.rolePreview;
+            for (const {el} of rows.values()) {
+                if (el.dataset.dimension==='3') el.classList.toggle('is-preview',el.value===key);
+            }
+            const tint=get('.usage-transport').style;
+            if (key && !globalModes.has(trendMetric())) tint.setProperty('--preview-ink',hue(3,key));
+            else tint.removeProperty('--preview-ink');
+            if (brain && projection && !playback) {
+                const options=projection.options;
+                loadScene({...projection,options:{...options,anchorKey:options.anchorKey ?? '',
+                    focusKey:key ?? options.focusKey}});
+            }
+            for (const el of rankLabels) el.classList.toggle('is-preview',!!key && el.dataset.rank===key);
+            if (!globalModes.has(trendMetric())) {
+                drawTrend();
+                updateTrendRibbon();
+                updateCursor();
+            }
+        }
+        function clearRolePreview() {
+            clearTimeout(previewTimer);
+            if (rolePreview) previewRole(null);
+        }
+        function groupButton(dim,key) {
+            const id=dim+':'+key;
+            if (rows.has(id)) return rows.get(id);
+            const el=button('',key);
+            el.className='usage-group-row';
+            el.style.color=hue(dim,key);
+            el.dataset.dimension=dim;
+            const name=document.createElement('span'), tag=document.createElement('small');
+            const amount=document.createElement('b'), fraction=document.createElement('em');
+            name.textContent=label(dim,key);
+            const size=dim===0 ? projects.get(key)?.size : null;
+            if (dim===3) {
+                tag.textContent=number.format(counts[key]);
+                tag.title=tag.textContent+' '+copy('sessionUnit');
+                tag.setAttribute('aria-label',tag.title);
+            }
+            if (size) {
+                tag.textContent=size.toUpperCase();
+                tag.title=copy('size'+size);
+                tag.setAttribute('aria-label',tag.title);
+            }
+            const spark=document.createElementNS('http://www.w3.org/2000/svg','svg');
+            const line=document.createElementNS(spark.namespaceURI,'path');
+            spark.setAttribute('aria-hidden','true');
+            spark.setAttribute('viewBox','0 0 640 180');
+            spark.setAttribute('preserveAspectRatio','none');
+            line.setAttribute('vector-effect','non-scaling-stroke');
+            const bridge=line.cloneNode();
+            bridge.setAttribute('stroke-dasharray','.5 2.5');
+            bridge.setAttribute('opacity','.62');
+            spark.append(bridge,line);
+            el.append(name,tag,spark,amount,fraction);
+            el.addEventListener('click',() => choose(dim,key));
+            if (dim===3) {
+                el.addEventListener('pointerenter',event=>{
+                    if (event.pointerType==='touch') return;
+                    clearTimeout(previewTimer);
+                    previewTimer=setTimeout(()=>previewRole(key),65);
+                });
+                el.addEventListener('pointerleave',()=>{
+                    clearTimeout(previewTimer);
+                    if (rolePreview && !el.matches(':focus-visible')) previewTimer=setTimeout(clearRolePreview,85);
+                });
+                el.addEventListener('focus',()=>{ if (el.matches(':focus-visible')) previewRole(key); });
+                el.addEventListener('blur',()=>{ if (rolePreview===key) clearRolePreview(); });
+            }
+            list.append(el);
+            const row={key,el,amount,fraction,line,bridge};
+            rows.set(id,row);
+            return row;
+        }
+        let projectChartCache;
+        function summarizeProjects() {
+            const span=visibleDays();
+            const scope=JSON.stringify([span[0]?.stamp,span.at(-1)?.stamp,...filters.slice(1)]);
+            if (projectChartCache?.scope!==scope) {
+                const knownRoles=new Set([...roleNames.keys()].filter(role=>role!=='subs' && role!=='other'));
+                projectChartCache={scope, summaries:projectBreakdown(span,filters,data.source,knownRoles)};
+            }
+            return projectChartCache.summaries;
+        }
+        function writeProjectSummary(row, summary) {
+            if (row.projectSummary===summary) return;
+            row.projectSummary=summary;
+            if (!summary) {
+                row.breakdown?.remove();
+                row.breakdown=null;
+                row.el.removeAttribute('aria-describedby');
+                return;
+            }
+            if (!row.breakdown) {
+                row.breakdown=document.createElement('span');
+                row.breakdown.dataset.projectBreakdown='';
+                row.breakdown.id='usage-project-breakdown-'+encodeURIComponent(row.key);
+                row.el.setAttribute('aria-describedby',row.breakdown.id);
+                row.el.append(row.breakdown);
+            }
+            const line=(attribute,title,entries,dim)=>{
+                const group=document.createElement('span');
+                group.setAttribute(attribute,'');
+                const heading=document.createElement('span');
+                heading.className='usage-project-breakdown-heading';
+                text(heading,title);
+                group.append(heading);
+                for (const [key,value] of entries) {
+                    const item=document.createElement('span');
+                    item.dataset.projectBreakdownEntry=key;
+                    const name=document.createElement('span'), share=document.createElement('em');
+                    // Project keys in the combined view already identify the source.
+                    text(name,dim===1 && data.source==='all' ? label(dim,key).split(' · ')[0] : label(dim,key));
+                    text(share,percentage.format(value/summary.tokens));
+                    item.title=label(dim,key)+' · '+number.format(value)+' '+copy('tokens');
+                    item.append(name,share);
+                    group.append(item);
+                }
+                return group;
+            };
+            const models=line('data-project-models',copy('networkModel'),summary.models,1);
+            row.breakdown.replaceChildren(models);
+            if (summary.roles.length) row.breakdown.append(line('data-project-roles',copy('networkRole'),summary.roles,3));
+            if (summary.unattributed) {
+                const missing=document.createElement('span');
+                missing.dataset.projectRoleGap='';
+                const share=percentage.format(summary.unattributed/summary.tokens);
+                text(missing,copy('filterRoleUnknown')+' · '+share);
+                row.breakdown.append(missing);
+            }
+        }
+        // Keep row identity, keyboard focus and the previous transform through a reordering.
+        function inspect() {
+            if (usingToolCounts()) return presentScene(renderTools());
+            const projectChart=standalone && chart && layer===0;
+            const breakdown=projectChart ? summarizeProjects() : null;
+            list.classList.toggle('has-project-breakdown',projectChart);
+            const totals=comparison.groups[layer];
+            const incompleteRoles=!!comparison.roleGaps.size || layer===3 && comparison.records.some(({keys})=>keys[3]==null);
+            roleColumns.hidden=layer!==3 || !chart;
+            const ids=layer===3 ? [...roleOrder] : [...totals.keys()];
+            if (filters[layer] && !ids.includes(filters[layer])) ids.push(filters[layer]);
+            ids.sort((a,b) => (totals.get(b)||0)-(totals.get(a)||0) ||
+                (layer===3 ? counts[b]-counts[a] : a.localeCompare(b)));
+            const shown=new Set(), nodes=[];
+            ids.forEach((key,i) => {
+                const value=totals.get(key)||0;
+                const share=comparison.tokens ? value/comparison.tokens : 0;
+                const row=groupButton(layer,key), el=row.el;
+                const hasAmount=incompleteRoles ? value>0 : !!comparison.measured;
+                const amountLabel=hasAmount ? (incompleteRoles ? '≥ ' : '')+number.format(value)+' '+copy('tokens') :
+                    copy(incompleteRoles?'filterRoleUnknown':'empty');
+                const sessionLabel=layer===3 ? number.format(counts[key])+' '+copy('sessionUnit') : '';
+                el.setAttribute('aria-label',[label(layer,key),sessionLabel,amountLabel].filter(Boolean).join(' · '));
+                shown.add(el);
+                sparkline(row);
+                el.classList.add('is-present');
+                el.inert=false;
+                el.style.setProperty('--rank',i);
+                el.style.setProperty('--fraction',share);
+                el.setAttribute('aria-pressed',String(filters[layer]===key));
+                el.classList.toggle('is-muted',!!filters[layer] && filters[layer]!==key);
+                text(row.amount,hasAmount ? (incompleteRoles ? '≥ ' : '')+format(value) : '—');
+                text(row.fraction,comparison.tokens && !incompleteRoles ? percentage.format(share) : '—');
+                el.title=[label(layer,key),row.el.querySelector('small').title,amountLabel].filter(Boolean).join(' · ');
+                if (layer===0) writeProjectSummary(row,breakdown?.get(key));
+                if (value) nodes.push({key,value,swatch:el,activate:()=>el.click(),label:label(layer,key)});
+            });
+            for (const {el} of rows.values()) if (!shown.has(el)) {
+                el.inert=true;
+                el.classList.remove('is-present');
+            }
+            list.style.height='calc(var(--row) * '+ids.length+')';
+            const empty=get('[data-none]');
+            empty.hidden=!!filtered.tokens || layer===3;
+            text(empty,copy(filtered.measured ? 'noMatch' : 'noTime'));
+            const focused=filters[layer];
+            const activeRow=focused && groupButton(layer,focused).el;
+            const panel=get('[data-table]');
+            if (activeRow && chart && panel.clientHeight && focusScroll) {
+                const y=ids.indexOf(focused)*activeRow.offsetHeight;
+                if (y<panel.scrollTop || y+activeRow.offsetHeight+roleColumns.offsetHeight>panel.scrollTop+panel.clientHeight)
+                    panel.scrollTo({top:y,behavior:motion()?'smooth':'instant'});
+            }
+            const el=get('[data-observation]');
+            const primary=filters[0], sz=projects.get(primary)?.size;
+            const value=filtered.tokens, total=context.tokens;
+            let note;
+            if (incompleteRoles) note=copy('filterRoleUnknown');
+            else if (!value) note=copy(filtered.measured ? 'noMatch' : 'noTime');
+            else if (primary && sz && layer===0) note=copy('size'+sz)+' · '+percentage.format(value/total);
+            else if (filters.some(Boolean)) note=percentage.format(value/total)+' '+copy('shareOf')+' '+format(total);
+            else if (layer===3) note=copy('roleMix');
+            else if (layer===0 && nodes.some(n => projects.get(n.key)?.size)) note=copy('sizeHint');
+            else note=copy('readoutLabel')+' · '+number.format(value);
+            text(el,note);
+            focusScroll=false;
+            const unit=pathUnit(whole ? context.tokens : periodVolume,true,pathBudget());
+            presentScene(projectScene(nodes,rolePreview ?? focused,unit));
+        }
+        function presentScene(scene) {
+            projection=scene;
+            const top=[...scene.items].sort((a,b)=>b.value-a.value).slice(0,5);
+            if (space.classList.contains('is-fallback')) {
+                const anchors=new Map();
+                for (const [i,el] of [...get('[data-fallback]').children].entries()) {
+                    const item=top[i];
+                    el.hidden=!item;
+                    if (!item) continue;
+                    const y=(i+.5)/top.length;
+                    const x=.06+.88*item.value/top[0].value;
+                    el.style.setProperty('--pin',projection.ordinary ? hue(layer,item.key) : item.swatch.style.color);
+                    el.style.setProperty('--portion',item.value/top[0].value);
+                    el.style.top=y*100+'%';
+                    text(el,projection.ordinary ? shortLabel(layer,item.key)+' · '+percentage.format(item.value/comparison.tokens) : item.label);
+                    el.onclick=item.activate;
+                    anchors.set(item.key,{x,y});
+                }
+                pose=anchors;
+            }
+            rankLabels.forEach((el,i)=>{
+                const node=top[i];
+                el.hidden=!node;
+                if (!node) return;
+                text(el,projection.ordinary ? shortLabel(layer,node.key)+' · '+percentage.format(node.value/comparison.tokens) : node.label);
+                el.dataset.rank=node.key;
+                el.classList.toggle('is-preview',!!rolePreview && node.key===rolePreview);
+                el.style.top=(i+.5)*100/top.length+'%';
+                el.style.color=node.swatch.style.color;
+            });
+            if (view==='details') showDetails();
+            const annual=view==='year' && depth;
+            if (!annual) {
+                dialog.classList.remove('has-year-mesh');
+                brain?.year(null,null,view==='brain');
+            }
+            if ((!annual && !['brain','details','lens','tools'].includes(view)) || !visible()) { brain?.run(false); return; }
+            if (!brain && !loading) {
+                loading=true;
+                renderer??=brainRenderer(surface,weekday,cortex).catch(() => null);
+                renderer.then(result => {
+                    if (signal.aborted) return;
+                    brain=result;
+                    if (result) {
+                        brain.rebind(weekday);
+                        brain.onPose(followPose,channelState);
+                    }
+                    else {
+                        space.classList.add('is-fallback');
+                        get('[data-fallback]').hidden=false;
+                        get('[data-spin]').hidden=true;
+                    }
+                    if (visible()) paint();
+                });
+            }
+            if (brain) {
+                brain.run(motion());
+                brain.chart(chart && view==='brain');
+                if (!playback?.primed) {
+                    const counts=loadScene(projection);
+                    if (view==='details') updateLegend(counts);
+                }
+            }
+        }
+        const cost = summary => {
+            const rate=estimate(summary.models);
+            return {amount:rate.pricedTokens ? rate.usd : summary.tokens===0 ? 0 : null,
+                share:summary.tokens && !summary.roleGaps.size ? rate.pricedTokens/summary.tokens : null};
+        };
+        function scopedAmount(value,key='tokens',scope=filtered) {
+            const lowerBound=scope.roleGaps.size && valid(value) && (key==='tokens'||key==='cost');
+            return (lowerBound?'≥ ':'')+format(value,key);
+        }
+        function showDetails() {
+            const price=cost(filtered);
+            text(get('[data-detail-date]'),get('[data-date]').textContent);
+            text(get('[data-detail="tokens"]'),scopedAmount(filtered.tokens));
+            text(get('[data-detail="cost"]'),scopedAmount(price.amount,'cost'));
+            text(get('[data-detail="costCoverage"]'),valid(price.share)?percentage.format(price.share):'—');
+            const project=projects.get(filters[0]);
+            const sizeRow=get('[data-size-note]');
+            sizeRow.hidden=!project;
+            if (project) {
+                const {name,base,size,sizeEvidence}=project;
+                const scale=size ? [size.toUpperCase(),copy('size'+size)] :
+                    [copy(sizeEvidence==='no_sources'?'noSourceFiles':'sizeUnavailable')];
+                text(sizeRow,[...new Set([name,base,...scale])].join(' · '));
+            }
+            const notes=[];
+            for (const [dimension,labels] of [[0,projectLabels],[1,modelLabels]]) {
+                const key=localKey(filters[dimension]);
+                if (Object.hasOwn(labels,key)) notes.push(copy(labels[key]+'Info'));
+            }
+            if (filters[2]==='uncategorized') notes.push(copy('counterInfo'));
+            if (filters[3]==='default') notes.push(copy('rolesNote'));
+            const classification=get('[data-classification]');
+            classification.hidden=!notes.length;
+            text(classification,notes.join(' '));
+            for (const key of metrics) {
+                const values=visibleDays().map(day => day.row[key]).filter(valid);
+                text(get('[data-global="'+key+'"]'),format(values.length ? sum(values) : null,key));
+            }
+        }
+        // Keep the reference window independent of the cursor. Every slice is computed from the same public rows.
+        let reference=null, difference='absolute', zoomLevel=0, parentLayer=null, baseline, current, projection;
+        const globalModes=new Set(['hours','turns','efficiency','hoursPerTask','costPerTask']);
+        const modeCopy={cache:'mCache',efficiency:'mEfficiency',hoursPerTask:'mHoursPerTask',costPerTask:'mCostPerTask'};
+        const titleFor=k=>modeCopy[k] ? copy(modeCopy[k]) : metricName(k);
+        const names=['networkProject','networkModel','networkType','networkRole'];
+        const referenceForm=get('[data-compare-form]');
+        function dateSpan(span) {
+            const start=span[0].stamp, end=span.at(-1).stamp;
+            if (start===end) return shortDate.format(start);
+            const years=iso(start).slice(0,4)!==iso(end).slice(0,4);
+            const day=stamp=>shortDate.format(stamp)+(years ? ' ’'+iso(stamp).slice(2,4) : '');
+            return day(start)+' – '+day(end);
+        }
+        const deltaColors={up:'var(--lagoon)',down:'var(--rose)',new:'var(--iris)',same:'var(--muted)',missing:'var(--muted)'};
+        const shades=new Map();
+        const historyCache=new Map();
+        let dailyStats, peakReading, periodVolume, periodPeaks;
+        function history(filters) {
+            const id=JSON.stringify(filters);
+            if (!historyCache.has(id)) {
+                if (historyCache.size>=6) historyCache.delete(historyCache.keys().next().value);
+                const slices=days.map(day=>aggregate([day],filters));
+                const stats=slices.map((slice,i)=>networkStats([days[i]],slice,0,filters.some(Boolean)));
+                historyCache.set(id,{slices,stats});
+            }
+            return historyCache.get(id);
+        }
+        function swatch(color) {
+            if (!shades.has(color)) {
+                const el=document.createElement('span');
+                el.hidden=true;
+                el.style.color=color;
+                space.append(el);
+                shades.set(color,el);
+            }
+            return shades.get(color);
+        }
+        function comparable(stats,k) {
+            if (!stats || !valid(stats.metrics[k])) return null;
+            const key=k==='cache'?'tokens':k;
+            if (stats.coverage[key]!==undefined && stats.coverage[key]!==stats.days) return null;
+            if (k==='cost' && stats.metrics.tokens>0 && stats.pricedShare!==1) return null;
+            return stats.metrics[k];
+        }
+        function normalise(value,stats,k) {
+            if (!valid(value)) return null;
+            return baseline && current.days!==baseline.days && ['tokens','cost','hours','turns'].includes(k)
+                ? value/stats.days : value;
+        }
+        function change(k,stats=current) {
+            return networkDelta(normalise(comparable(stats,k),stats,k),normalise(comparable(baseline,k),baseline,k));
+        }
+        function signed(v,k) {
+            if (v===null) return '—';
+            return (v>0?'+':v<0?'−':'')+format(Math.abs(v),k);
+        }
+        function deltaText(d,k) {
+            if (d.status==='missing') return copy('networkCoverage');
+            if (d.status==='same') return copy('networkSame');
+            if (difference==='relative' && d.status!=='new') return signed(d.relative,'cache');
+            const value=k==='cache' ? (d.absolute>0?'+':'−')+number.format(100*Math.abs(d.absolute))+' pp' : signed(d.absolute,k);
+            return d.status==='new' ? copy('networkNew')+' '+value : value;
+        }
+        function referenceStats(dim) {
+            return networkStats(reference,aggregate(reference,filters),dim,filters.some(Boolean));
+        }
+        function projectScene(nodes,focus,unit,stats=current,scope=filtered,distribution=comparison) {
+            // The chart is always the recorded token breakdown. Other modes never allocate global time to a project.
+            const asChart=chart && view==='brain';
+            const ordinary=asChart || metric==='tokens' && !baseline;
+            const mode=asChart?'tokens':metric;
+            const volume=ordinary ? distribution.tokens : stats.metrics[mode];
+            const global=globalModes.has(mode);
+            const items=[];
+            let total=0, lineUnit=unit;
+            const add=(key,value,name,color,handler,k=mode)=>{
+                if (!valid(value) || !value) return;
+                items.push({key,value,swatch:swatch(color),activate:handler,readout:format(value,k),label:name+' · '+format(value,k)});
+                total+=value;
+            };
+            const details=()=>panel('details');
+            if (!ordinary && baseline) {
+                if (mode==='tokens' || mode==='cost') {
+                    const d=change(mode,stats);
+                    if (d.status!=='missing') {
+                        const a=stats.groups[mode], b=baseline.groups[mode];
+                        for (const key of new Set([...a.keys(),...b.keys()])) {
+                            const delta=networkDelta(normalise(a.get(key)??0,stats,mode),normalise(b.get(key)??0,baseline,mode));
+                            if (delta.absolute) {
+                                const name=shortLabel(layer,key)+' '+deltaText(delta,mode);
+                                const description=deltaText(delta,mode);
+                                const readout=delta.status==='new' && compactScene.matches ? signed(delta.absolute,mode) : description;
+                                items.push({key,value:Math.abs(delta.absolute),swatch:swatch(deltaColors[delta.status]),
+                                    activate:()=>choose(layer,key),readout,description,label:name});
+                                total+=Math.abs(delta.absolute);
+                            }
+                        }
+                    }
+                } else {
+                    const delta=change(mode,stats);
+                    if (delta.absolute) {
+                        total=Math.abs(delta.absolute);
+                        const name=titleFor(mode)+' · '+deltaText(delta,mode);
+                        items.push({key:'all',value:total,swatch:swatch(deltaColors[delta.status]),activate:details,label:name});
+                    }
+                }
+            } else if (!ordinary && mode==='cache') {
+                const share=stats.metrics.cache;
+                if (valid(share)) {
+                    add('cacheRead',share,copy('cacheRead'),hue(2,'cacheRead'),()=>choose(2,'cacheRead'));
+                    add('nonCache',1-share,copy('networkMix'),'var(--lagoon)',details);
+                }
+            } else if (!ordinary && mode==='cost') {
+                for (const [key,value] of stats.groups.cost)
+                    add(key,value,shortLabel(layer,key),hue(layer,key),()=>choose(layer,key));
+            } else if (!ordinary && global) {
+                add('all',volume,titleFor(mode),'var(--iris)',details);
+            }
+            if (ordinary) {
+                total=volume||0;
+                for (const node of nodes) items.push({...node,label:shortLabel(layer,node.key)+' · '+format(node.value)});
+            } else if (mode!=='tokens') {
+                const max=Math.max(.000001,peakReading,total,mode==='cache'?1:0);
+                lineUnit=pathUnit(max,mode==='turns',pathBudget());
+            }
+            const amplitude=ordinary ? scope.tokens : baseline ? total : volume;
+            const intensity=amplitude>0 ? Math.min(1,Math.sqrt(amplitude/Math.max(.000001,peakReading||0))) : 0;
+            const directions=new Map();
+            if (!baseline && ((ordinary && layer===2)||mode==='cache')) {
+                for (const key of ['freshInput','cacheRead']) directions.set(key,-1);
+                for (const key of ['output','cacheWrite']) directions.set(key,1);
+            }
+            const active=ordinary ? focus ?? (nodes.some(n=>n.key===zoomPreview) ? zoomPreview : null) : null;
+            const projectMap=layer===0 && (ordinary || mode==='tokens' || mode==='cost') ? territories : null;
+            const peaks=projectMap && (ordinary && !whole ? periodPeaks : new Map(items.map(item=>[item.key,item.value])));
+            return {items,total,mode,ordinary,peaks,options:{unit:lineUnit,projectMap,focusKey:active,zoom:zoomLevel,keepPivot,
+                anchorKey:global?'all':active ?? focus ?? filters.find(Boolean) ?? null,intensity,directions,compare:!!baseline&&!asChart}};
+        }
+        function loadScene(scene,sweep=false) {
+            const nodes=scene.items.slice().sort((a,b)=>a.key.localeCompare(b.key));
+            if (scene.peaks) {
+                const options=scene.options;
+                options.unit=brain.projectUnit(options.projectMap,scene.peaks,options.unit);
+            }
+            return brain.load(nodes,scene.total,{...scene.options,sweep});
+        }
+        function prepareSegment(segment) {
+            const next=period[segment+1];
+            if (!next || !brain || !motion() || !['brain','tools'].includes(view)) return;
+            const index=(next.stamp-first)/dayMs;
+            if (view==='tools') {
+                loadScene(toolScene(toolActivity([toolHistory[index]],inspectedTool)),true);
+                playback.primed=true;
+                return;
+            }
+            const scope=perDay[index];
+            const dist=filters[layer] ? aggregate([next],noOwn()) : scope;
+            const stats=layer===0 ? dailyStats[index] : networkStats([next],scope,layer,filters.some(Boolean));
+            const nodes=[];
+            for (const [key,value] of dist.groups[layer]) {
+                if (value>0) nodes.push({key,value,swatch:swatch(hue(layer,key)),activate:()=>choose(layer,key)});
+            }
+            const destination=projectScene(nodes,filters[layer],pathUnit(periodVolume,true,pathBudget()),stats,scope,dist);
+            loadScene(destination,true);
+            playback.primed=true;
+        }
+        function updateLegend(counts) {
+            const {mode,options:{unit,focusKey}}=projection;
+            const count=focusKey ? counts.get(focusKey)||0 : sum([...counts.values()]);
+            const scale=mode==='cache'?percent.format(unit):new Intl.NumberFormat(locale,{maximumSignificantDigits:3,notation:'compact'}).format(unit);
+            text(get('[data-scale]'),number.format(count)+' '+copy('volumeKey').toLowerCase()+' · ≈ '+scale+' '+(mode==='cost'?'USD':titleFor(mode).toLowerCase())+' '+copy('networkUnit'));
+        }
+        const analysisResult=get('[data-result]');
+        const primaryReading=button('','primary'), otherReading=button('','nonCache');
+        analysisResult.append(primaryReading,otherReading);
+        primaryReading.addEventListener('click',()=>{
+            if (!baseline && metric==='cache' && valid(current.metrics.cache)) choose(2,'cacheRead');
+            else panel('details');
+        });
+        otherReading.addEventListener('click',()=>panel('details'));
+        function renderAnalysis(span) {
+            const scoped=filters.some(Boolean);
+            current=networkStats(span,filtered,layer,scoped);
+            baseline=reference ? referenceStats(layer) : null;
+            const active=!!baseline || metric!=='tokens';
+            const bar=get('[data-analysis]');
+            bar.hidden=!active || chart || view!=='brain';
+            get('[data-end-compare]').hidden=!baseline;
+            const link=get('[data-baseline]');
+            const d=baseline ? change(metric) : null;
+            const qualifier=globalModes.has(metric) ? copy('allScope') : metric==='cost' ? copy('networkCostHint') : '';
+            const amount=current.metrics[metric];
+            const display=valid(amount) ? scopedAmount(amount,metric) : metric==='efficiency' && scoped ? copy('networkNoRatio') : copy('networkGap');
+            text(link,baseline ? dateSpan(reference)+' → '+dateSpan(span) : titleFor(metric));
+            const suffix=baseline && current.days!==baseline.days && !['cache','efficiency'].includes(metric)?' · '+copy('networkDayRate'):'';
+            const split=!baseline && metric==='cache' && valid(amount);
+            const reading=baseline ? deltaText(d,metric)+suffix : display+(qualifier?' · '+qualifier:'');
+            text(primaryReading,split ? copy('shortRead')+' '+display : reading);
+            primaryReading.style.color=d ? deltaColors[d.status] : split ? hue(2,'cacheRead') : 'var(--ink)';
+            primaryReading.setAttribute('aria-label',(split ? copy('cacheRead') : titleFor(metric))+' · '+reading);
+            if (split) primaryReading.setAttribute('aria-pressed',String(filters[2]==='cacheRead'));
+            else primaryReading.removeAttribute('aria-pressed');
+            if (!split && document.activeElement===otherReading) primaryReading.focus({preventScroll:true});
+            otherReading.hidden=!split;
+            if (split) text(otherReading,copy('networkMix')+' '+format(1-amount,'cache'));
+            link.hidden=split;
+            link.title=copy('modeMenu');
+            bar.classList.toggle('is-comparing',!!baseline);
+            space.classList.toggle('is-analytic',!chart && active);
+            dialog.classList.toggle('has-analysis',!bar.hidden);
+            space.dataset.depth=zoomLevel;
+            get('[data-zoom="-1"]').disabled=zoomLevel===0;
+            get('[data-zoom="1"]').disabled=zoomLevel>=3 || (!filtered.tokens && !active);
+            const deeper=get('[data-zoom="1"]');
+            text(deeper,zoomLevel===2?'↗':'+');
+            deeper.setAttribute('aria-label',['Focus on a cluster','Explore connections','Open details','Open details'][zoomLevel]);
+            for (const button of all('[data-zoom]')) button.title=button.getAttribute('aria-label')+' · '+copy('networkZoom')+' '+(zoomLevel+1)+'/4';
+            if (view!=='lens') return;
+            for (const el of all('[data-mode]')) {
+                const k=el.dataset.mode;
+                el.setAttribute('aria-pressed',String(k===metric));
+                el.disabled=k==='cost'&&!priceAvailable || k==='efficiency'&&!valid(current.metrics[k]);
+                text(el.querySelector('strong'),scopedAmount(current.metrics[k],k));
+            }
+            text(get('[data-mode-caption]'),get('[data-hours-scope]').textContent+(scoped?' '+copy('networkNoRatio'):''));
+            get('[data-previous]').disabled=span[0].stamp-span.length*dayMs<first;
+            get('[data-stop-compare]').hidden=!reference;
+        }
+        let detailHover=null, detailFocus=null, detailArmed=null, detailReturn=null;
+        let detailExpanded=false, previewProjection=null, previewFocus=null;
+        function applyDetailPreview() {
+            if (view!=='details' || !brain || !projection) return;
+            const requested=(detailArmed || detailHover || detailFocus)?.keys?.[layer];
+            const active=projection.options.focusKey;
+            const focus=requested && projection.items.some(item=>item.key===requested) ? requested : active;
+            if (previewProjection===projection && previewFocus===focus) return;
+            previewProjection=projection;
+            previewFocus=focus;
+            // Keep the measured nodes, amounts and camera. Only the focus changes.
+            loadScene({...projection,options:{...projection.options,
+                anchorKey:projection.options.anchorKey ?? '',focusKey:focus}});
+        }
+        function detailPreview(row=null) {
+            detailArmed=row;
+            const prompt=get('[data-route-preview]');
+            prompt.hidden=!row;
+            if (row) text(get('[data-route-name]'),row.name+' · '+row.value);
+            for (const el of all('[data-detail-row]')) el.setAttribute('aria-pressed',String(row?.id===el.dataset.detailRow));
+            applyDetailPreview();
+        }
+        function clearDetailPreview(restoreFocus=false) {
+            if (!detailArmed && !detailHover && !detailFocus) return false;
+            const id=detailArmed?.id;
+            const previewHadFocus=get('[data-route-preview]').contains(document.activeElement);
+            detailHover=detailFocus=null;
+            detailPreview();
+            if (id && view==='details' && (previewHadFocus || restoreFocus)) {
+                all('[data-detail-row]').find(el=>el.dataset.detailRow===id)?.focus({preventScroll:true});
+            }
+            return true;
+        }
+        function followDetailRoute(row) {
+            if (!row) return;
+            const dates=get('[data-dates]');
+            keepPivot=false;
+            detailReturn={id:row.id, top:get('[data-details]').scrollTop, filters:[...filters],
+                expanded:detailExpanded, selected, whole, period, windowStart, windowEnd, reference, difference,
+                layer, zoomLevel, parentLayer, series, metric, chart,chartOrigin,chartOpener,panelOpener,trail:panelTrail.slice(),tableTop:chartScroll,
+                windowPreset,trendMode,rangeHint:dates.title,preset:all('[data-range]').find(el=>el.getAttribute('aria-pressed')==='true')?.dataset.range,
+                rangeName:dates.textContent, rangePressed:dates.getAttribute('aria-pressed')};
+            clearDetailPreview();
+            if (row.dimension!==undefined) {
+                filters[row.dimension]=row.key;
+                layer=row.dimension;
+                zoomLevel=1;
+            } else {
+                filters.splice(0,filters.length,...filters.map((_,index)=>row.keys[index]??null));
+                layer=2;
+                zoomLevel=2;
+            }
+            parentLayer=null;
+            get('[data-detail-return]').hidden=false;
+            get('[data-panel="details"]').hidden=true;
+            panel('brain',true);
+            refresh();
+            get('[data-detail-return]').focus({preventScroll:true});
+        }
+        function returnToDetailRoute() {
+            if (!detailReturn) return false;
+            const {id, top, expanded, trendMode:savedGraph, filters:savedFilters, preset, rangeName, rangePressed, rangeHint}=detailReturn;
+            ({selected,whole,period,windowStart,windowEnd,reference,difference,layer,zoomLevel,parentLayer,
+                series,metric,windowPreset,chart,chartOrigin,chartOpener}=detailReturn);
+            const {trail,tableTop,panelOpener:opener}=detailReturn;
+            filters.splice(0,filters.length,...savedFilters);
+            detailExpanded=expanded;
+            detailReturn=null;
+            get('[data-detail-return]').hidden=true;
+            get('[data-panel="details"]').hidden=false;
+            const dates=get('[data-dates]');
+            toggle('range',preset);
+            toggle('metric',metric);
+            text(dates,rangeName);
+            dates.title=rangeHint;
+            setGraph(savedGraph);
+            if (rangePressed!==null) dates.setAttribute('aria-pressed',rangePressed);
+            if (chart) {
+                space.classList.toggle('inspects-roles',layer===3);
+                text(get('[data-list-title]'),rails[layer].firstElementChild.textContent.replace('↗','').trim());
+            }
+            panel('details');
+            panelTrail.splice(0,panelTrail.length,...trail);
+            panelOpener=opener;
+            chartScroll=tableTop;
+            refresh();
+            requestAnimationFrame(()=>{
+                if (view!=='details') return;
+                const pane=get('[data-details]');
+                pane.scrollTop=top;
+                all('[data-detail-row]').find(el=>el.dataset.detailRow===id)?.focus({preventScroll:true});
+            });
+            return true;
+        }
+        function resetDetailRoute() {
+            detailReturn=null;
+            detailExpanded=false;
+            get('[data-detail-return]').hidden=true;
+            get('[data-panel="details"]').hidden=false;
+            clearDetailPreview();
+            updateDetailDisclosure();
+        }
+        function updateDetailDisclosure() {
+            get('[data-detail-toggle]').setAttribute('aria-expanded',String(detailExpanded));
+            get('[data-detail-expand]').hidden=detailExpanded;
+            get('[data-detail-collapse]').hidden=!detailExpanded;
+            get('[data-more-differences]').hidden=!detailExpanded;
+        }
+        bind('detail-toggle',()=>{
+            detailExpanded=!detailExpanded;
+            updateDetailDisclosure();
+        });
+        bind('route-apply',()=>followDetailRoute(detailArmed));
+        bind('route-cancel',()=>clearDetailPreview(true));
+        bind('detail-return',returnToDetailRoute);
+        function renderConnections() {
+            const grouped=filters.map((key,i)=>key && shortLabel(i,key)).filter(Boolean);
+            const title=grouped.join(' · ') || copy('allScope');
+            text(get('[data-selection-title]'),filtered.roleGaps.size ? title+' · '+copy('filterRoleUnknown') : title);
+            const holder=get('[data-paths]');
+            const focused=zoomLevel>=2 && branch.some(([dim])=>!filters[dim]);
+            const route=get('[data-depth-route]');
+            route.hidden=!focused;
+            if (focused) text(route,branch.map(([dim,key])=>shortLabel(dim,key)).join(' → '));
+            const paths=new Map();
+            for (const {keys,value} of filtered.records) {
+                if (focused && !branch.every(([dim,key])=>keys[dim]===key)) continue;
+                const id=JSON.stringify(keys);
+                if (!paths.has(id)) paths.set(id,{id:'route:'+id,keys,amount:0});
+                paths.get(id).amount+=value;
+            }
+            const sorted=[...paths.values()].sort((a,b)=>b.amount-a.amount || a.id.localeCompare(b.id));
+            const rows=sorted.slice(0,4).map(row=>({...row,selectable:true,
+                name:[0,1,3,2].filter(i=>row.keys[i]).map(i=>shortLabel(i,row.keys[i])).join(' → '),
+                value:scopedAmount(row.amount)}));
+            syncRows(holder,rows);
+            get('[data-no-paths]').hidden=!!rows.length;
+            for (const el of all('[data-extra]')) text(el,format(current.metrics[el.dataset.extra],el.dataset.extra));
+            get('[data-no-ratio]').hidden=valid(current.metrics.efficiency);
+            get('[data-scale]').hidden=!brain;
+            for (const el of all('[data-comparison]')) el.hidden=!baseline;
+            if (!baseline) {
+                if (detailArmed) detailPreview(rows.find(row=>row.id===detailArmed.id)??null);
+                else applyDetailPreview();
+                return;
+            }
+            const primary=change(metric);
+            text(get('[data-detail-delta-title]'),copy('networkChange')+' · '+titleFor(metric));
+            const delta=get('[data-detail-delta]');
+            text(delta,primary.status==='same' ? deltaText(primary,metric)+' · '+format(0,metric) : deltaText(primary,metric));
+            delta.style.color=deltaColors[primary.status];
+            const reading=stats=>format(normalise(comparable(stats,metric),stats,metric),metric);
+            text(get('[data-intervals]'),dateSpan(reference)+' · '+reading(baseline)+' → '+
+                dateSpan(visibleDays())+' · '+reading(current)+(current.days!==baseline.days?' · '+copy('networkNormalised'):''));
+            toggle('difference',difference);
+            const measures=['tokens','cache','cost','hours','turns','efficiency'];
+            syncRows(get('[data-deltas]'),measures.filter(k=>!get('[data-mode="'+k+'"]')?.hidden).map(k=>{
+                const delta=change(k);
+                return {name:titleFor(k)+(globalModes.has(k)?' · '+copy('allScope'):''),
+                    value:deltaText(delta,k),color:deltaColors[delta.status],hint:format(normalise(baseline.metrics[k],baseline,k),k)+' → '+format(normalise(current.metrics[k],current,k),k)};
+            }));
+            const shifts=[];
+            const comparison=aggregate(reference,filters);
+            const complete=valid(comparable(current,'tokens')) && valid(comparable(baseline,'tokens'));
+            if (complete) for (const dim of [0,1]) {
+                const left=filtered.groups[dim], right=comparison.groups[dim];
+                for (const key of new Set([...left.keys(),...right.keys()])) {
+                    const delta=networkDelta(normalise(left.get(key)||0,current,'tokens'),normalise(right.get(key)||0,baseline,'tokens'));
+                    if (!delta.absolute) continue;
+                    shifts.push({id:'shift:'+dim+':'+key,dimension:dim,key,selectable:true,
+                        name:copy(names[dim])+' · '+shortLabel(dim,key),value:deltaText(delta,'tokens'),
+                        color:deltaColors[delta.status],order:Math.abs(delta.absolute)});
+                }
+            }
+            shifts.sort((a,b)=>b.order-a.order || a.id.localeCompare(b.id));
+            // Project the strongest measured compatible path through the scene's existing dimension.
+            const compatible=new Map();
+            if (shifts.length) {
+                const shown=new Set(projection.items.map(item=>item.key));
+                const wanted=new Set(shifts.map(row=>row.id));
+                function measure({keys,value}) {
+                    if (!shown.has(keys[layer])) return;
+                    for (const dim of [0,1]) {
+                        const id='shift:'+dim+':'+keys[dim];
+                        if (!wanted.has(id)) continue;
+                        const previous=compatible.get(id);
+                        if (!previous || previous.value<value) compatible.set(id,{keys,value});
+                    }
+                }
+                sorted.forEach(({keys,amount:value})=>measure({keys,value}));
+                comparison.records.forEach(measure);
+            }
+            for (const row of shifts) row.keys=compatible.get(row.id)?.keys??[];
+            syncRows(get('[data-shifts]'),shifts.slice(0,3));
+            syncRows(get('[data-shifts-more]'),shifts.slice(3));
+            get('[data-no-shifts]').hidden=!!shifts.length;
+            text(get('[data-no-shifts]'),copy(complete?'networkSame':'networkCoverage'));
+            updateDetailDisclosure();
+            if (detailArmed) detailPreview([...rows,...shifts].find(row=>row.id===detailArmed.id)??null);
+            else applyDetailPreview();
+        }
+        function syncRows(parent,rows) {
+            while (parent.children.length<rows.length) {
+                const el=parent.hasAttribute('data-deltas') ? document.createElement('div') : button('','');
+                el.append(document.createElement('span'),document.createElement('strong'));
+                parent.append(el);
+            }
+            [...parent.children].forEach((el,i)=>{
+                const row=rows[i];
+                el.hidden=!row;
+                if (!row) return;
+                text(el.firstChild,row.name);
+                glideText(el.lastChild,row.value);
+                el.lastChild.style.color=row.color||'var(--ink)';
+                el.title=row.hint||row.name;
+                if (!row.selectable) return;
+                el.dataset.detailRow=row.id;
+                el.setAttribute('aria-pressed',String(detailArmed?.id===row.id));
+                el.onpointerenter=event=>{
+                    if (event.pointerType==='touch') return;
+                    detailHover=row;
+                    applyDetailPreview();
+                };
+                el.onpointerleave=()=>{
+                    if (detailHover?.id===row.id) detailHover=null;
+                    applyDetailPreview();
+                };
+                el.onfocus=()=>{
+                    detailFocus=row;
+                    applyDetailPreview();
+                };
+                el.onblur=()=>{
+                    if (detailFocus?.id===row.id) detailFocus=null;
+                    applyDetailPreview();
+                };
+                el.onclick=()=>{
+                    detailPreview(row);
+                    const apply=get('[data-route-apply]');
+                    apply.focus({preventScroll:true});
+                    get('[data-route-preview]').scrollIntoView({block:'nearest',behavior:motion()?'smooth':'instant'});
+                };
+            });
+        }
+        function selectMetric(key) {
+            stop();
+            trendUnit=null;
+            metric=key;
+            toggle('metric',key);
+            toggle('mode',key);
+            if (view==='lens') panel('brain',true);
+            refresh();
+        }
+        function setReference(span) {
+            stop();
+            showWindowNotice('');
+            reference=span;
+            if (view==='lens') panel('brain',true);
+            else paint();
+        }
+        const toolsPane=get('[data-pane="tools"]');
+        const toolRows=new Map();
+        const providerTools=data.toolSources ?? (data.tools ? {[data.source ?? 'local']:data.tools} : {});
+        const toolProviders=Object.keys(providerTools).filter(id=>Object.keys(providerTools[id].totals).length);
+        const toolFamilyButtons=all('[data-tool-family]');
+        const skillTools=new Set(['Read skill','List skills','Skill installations','Skill']);
+        const familyOf=name=>name==='MCP' || name.startsWith('MCP · ') ? 'MCP' : skillTools.has(name) ? 'Skills' : '';
+        let toolProvider=toolProviders[0], toolFamily='', inspectedTool=null, toolHistory, toolWindow;
+        const toolFamilyName=()=>{
+            const el=toolFamilyButtons.find(button=>button.dataset.toolFamily===toolFamily);
+            return el?.getAttribute('aria-label') ?? el?.textContent.trim() ?? 'All tools';
+        };
+        const toolFocus=()=>inspectedTool ?? toolFamilyName();
+        const toolKey=name=>'tool:'+name;
+        const toolInk=()=>toolRows.get(inspectedTool)?.color ?? 'var(--iris)';
+        const toolScope=get('[data-tool-scope]');
+        function selectTool(name) {
+            if (view!=='tools') return;
+            stop();
+            inspectedTool=inspectedTool===name ? null : name;
+            syncToolWindow();
+            paint();
+        }
+        function setToolFamily(id) {
+            toolFamily=id;
+            inspectedTool=null;
+            brain?.traceRoute(null);
+            const source=providerTools[toolProvider];
+            let total=0;
+            for (const [name,{el,family}] of toolRows) {
+                el.hidden=!!id && id!==family;
+                if (!el.hidden) total+=source.totals[name];
+            }
+            text(get('[data-tool-total]'),number.format(total));
+            const prefix=data.source==='all' ? providerNames[toolProvider]+' · ' : '';
+            text(get('[data-tool-total-label]') ?? get('.tool-head span'),prefix+toolFamilyName()+' · all time');
+            get('[data-tools-wrapper]').hidden=!!id || !source.totals['Functions Exec'];
+            toggle('tool-family',id);
+            toolsPane.scrollTop=0;
+        }
+        function setToolProvider(id) {
+            toolProvider=id;
+            const source=providerTools[id];
+            const combined=data.source==='all';
+            const allCalls=Object.entries(source.totals).sort(([a,x],[b,y])=>y-x || a.localeCompare(b));
+            const total=allCalls.reduce((n,[,count])=>n+count,0);
+            text(get('[data-tool-summary] strong'),combined ? toolProviders.map(k=>providerNames[k]).join(' / ') : number.format(total));
+            get('[data-tools-partial]').hidden=!source.partial;
+            toggle('tool-provider',id);
+            toolRows.clear();
+            const list=get('[data-tool-list]');
+            const families=new Set();
+            list.replaceChildren();
+            for (const [name,n] of allCalls) {
+                const el=button('',name);
+                const title=document.createElement('span'), count=document.createElement('b');
+                const amount=document.createElement('strong');
+                text(title,name);
+                text(amount,number.format(n));
+                const index=toolRows.size;
+                const color='var(--'+palette[index%palette.length]+(index%12>=6?'-alt':'')+')';
+                el.style.setProperty('--tool',color);
+                el.append(title,count,amount);
+                el.addEventListener('click',event=>{
+                    selectTool(name);
+                    if (event.detail && toolsPane.scrollTop>0) {
+                        scrubber.focus({preventScroll:true});
+                        toolsPane.scrollTo({top:0,behavior:motion()?'smooth':'instant'});
+                    }
+                });
+                el.addEventListener('pointerenter',event=>{
+                    if (event.pointerType==='mouse') brain?.traceRoute(toolKey(name));
+                });
+                el.addEventListener('pointerleave',()=>brain?.traceRoute(null));
+                list.append(el);
+                const family=familyOf(name);
+                if (family) families.add(family);
+                toolRows.set(name,{el,count,amount,color,family});
+            }
+            for (const el of toolFamilyButtons) el.hidden=!!el.dataset.toolFamily && !families.has(el.dataset.toolFamily);
+            const picker=get('[data-tool-families]');
+            if (picker) picker.hidden=!families.size;
+            setToolFamily('');
+        }
+        if (toolsPane) {
+            const summary=get('[data-tool-summary]');
+            get('[data-panel="tools"]').hidden=summary.hidden=!toolProvider;
+            get('[data-tool-missing]').hidden=!!toolProvider;
+            if (toolProvider) {
+                const picker=get('[data-tool-providers]');
+                picker.hidden=toolProviders.length<2;
+                for (const id of toolProviders) {
+                    const el=button(providerNames[id] ?? 'Local',id);
+                    el.dataset.toolProvider=id;
+                    el.addEventListener('click',()=>{
+                        if (id===toolProvider) return;
+                        stop();
+                        setToolProvider(id);
+                        syncToolWindow();
+                        paint();
+                    });
+                    picker.append(el);
+                }
+                setToolProvider(toolProvider);
+                for (const el of toolFamilyButtons) {
+                    el.addEventListener('click',()=>{
+                        const id=el.dataset.toolFamily;
+                        if (el.hidden || id===toolFamily) return;
+                        stop();
+                        setToolFamily(id);
+                        syncToolWindow();
+                        paint();
+                    });
+                }
+                summary.addEventListener('click',()=>{
+                    summary.focus({preventScroll:true});
+                    panel('tools');
+                });
+                get('[data-tool-reset]').addEventListener('click',()=>{
+                    const last=toolRows.get(inspectedTool);
+                    selectTool(null);
+                    last?.el.focus({preventScroll:true});
+                });
+                get('[data-tool-period]').addEventListener('click',()=>{
+                    stop();
+                    whole=!whole;
+                    paint();
+                });
+            }
+        }
+        function syncToolWindow() {
+            if (usingToolCounts()) {
+                const {days:observed}=providerTools[toolProvider];
+                toolHistory=days.map(day=>{
+                    const counts=observed[iso(day.stamp)];
+                    return toolFamily && counts ? Object.fromEntries(Object.entries(counts)
+                        .filter(([name])=>toolRows.get(name)?.family===toolFamily)) : counts;
+                });
+                const start=(windowStart-first)/dayMs;
+                toolWindow=toolActivity(toolHistory.slice(start,start+period.length),inspectedTool);
+            }
+            drawTrend();
+            updateRibbon();
+        }
+        function toolScene(activity) {
+            const {sums,total,count}=activity;
+            const items=[];
+            for (const [name,value] of sums) {
+                const row=toolRows.get(name);
+                if (!row) continue;
+                items.push({key:toolKey(name),value,label:name+' · '+number.format(value),
+                    swatch:swatch(row.color),activate:()=>selectTool(name)});
+            }
+            // Keep every tool's territory while a selection fades the others into the background.
+            const focus=inspectedTool ? toolKey(inspectedTool) : null;
+            const max=whole ? total : toolWindow.peak;
+            return {items,total,mode:'tools',ordinary:false,options:{
+                unit:pathUnit(max,false,pathBudget()),focusKey:focus,anchorKey:focus ?? 'all',
+                zoom:focus && count ? 1 : 0,intensity:Math.sqrt(count/Math.max(1,max))
+            }};
+        }
+        function renderTools() {
+            const activity=whole ? toolWindow : toolActivity([toolHistory[(selected-first)/dayMs]],inspectedTool);
+            const {sums,total,count}=activity;
+            const scope=whole ? 'Period' : 'Day';
+            text(toolScope,scope);
+            text(get('[data-tool-period]'),whole ? 'Show day' : 'Show period');
+            for (const [name,{el,count:cell,amount}] of toolRows) {
+                const value=sums.get(name);
+                text(cell,value ? number.format(value) : '—');
+                el.style.setProperty('--share',value ? value/total : 0);
+                el.setAttribute('aria-pressed',String(inspectedTool===name));
+                el.setAttribute('aria-label',name+', '+scope+': '+(value || 'no calls recorded')+', all time: '+amount.textContent);
+            }
+            const focus=toolFocus();
+            glideText(get('[data-tool-focus]'),focus);
+            get('[data-tool-reset]').hidden=!inspectedTool;
+            text(get('[data-tool-reading]'),count ? number.format(count)+(count===1?' call':' calls') : 'No calls recorded');
+            text(get('[data-tool-calls]'),count ? number.format(count) : '—');
+            text(get('[data-tool-share]'),count ? percentage.format(count/total) : '—');
+            text(get('[data-tool-active]'),sums.size || '—');
+            scrubber.setAttribute('aria-label',focus+' by day');
+            return toolScene(activity);
+        }
+
+        function setupComparison() {
+            const span=reference || visibleDays();
+            for (const [name,day] of [['start',span[0]],['finish',span.at(-1)]]) {
+                const input=referenceForm.elements[name];
+                input.min=iso(first);
+                input.max=iso(end);
+                input.value=iso(day.stamp);
+            }
+            text(get('[data-compare-error]'),'');
+        }
+        referenceForm.addEventListener('submit',event=>{
+            event.preventDefault();
+            const from=epoch(referenceForm.elements.start.value),to=epoch(referenceForm.elements.finish.value);
+            if (!(from>=first && to<=end && from<=to)) return text(get('[data-compare-error]'),copy('networkInvalid'));
+            setReference(days.slice((from-first)/dayMs,(to-first)/dayMs+1));
+        });
+        bind('mode',selectMetric);
+        bind('pin',()=>setReference(visibleDays()));
+        bind('previous',()=>{
+            const span=visibleDays(),offset=(span[0].stamp-first)/dayMs;
+            if (offset>=span.length) setReference(days.slice(offset-span.length,offset));
+        });
+        bind('stop-compare',()=>setReference(null));
+        bind('end-compare',()=>{setReference(null);get('[data-panel="lens"]').focus({preventScroll:true});});
+        bind('baseline',()=>panel('lens'));
+        bind('difference',value=>{difference=value;paint();});
+        // A preview follows a measured parent → child intersection without committing a filter.
+        function depthPath() {
+            const path=get('[data-depth-path]');
+            path.hidden=zoomLevel===0 || view!=='brain' || chart;
+            zoomPreview=null;
+            branch=[];
+            if (zoomLevel===0 || chart || metric!=='tokens' || baseline) {
+                if (!path.hidden) {
+                    get('[data-depth-up]').hidden=true;
+                    const current=get('[data-depth-current]');
+                    current.style.removeProperty('color');
+                    current.removeAttribute('title');
+                    text(current,titleFor(metric)+' · '+(zoomLevel===1?'Focus':'Detail'));
+                }
+                return;
+            }
+            const upper=parentLayer!==null && zoomLevel>=2 && layer!==parentLayer ? parentLayer : null;
+            branch=networkBranch(filtered,filters,upper,layer);
+            const parent=branch.find(([dim])=>dim===upper)?.[1];
+            if (!filters[layer]) zoomPreview=branch.find(([dim])=>dim===layer)?.[1] ?? null;
+            const up=get('[data-depth-up]');
+            up.hidden=!parent;
+            if (parent) glideText(up,shortLabel(upper,parent));
+            const key=filters[layer] ?? zoomPreview;
+            const current=get('[data-depth-current]');
+            const label=key ? shortLabel(layer,key) : copy(names[layer]);
+            glideText(current,label);
+            current.title=copy(names[layer])+' · '+label;
+            current.style.color=key ? hue(layer,key) : 'var(--muted)';
+            // An explicit selection already has its own removable chip.
+            path.hidden=path.hidden || (!parent && !!filters[layer]);
+        }
+        function zoom(s) {
+            stop();
+            const n=Number(s);
+            keepPivot=false;
+            const from=zoomLevel, fromLayer=layer;
+            zoomLevel=Math.min(3,Math.max(0,zoomLevel+n));
+            const moveFocus=zoomLevel===0 && (document.activeElement===get('[data-zoom="-1"]') || document.activeElement?.closest('[data-depth-path]'));
+            // Inside a cluster, reveal the next measured dimension without changing its filters.
+            if (from===1 && zoomLevel===2 && metric==='tokens' && !baseline) {
+                parentLayer=layer;
+                const next=[1,3,0,2].find(i=>i!==layer && !filters[i] && filtered.groups[i]?.size);
+                if (next!==undefined) layer=next;
+            } else if (from>=2 && zoomLevel<2 && parentLayer!==null) {
+                layer=parentLayer;
+                parentLayer=null;
+            }
+            if (zoomLevel===3) return panel('details');
+            if (layer!==fromLayer) updateRibbon();
+            paint();
+            if (moveFocus) (usable(get('[data-zoom="1"]')) ? get('[data-zoom="1"]') : cortex).focus({preventScroll:true});
+        }
+        bind('zoom',zoom);
+        bind('depth-home',()=>zoom(-zoomLevel));
+        bind('depth-up',()=>{
+            zoom(-1);
+            get('[data-depth-home]').focus({preventScroll:true});
+        });
+
+        const filterTrigger=get('[data-panel="filters"]');
+        function placeFilter() {
+            const focused=document.activeElement===filterTrigger;
+            if (standalone || compactScene.matches) get('.usage-actions').prepend(filterTrigger);
+            else get('[data-clear]').before(filterTrigger);
+            if (focused) filterTrigger.focus({preventScroll:true});
+        }
+        placeFilter();
+        if (!standalone) listen(compactScene,'change',placeFilter);
+        const options=new Map();
+        const pathOrder=[0,1,3,2].filter(dim=>dim<filters.length);
+        const facetGrid=get('.usage-facets');
+        const activeFilters=document.createElement('section');
+        activeFilters.className='usage-active-filters';
+        activeFilters.hidden=true;
+        const activeTitle=document.createElement('h3');
+        text(activeTitle,copy('filterActive'));
+        const activeItems=document.createElement('div');
+        activeFilters.append(activeTitle,activeItems);
+        facetGrid.before(activeFilters);
+        const activeButtons=new Map();
+        const removeLabel=(dim,key)=>copy('filterRemove')+' '+label(dim,key)+' · '+copy(names[dim]);
+        for (const dim of pathOrder) {
+            const item=button('');
+            item.dataset.filterRemove=String(dim);
+            const type=document.createElement('small'), name=document.createElement('span');
+            text(type,copy(names[dim]));
+            item.append(type,name);
+            item.addEventListener('click',()=>{
+                removeFilter(dim);
+                ([...activeButtons.values()].find(el=>!el.hidden) ?? filterTrigger).focus({preventScroll:true});
+            });
+            activeItems.append(item);
+            activeButtons.set(dim,item);
+        }
+        function updateOptions(span) {
+            activeFilters.hidden=!filters.some(Boolean);
+            for (const [dim,item] of activeButtons) {
+                const key=filters[dim];
+                item.hidden=!key;
+                if (!key) continue;
+                text(item.lastElementChild,label(dim,key)+' ×');
+                item.style.setProperty('--facet',hue(dim,key));
+                item.setAttribute('aria-label',removeLabel(dim,key));
+            }
+            for (const list of all('[data-options]')) {
+                const dim=Number(list.dataset.options);
+                if (dim>=keys.length) { list.parentElement.hidden=true; continue; }
+                const facet=aggregate(span,filters.map((v,i)=>i===dim?null:v));
+                const values=facet.groups[dim];
+                const partial=facet.roleGaps.size || dim===3 && facet.records.some(record=>record.keys[3]==null);
+                for (const key of dim===3 ? roleOrder : keys[dim]) {
+                    const id=dim+':'+key;
+                    let el=options.get(id);
+                    if (!el) {
+                        el=button(label(dim,key),key);
+                        el.style.setProperty('--facet',hue(dim,key));
+                        el.addEventListener('click',()=>choose(dim,key));
+                        list.append(el);
+                        options.set(id,el);
+                    }
+                    el.setAttribute('aria-pressed',String(filters[dim]===key));
+                    el.classList.toggle('is-idle',!values.get(key));
+                    el.title=partial && !values.get(key) ? copy('filterRoleUnknown') :
+                        facet.measured || values.get(key) ? (partial?'≥ ':'')+number.format(values.get(key)||0)+' '+copy('tokens') : copy('empty');
+                }
+            }
+        }
+        let focusScroll=false;
+        const crumbStrip=get('[data-crumbs]');
+        const previousFilters=[...filters], filterRecency=[];
+        const moreFilters=button('');
+        moreFilters.dataset.filterMore='';
+        moreFilters.setAttribute('aria-controls','usage-filters');
+        moreFilters.hidden=true;
+        moreFilters.addEventListener('click',()=>panel(view==='filters'?'brain':'filters'));
+        const currentCrumb=()=>filterRecency.map(dim=>crumbs[dim])
+            .find(el=>!el.hidden && !el.classList.contains('is-folded'));
+        const crumbs=filters.map((_,dim) => {
+            const el=button('','');
+            el.dataset.group=String(dim);
+            el.addEventListener('click',()=>{
+                removeFilter(dim);
+                (currentCrumb() ?? (moreFilters.hidden ? filterTrigger : moreFilters)).focus({preventScroll:true});
+            });
+            crumbStrip.append(el);
+            return el;
+        });
+        crumbStrip.append(moreFilters);
+        const removalActions=[recovery,get('.usage-summary-line')].map(host=>{
+            const action=button('');
+            action.dataset.removeLast='';
+            action.hidden=true;
+            action.addEventListener('click',()=>{
+                const dim=filterRecency[0];
+                if (dim===undefined) return;
+                removeFilter(dim);
+                if (action.hidden) (chart ? get('.usage-nav [data-return]') :
+                    (currentCrumb() ?? (moreFilters.hidden ? filterTrigger : moreFilters))).focus({preventScroll:true});
+            });
+            host.append(action);
+            return action;
+        });
+
+        function fitCrumbs() {
+            if (!filterRecency.length || !crumbStrip.clientWidth) {
+                moreFilters.hidden=true;
+                return;
+            }
+            const style=getComputedStyle(crumbStrip);
+            const gap=parseFloat(style.columnGap)||0;
+            const width=crumbStrip.clientWidth-(parseFloat(style.paddingLeft)||0)-(parseFloat(style.paddingRight)||0);
+            const active=filterRecency.map(dim=>crumbs[dim]);
+            const sizes=active.map(el=>el.getBoundingClientRect().width);
+            let visibleCount=active.length;
+            if (sum(sizes)+gap*(sizes.length-1)>width) {
+                moreFilters.hidden=false;
+                text(moreFilters,'+'+number.format(active.length));
+                const budget=width-moreFilters.getBoundingClientRect().width;
+                let used=0;
+                visibleCount=0;
+                for (const size of sizes) {
+                    if (used+size+gap>budget) break;
+                    used+=size+gap;
+                    visibleCount++;
+                }
+            }
+            const nextFocus=active.indexOf(document.activeElement);
+            active.forEach((el,i)=>el.classList.toggle('is-folded',i>=visibleCount));
+            const overflow=active.length-visibleCount;
+            const overflowHadFocus=document.activeElement===moreFilters;
+            moreFilters.hidden=!overflow;
+            if (overflow) {
+                text(moreFilters,'+'+number.format(overflow));
+                moreFilters.setAttribute('aria-label',copy('filterShowAll')+' · '+number.format(active.length));
+                if (nextFocus>=visibleCount) moreFilters.focus({preventScroll:true});
+            } else if (overflowHadFocus) {
+                (currentCrumb() ?? filterTrigger).focus({preventScroll:true});
+            }
+        }
+        observe(crumbStrip,fitCrumbs);
+        document.fonts?.ready.then(fitCrumbs);
+
+        function updateCrumbs() {
+            let reordered=false;
+            for (const dim of pathOrder) {
+                const key=filters[dim], el=crumbs[dim];
+                if (previousFilters[dim]!==key) {
+                    const before=filterRecency.indexOf(dim);
+                    if (before>=0) filterRecency.splice(before,1);
+                    if (key) filterRecency.unshift(dim);
+                    previousFilters[dim]=key;
+                    reordered=true;
+                }
+                el.hidden=!key;
+                if (!key) continue;
+                text(el,shortLabel(dim,key)+' ×');
+                el.title=copy(names[dim])+' · '+label(dim,key);
+                el.setAttribute('aria-label',removeLabel(dim,key));
+                el.style.setProperty('--accent',hue(dim,key));
+            }
+            if (reordered) {
+                const focused=document.activeElement;
+                for (const dim of filterRecency) crumbStrip.insertBefore(crumbs[dim],moreFilters);
+                if (crumbs.includes(focused) && !focused.hidden) focused.focus({preventScroll:true});
+            }
+            moreFilters.setAttribute('aria-expanded',String(view==='filters'));
+            fitCrumbs();
+        }
+        function paint() {
+            const span=visibleDays();
+            context=aggregate(span,none);
+            filtered=aggregate(span,filters);
+            comparison=filters[layer] ? aggregate(span,noOwn()) : filtered;
+            const filterCount=filters.filter(Boolean).length;
+            const hasFocus=filterCount>0;
+            if (standalone) get('.usage-close').hidden=view==='brain' && !chart;
+            const badge=get('[data-filter-count]');
+            badge.hidden=!hasFocus;
+            text(badge,String(filterCount));
+            filterTrigger.setAttribute('aria-label',filterTrigger.querySelector('span').textContent+(hasFocus?' · '+filterCount:''));
+            get('[data-selection-label]').hidden=!hasFocus;
+            get('.usage-quantities').classList.toggle('has-filter',hasFocus);
+            for (const key of ['hours','turns']) {
+                const el=get('[data-metric="'+key+'"]');
+                el.setAttribute('aria-description',get('[data-hours-scope]').textContent);
+            }
+            dialog.style.setProperty('--ink',usingToolCounts() ? toolInk() : colorFor());
+            for (const el of all('[data-panel]')) el.setAttribute('aria-expanded',String(view===el.dataset.panel));
+            renderAnalysis(span);
+            depthPath();
+            const origin=copy(whole?'macRange':'macDay');
+            const caption=view!=='brain' ? get('[data-caption]').textContent : chart ? get('[data-list-title]').textContent : origin+' · '+titleFor(metric);
+            glideText(get('[data-location]'),caption);
+            const shareLabel=whole ? copy('shareOne') : share.querySelector('span').textContent;
+            share.disabled=whole;
+            share.title=shareLabel;
+            share.setAttribute('aria-label',shareLabel);
+            if (view==='filters') updateOptions(span);
+            get('[data-clear]').hidden=!hasFocus;
+            const roleUnknown=!!filtered.roleGaps.size && !filtered.tokens;
+            const noData=baseline ? change(metric).status==='missing' : !valid(current.metrics[metric]) || metric==='tokens' && roleUnknown;
+            const quiet=baseline ? noData : !current.metrics[metric];
+            space.classList.toggle('is-empty',quiet);
+            const recover=metric==='tokens' && !baseline && !filtered.tokens && hasFocus;
+            const boundary=whole ? windowStart : selected;
+            lastActive=recover ? days[perDay.findLastIndex((day,i)=>day.tokens>0 && days[i].stamp<boundary)]?.stamp : undefined;
+            recovery.hidden=!quiet || chart || view!=='brain' || !!baseline && !noData;
+            text(get('[data-notice]'),!quiet?'':roleUnknown?copy('filterRoleUnknown'):noData?copy(baseline?'networkCoverage':'noTime'):metric==='tokens'&&hasFocus?copy('noMatch'):format(0,metric)+' '+metricName(metric));
+            for (const action of all('[data-last-active]')) {
+                action.hidden=lastActive==null;
+                if (lastActive!=null) text(action,copy('filterPreviousActive')+' · '+shortDate.format(lastActive)+' ↗');
+            }
+            get('.usage-scope').classList.toggle('has-focus',hasFocus);
+            updateCrumbs();
+            const last=filterRecency[0];
+            for (const action of removalActions) {
+                action.hidden=!recover || last===undefined;
+                if (!action.hidden) {
+                    text(action,copy('filterRemove')+' '+label(last,filters[last]));
+                    action.setAttribute('aria-label',removeLabel(last,filters[last]));
+                }
+            }
+            glideText(get('[data-date]'),whole ? dateSpan(period) : fullDate.format(selected));
+            get('[data-panel="year"]').setAttribute('aria-label',get('[data-date]').textContent+' · '+copy('calendar'));
+            updateNumbers(span,roleUnknown);
+            for (const el of all('[data-day-step]')) el.disabled=view!=='year' && !whole && selected===(el.dataset.dayStep==='1' ? windowEnd : windowStart);
+            get('[data-entire]').setAttribute('aria-pressed',String(whole));
+            text(get('[data-entire]'),copy(whole?'backDay':'rangeChoice'));
+            inspect();
+            if (view==='brain') updateOrbits();
+            if (view==='details') renderConnections();
+            updateCursor();
+        }
+        function removeFilter(dim) {
+            if (!filters[dim]) return;
+            stop();
+            filters[dim]=null;
+            if (!chart && dim===2 && layer===2 && filters[1]) layer=1;
+            if (!filters.some(Boolean)) {
+                zoomLevel=0;
+                parentLayer=null;
+                if (!chart) layer=stacked ? 1 : 0;
+            }
+            keepPivot=true;
+            focusScroll=false;
+            refresh();
+        }
+        function choose(dim,key) {
+            if (!key) return;
+            const openRole=dim===3 && chart && layer===3 && view==='brain';
+            if (!openRole && filters[dim]===key) return removeFilter(dim);
+            stop();
+            clearRolePreview();
+            parentLayer=null;
+            keepPivot=false;
+            filters[dim]=key;
+            zoomLevel=filters.some(Boolean)?1:0;
+            if (!chart) layer=filters[dim] ? dim : Math.max(0,filters.findIndex(Boolean));
+            focusScroll=true;
+            if (openRole) {
+                // Commit the choice even if the row already carried this filter.
+                chartOrigin=null;
+                refresh(false);
+                panel('brain',true);
+                const pin=pins[3].get(key)?.el;
+                if (usable(pin)) pin.focus({preventScroll:true});
+                return;
+            }
+            refresh();
+        }
+        function refresh(repaint=true) {
+            const seriesCache=history(filters);
+            perDay=seriesCache.slices;
+            dailyStats=seriesCache.stats;
+            allReadings=dailyStats.map((stats,i)=>perDay[i].roleGaps.size && !globalModes.has(metric) ? null : stats.metrics[metric]);
+            updateCalendar();
+            syncToolWindow();
+            if (repaint) paint();
+        }
+
+        const calendarPane=get('.usage-year'), calendarCanvas=scene.querySelector('canvas');
+        const calendarFooter=document.createElement('div'), calendarReadout=document.createElement('output');
+        const calendarHint=get('[data-year-hint]');
+        calendarFooter.className='usage-calendar-footer';
+        calendarReadout.id='usage-year-preview';
+        calendarReadout.dataset.calendarPreview='';
+        calendarReadout.setAttribute('aria-live','polite');
+        calendarCanvas.setAttribute('aria-describedby',calendarReadout.id);
+        calendarHint.before(calendarFooter);
+        calendarFooter.append(calendarReadout,calendarHint);
+
+        const calendarGhost=document.createElement('i');
+        calendarGhost.className='usage-calendar-ghost';
+        calendarGhost.setAttribute('aria-hidden','true');
+        calendarGhost.hidden=true;
+        get('.usage-trend-body').append(calendarGhost);
+
+        const windowNotice=document.createElement('output');
+        windowNotice.className='usage-window-notice';
+        windowNotice.dataset.windowNotice='';
+        windowNotice.hidden=true;
+        get('[data-token-days]').after(windowNotice);
+
+        const rangePrompt=document.createElement('div'), rangePromptText=document.createElement('p');
+        const moveWindow=button(copy('calendarMove'),''), stayWindow=button(copy('calendarStay'),'');
+        rangePrompt.className='usage-calendar-prompt';
+        rangePrompt.dataset.rangePrompt='';
+        rangePromptText.setAttribute('role','status');
+        moveWindow.dataset.calendarConfirm='';
+        stayWindow.dataset.calendarCancel='';
+        rangePrompt.hidden=rangePrompt.inert=true;
+        rangePrompt.append(rangePromptText,stayWindow,moveWindow);
+        calendarFooter.append(rangePrompt);
+        let calendarPreview=null, previewCell, calendarRoving, requestDay=null, restoreRangeFocus;
+        let windowPreset='30', noticeTimer;
+        const calendarFrame=get('[data-calendar-frame]');
+
+        function clearWindowRequest(restoreFocus=false) {
+            if (requestDay===null) return;
+            requestDay=null;
+            rangePrompt.hidden=rangePrompt.inert=true;
+            if (restoreFocus && restoreRangeFocus?.isConnected && !restoreRangeFocus.closest('[hidden],[inert]'))
+                restoreRangeFocus.focus({preventScroll:true});
+            restoreRangeFocus=null;
+        }
+
+        function calendarPanel(previous,next,preview) {
+            if (previous===next) return;
+            clearWindowRequest();
+            calendarPreview=next==='year' ? preview ?? (whole?windowEnd:selected) : null;
+            if (next==='year') {
+                updateCalendar();
+                return;
+            }
+            if (previewCell) delete previewCell.dataset.preview;
+            if (calendarRoving) calendarRoving.tabIndex=-1;
+            previewCell=calendarRoving=null;
+            calendarGhost.hidden=true;
+            dialog.classList.remove('has-calendar-preview');
+        }
+
+        function focusCalendarPreview() {
+            if (view!=='year') return;
+            const target=depth ? calendarCanvas : cells.get(calendarPreview ?? selected);
+            target?.focus({preventScroll:true});
+        }
+
+        function renderCalendarPreview(scroll=false) {
+            if (view!=='year' || !visible()) return;
+            const stamp=calendarPreview ?? selected;
+            const outside=stamp<windowStart || stamp>windowEnd;
+            const date=fullDate.format(stamp);
+            text(calendarReadout,cells.get(stamp).title+(outside ? ' · '+copy('calendarOutside') : ''));
+            text(get('[data-date]'),date);
+            get('[data-panel="year"]').setAttribute('aria-label',date+' · '+copy('calendarPreview'));
+            dialog.classList.add('has-calendar-preview');
+            const cell=cells.get(stamp);
+            if (previewCell && previewCell!==cell) delete previewCell.dataset.preview;
+            previewCell=cell;
+            cell.dataset.preview='';
+            if (scroll) {
+                if (lastSelection && lastSelection!==cell) lastSelection.tabIndex=-1;
+                if (calendarRoving && calendarRoving!==cell) calendarRoving.tabIndex=-1;
+                calendarRoving=cell;
+                cell.tabIndex=0;
+            }
+            if (depth) redraw();
+            else if (scroll) {
+                const x=cell.parentElement.offsetLeft;
+                if (x<calendarFrame.scrollLeft || x+cell.offsetWidth>calendarFrame.scrollLeft+calendarFrame.clientWidth) {
+                    calendarFrame.scrollTo({left:x-calendarFrame.clientWidth*.55,behavior:'instant'});
+                }
+            }
+
+            // Preview the same date on the existing axis without changing its committed window or playing cursor.
+            const x=xAt((Math.max(windowStart,Math.min(windowEnd,stamp))-windowStart)/dayMs);
+            calendarGhost.hidden=false;
+            calendarGhost.style.setProperty('--preview-x',x/6.4+'%');
+            calendarGhost.style.setProperty('--preview-y',arcY(x)/1.8+'%');
+            calendarGhost.dataset.before=String(stamp<windowStart);
+            calendarGhost.dataset.after=String(stamp>windowEnd);
+            calendarGhost.dataset.gap=String(!valid(cell.reading));
+        }
+
+        function previewCalendar(stamp,scroll=false) {
+            if (view!=='year' || stamp===null || !Number.isFinite(stamp) || requestDay!==null) return;
+            const next=Math.max(first,Math.min(end,stamp));
+            if (next===calendarPreview && !scroll) return;
+            calendarPreview=next;
+            renderCalendarPreview(scroll);
+        }
+
+        function showWindowRequest(stamp) {
+            const spot=view==='year' ? calendarFooter : get('.usage-transport');
+            restoreRangeFocus=document.activeElement;
+            requestDay=stamp;
+            text(rangePromptText,fullDate.format(stamp)+' · '+copy('calendarMoveQuestion'));
+            spot.append(rangePrompt);
+            rangePrompt.hidden=rangePrompt.inert=false;
+            stayWindow.focus({preventScroll:true});
+        }
+        moveWindow.addEventListener('click',()=>{
+            if (requestDay===null) return;
+            const stamp=requestDay, fromCalendar=view==='year';
+            clearWindowRequest();
+            selectDay(stamp,true,true);
+            if (fromCalendar) panel('brain',!panelTrail.length);
+            else get('[data-dates]').focus({preventScroll:true});
+        });
+        stayWindow.addEventListener('click',()=>clearWindowRequest(true));
+
+        const points=[], cells=new Map();
+        const weekday=(new Date(first).getUTCDay()+6)%7;
+        calendar.style.setProperty('--weeks',Math.ceil((days.length+weekday)/7));
+        days.forEach(({stamp},i) => {
+            const day=(weekday+i)%7, week=Math.floor((weekday+i)/7);
+            if (!i || !day) {
+                const col=document.createElement('div'), title=document.createElement('span');
+                col.className='usage-week';
+                title.className='usage-month';
+                const sunday=Math.min(end,stamp+(6-day)*dayMs);
+                if (new Date(sunday).getUTCDate()<=7 && end-sunday>=dayMs*7) title.textContent=monthName.format(sunday);
+                col.append(title);
+                calendar.append(col);
+            }
+            const col=calendar.lastElementChild;
+            const cell=button('',iso(stamp));
+            cell.style.gridRow=day+2;
+            cell.tabIndex=-1;
+            let touchStart;
+            cell.addEventListener('pointerenter',event=>{
+                if (event.pointerType==='mouse' && !event.buttons) previewCalendar(stamp);
+            });
+            cell.addEventListener('pointerdown',event=>{
+                if (event.pointerType==='mouse') return;
+                touchStart=calendarPreview;
+                previewCalendar(stamp);
+            });
+            cell.addEventListener('pointercancel',()=>previewCalendar(touchStart ?? selected));
+            cell.addEventListener('focus',()=>previewCalendar(stamp,true));
+            cell.addEventListener('click',()=>chooseCalendarDay(stamp));
+            col.append(cell);
+            cells.set(stamp,cell);
+            points.push({week,day,stamp,label:day===6 ? col.firstChild.textContent : ''});
+        });
+        function chooseCalendarDay(stamp) {
+            if (view!=='year' || requestDay!==null) return;
+            previewCalendar(stamp);
+            if (selectDay(stamp)) panel('brain',!panelTrail.length);
+        }
+        const redraw=terrain(scene,points,chooseCalendarDay,()=>view==='year' ? calendarPreview ?? selected : whole ? null : selected,(grid,frame)=>{
+            if (!brain || view!=='year' || !depth) return false;
+            const box=space.getBoundingClientRect(), surface=scene.getBoundingClientRect();
+            frame.origin[0]+=surface.left-box.left;
+            frame.origin[1]+=surface.top-box.top;
+            frame.w=box.width;
+            frame.h=box.height;
+            const ready=brain.year(grid,frame);
+            dialog.classList.toggle('has-year-mesh',ready);
+            return ready;
+        },previewCalendar,()=>whole?windowEnd:selected,signal);
+        function updateCalendar() {
+            const tools=usingToolCounts();
+            const readings=tools ? toolActivity(toolHistory,inspectedTool).values : allReadings;
+            const mode=tools ? toolFocus()+' · calls' : metric;
+            const max=Math.max(.000001,...readings.filter(valid));
+            points.forEach((point,i) => {
+                const n=point.tokens=readings[i];
+                const cell=cells.get(point.stamp);
+                const level=valid(n) ? Math.min(4,Math.ceil(Math.sqrt(n/max)*4)) : 'unknown';
+                if (cell.reading!==n || cell.dataset.level!==String(level) || cell.mode!==mode) {
+                    cell.reading=n;
+                    cell.mode=mode;
+                    cell.dataset.level=level;
+                    const reading=tools ? toolFocus()+' · '+(valid(n) ? number.format(n)+(n===1?' call':' calls') : 'No calls recorded') :
+                        valid(n) ? format(n,metric)+' '+metricName(metric) : copy('empty');
+                    cell.title=fullDate.format(point.stamp)+' · '+reading;
+                    cell.setAttribute('aria-label',cell.title);
+                }
+            });
+            text(get('[data-coverage]'),readings.filter(valid).length+' / 365 '+(tools?'days with calls':copy('measured').toLowerCase()));
+        }
+        let ceiling, oldCurve, lastSelection;
+        const trace=get('[data-trace]');
+        let knots=[], cursorX, cursorFrame, cursorMoving=false;
+        const graph=get('[data-graph]'), timeline=get('[data-trend]'), samples=get('[data-samples]');
+        const unitButton=get('[data-trend-unit]');
+        function recordedTrendHours(days,source) {
+            const field=source==='all' ? 'codexHours' : source==='claude' || source==='ollama' ? null : 'hours';
+            return days.map(({row})=>{
+                const hours=field===null ? null : row[field];
+                return Number.isFinite(hours) && hours>=0 ? hours : null;
+            });
+        }
+        const hoursReadings=recordedTrendHours(days,data.source);
+        const hoursAvailable=hoursReadings.some(valid);
+        const trendHoursName=data.source==='all' ? 'Codex hours' : metricName('hours');
+        let trendMode=true, trendUnit=null;
+        const trendMetric=()=>trendUnit ?? metric;
+        function trendReadings() {
+            const key=trendMetric();
+            if (key==='hours' && hoursAvailable) return hoursReadings;
+            if (rolePreview && !globalModes.has(key)) {
+                const scoped=history(filters.map((v,i)=>i===3 ? rolePreview : v));
+                return scoped.stats.map((stats,i)=>scoped.slices[i].roleGaps.size ? null : stats.metrics[key]);
+            }
+            if (key===metric) return allReadings;
+            return dailyStats.map((stats,i)=>perDay[i].roleGaps.size ? null : stats.metrics.tokens);
+        }
+        const trendName=()=>trendMetric()==='hours' ? trendHoursName : metricName(trendMetric());
+        function showTrendUnit() {
+            const tools=usingToolCounts(), showingHours=trendMetric()==='hours';
+            unitButton.hidden=tools || !hoursAvailable;
+            unitButton.dataset.trendUnit=tools ? 'calls' : trendMetric();
+            text(get('[data-trend-unit-name]'),trendName());
+            const projectScope=showingHours && filters.some(Boolean);
+            const scope=get('[data-trend-scope]');
+            scope.hidden=!projectScope;
+            const label=showingHours
+                ? trendHoursName+(projectScope?' · '+scope.textContent.trim():'')+'. Switch timeline to tokens'
+                : trendName()+'. Switch timeline to '+trendHoursName.toLowerCase();
+            unitButton.title=label;
+            unitButton.setAttribute('aria-label',label);
+        }
+        unitButton.addEventListener('click',()=>{
+            if (unitButton.hidden) return;
+            trendUnit=trendMetric()==='hours' ? 'tokens' : 'hours';
+            drawTrend();
+            updateTrendRibbon();
+            updateCursor();
+        });
+        // The arc encodes time on x and volume in the markers, never in the height.
+        const arcY=x=>113+168*(x/640)*(1-x/640);
+        function updateArc(values,maximum) {
+            const bands=['','','',''];
+            values.forEach((v,i)=>{
+                if (!valid(v)) return;
+                const x=values.length===1 ? 320 : 640*i/(values.length-1);
+                const weight=v===0 ? 0 : Math.max(1,Math.ceil(3*Math.sqrt(v/maximum)));
+                bands[weight]+='M'+x.toFixed(2)+' '+arcY(x).toFixed(2)+'h.01';
+            });
+            bands.forEach((d,i)=>{
+                if (!samples.children[i]) samples.append(svgTag('path'));
+                const path=samples.children[i];
+                if (path.getAttribute('d')!==d) path.setAttribute('d',d);
+                path.style.strokeWidth=(values.length>80?1+i*.6:1.35+i*1.38)+'px';
+            });
+        }
+        let settleGraph;
+        function setGraph(value) {
+            if (value!==trendMode && motion()) {
+                timeline.classList.add('is-switching');
+                clearTimeout(settleGraph);
+                settleGraph=setTimeout(()=>timeline.classList.remove('is-switching'),460);
+            }
+            trendMode=value;
+            timeline.classList.toggle('is-graph',value);
+            get('.usage-transport').classList.toggle('has-graph',value);
+            graph.setAttribute('aria-pressed',String(!value));
+            if (value) scrubber.removeAttribute('aria-describedby');
+            else scrubber.setAttribute('aria-describedby','usage-timeline-help');
+        }
+        graph.addEventListener('click',()=>{ setGraph(!trendMode); updateCursor(); });
+        setGraph(true);
+        const beacon=get('[data-beacon]'), rule=get('[data-trend-rule]');
+        const timelineBody=scrubber.parentElement;
+        const dayTag=button('','');
+        dayTag.dataset.dayTag='';
+        dayTag.dataset.timelineCompare='';
+        const compareIcon=svgTag('svg'), comparePath=svgTag('path');
+        compareIcon.setAttribute('viewBox','0 0 16 16');
+        compareIcon.setAttribute('aria-hidden','true');
+        comparePath.setAttribute('d','M2 5h11m-3-3 3 3-3 3M14 11H3m3-3-3 3 3 3');
+        compareIcon.append(comparePath);
+        const compareDates=document.createElement('span');
+        dayTag.append(compareIcon,compareDates);
+        get('[data-day-tag]').replaceWith(dayTag);
+        dayTag.addEventListener('click',()=>{
+            if (!whole && period) setReference([period[(selected-windowStart)/dayMs]]);
+        });
+        const referenceMarks=[0,1].map(()=>{
+            const mark=document.createElement('i');
+            mark.dataset.referenceDot='';
+            mark.setAttribute('aria-hidden','true');
+            mark.hidden=true;
+            timelineBody.append(mark);
+            return mark;
+        });
+        const fineScale=document.createElement('i');
+        fineScale.dataset.timelineFine='';
+        fineScale.setAttribute('aria-hidden','true');
+        fineScale.hidden=true;
+        timelineBody.append(fineScale);
+        let timelineWidth=0;
+        observe(timelineBody,entries=>{
+            timelineWidth=entries[0].contentRect.width;
+            if (period && readings && visible()) followCurve((selected-windowStart)/dayMs);
+        });
+        const xAt=index=>period.length===1 ? 320 : 640*index/(period.length-1);
+        function positionCursor(x) {
+            cursorX=x;
+            rule.style.transform='translateX('+x+'px)';
+            const i=knots.findIndex(p=>p.x>=x-.00001);
+            const b=knots[i], a=knots[i-1];
+            const exact=b && Math.abs(b.x-x)<.0001;
+            const hasSample=exact || (a && b && a.i+1===b.i);
+            beacon.hidden=whole || (trendMode && !hasSample);
+            beacon.classList.toggle('is-gap',!trendMode && !hasSample);
+            if (beacon.hidden) return;
+            beacon.style.left=(x/6.4)+'%';
+            if (!trendMode) {
+                beacon.style.top=(arcY(x)/1.8)+'%';
+                dayTag.style.setProperty('--time-x',beacon.style.left);
+                dayTag.style.setProperty('--time-y',beacon.style.top);
+                fineScale.style.left=beacon.style.left;
+            } else {
+                const d=exact?1:b.x-a.x;
+                const t=exact?1:(x-a.x)/d, u=1-t;
+                const y=exact?b.y:u*u*u*a.y+3*u*u*t*(a.y+d*a.tangent/3)+3*u*t*t*(b.y-d*b.tangent/3)+t*t*t*b.y;
+                beacon.style.top=(y/1.8)+'%';
+            }
+        }
+        function followCurve(index) {
+            const to=xAt(index), from=cursorX ?? to;
+            const bounds=!usingToolCounts() && reference?.length ? [reference[0].stamp,reference.at(-1).stamp] : [];
+            const referenceDates=[...new Set(bounds)].filter(stamp=>stamp>=windowStart && stamp<=windowEnd);
+            const refs=referenceDates.map(stamp=>({stamp,x:xAt((stamp-windowStart)/dayMs)}));
+            referenceMarks.forEach((mark,i)=>{
+                const ref=refs[i];
+                mark.hidden=trendMode || !ref;
+                if (!mark.hidden) {
+                    mark.style.left=(ref.x/6.4)+'%';
+                    mark.style.top=(arcY(ref.x)/1.8)+'%';
+                }
+            });
+            const nearest=refs.reduce((a,b)=>!a || Math.abs(b.x-to)<Math.abs(a.x-to) ? b : a,null);
+            const close=nearest && nearest.stamp!==selected && Math.abs(nearest.x-to)/640*(timelineWidth||320)<60;
+            const show=!whole && !trendMode && !usingToolCounts();
+            dayTag.classList.toggle('is-shown',show);
+            dayTag.classList.toggle('is-paired',Boolean(close));
+            if (!show && document.activeElement===dayTag) scrubber.focus({preventScroll:true});
+            dayTag.hidden=!show;
+            const current=shortDate.format(selected);
+            const previous=close ? shortDate.format(nearest.stamp) : '';
+            text(compareDates,close ? previous+' → '+current : current);
+            const referenceHint=bounds.length ? ' · '+copy('timelineReference')+' '+fullDate.format(bounds[0])+
+                (bounds[0]!==bounds[1]?' – '+fullDate.format(bounds[1]):'') : '';
+            dayTag.setAttribute('aria-label',copy('compareFromTimeline')+' · '+fullDate.format(selected)+referenceHint);
+            dayTag.title=dayTag.getAttribute('aria-label');
+            for (const tick of get('[data-x-labels]').children) {
+                const day=period[Number(tick.dataset.tick)]?.stamp;
+                tick.classList.toggle('under-time-label',Boolean(show && (day===selected || close && day===nearest.stamp)));
+            }
+            cancelAnimationFrame(cursorFrame);
+            rule.setAttribute('d','M0 0V180');
+            rule.style.opacity=whole?0:1;
+            if (playback && motion()) return positionCursor(xAt(playback.cursor));
+            if (!motion() || !visible() || whole || from===to || cursorMoving) return positionCursor(to);
+            const start=performance.now();
+            function step(now) {
+                const f=Math.max(0,Math.min(1,(now-start)/540));
+                positionCursor(from+(to-from)*f*f*(3-2*f));
+                if (f<1 && visible()) cursorFrame=requestAnimationFrame(step);
+            }
+            step(start);
+        }
+        const ghost=trace.cloneNode(true);
+        ghost.removeAttribute('data-trace');
+        for (const p of ghost.children) for (const name of p.getAttributeNames()) if (name.startsWith('data-')) p.removeAttribute(name);
+        trace.before(ghost);
+        ghost.style.opacity=0;
+        function drawTrend() {
+            const offset=(windowStart-first)/dayMs;
+            const tools=usingToolCounts();
+            const displayedMetric=trendMetric();
+            const history=trendReadings();
+            const values=tools ? toolWindow.values : history.slice(offset,offset+period.length);
+            const known=values.filter(valid);
+            const summaryValues=tools ? values : allReadings.slice(offset,offset+period.length);
+            const summaryKnown=summaryValues.filter(valid);
+            const peak=summaryKnown.length ? Math.max(...summaryKnown) : null;
+            const summary=(key,value,note='') => {
+                const el=get('[data-summary="'+key+'"]');
+                text(el.querySelector('dd'),value);
+                text(el.querySelector('small'),note);
+            };
+            const rangeTitle=get('[data-summary="rangeTotal"] dt span');
+            const summaryMetric=tools ? 'turns' : metric;
+            if (tools) {
+                text(rangeTitle,copy('rangeTotal'));
+                summary('rangeTotal',format(summaryKnown.length ? toolWindow.count : null,summaryMetric),toolFocus()+' · calls');
+            } else {
+                const rangeSlice=aggregate(period,filters);
+                const rangeStats=networkStats(period,rangeSlice,layer,filters.some(Boolean));
+                text(rangeTitle,metric==='cache'||metric==='efficiency' ? titleFor(metric) : copy('rangeTotal'));
+                const partial=rangeSlice.roleGaps.size && !globalModes.has(metric);
+                summary('rangeTotal',scopedAmount(rangeStats.metrics[metric],metric,rangeSlice),partial ? copy('filterRoleUnknown') : '');
+            }
+            summary('mean',summaryKnown.length?format(sum(summaryKnown)/summaryKnown.length,summaryMetric):'—');
+            summary('peak',format(peak,summaryMetric),peak===null ? '' : shortDate.format(period[summaryValues.indexOf(peak)].stamp));
+            summary('measured',summaryKnown.length+' / '+period.length);
+            readings=tools || series==='daily' ? values : values.map((value,i) => {
+                if (!valid(value)) return null;
+                const sample=history.slice(Math.max(0,i+offset-6),offset+i+1).filter(valid);
+                return sum(sample)/sample.length;
+            });
+            const max=Math.max(.001,...readings.filter(valid));
+            updateArc(readings,max);
+            const step=10**Math.floor(Math.log10(max));
+            ceiling=Math.ceil(max*1.04/step*2)*step/2;
+            const shape=curve(readings,ceiling);
+            knots=shape.points;
+            if (trendMode && shape.line!==oldCurve && motion() && visible()) {
+                [...ghost.children].forEach((el,i) => el.setAttribute('d',trace.children[i].getAttribute('d')||''));
+                ghost.animate([{opacity:1},{opacity:0}],{duration:280,easing:'ease-out'});
+                trace.animate([{opacity:0},{opacity:1}],{duration:300,easing:'ease-out'});
+            }
+            oldCurve=shape.line;
+            for (const [k,d] of Object.entries({area:shape.area,bridge:shape.bridge,line:shape.line,points:shape.markers})) {
+                const p=get('[data-'+k+']');
+                if (p.getAttribute('d')!==d) p.setAttribute('d',d);
+            }
+            get('[data-gap-key]').hidden=!shape.bridge;
+            get('[data-series]').title=copy('rollingNote');
+
+            text(get('[data-series]'),copy(series)+' ⇄');
+            get('[data-hours-scope]').hidden=!['hours','turns'].includes(metric);
+            showTrendUnit();
+            const axis=(selector,labels) => {
+                const el=get(selector);
+                while (el.children.length<labels.length) el.append(document.createElement('span'));
+                [...el.children].forEach((child,i) => {
+                    child.hidden=i>=labels.length;
+                    if (!child.hidden) text(child,labels[i]);
+                });
+            };
+            axis('[data-y-labels]',[ceiling,ceiling/2,0].map(n => known.length ? (tools ? compact.format(n) : displayedMetric==='cost' ? '$'+compact.format(n) : format(n,displayedMetric)) : '—'));
+            const ticks=period.length===1 ? [0] : period.length<5 ? [0,1] : [0,.5,1];
+            axis('[data-x-labels]',ticks.map(t => shortDate.format(period[Math.round(t*(period.length-1))].stamp)));
+            [...get('[data-x-labels]').children].forEach((el,i)=>{el.dataset.tick=Math.round(ticks[i]*(period.length-1));});
+            scrubber.max=period.length-1;
+            timeline.classList.toggle('is-long-period',period.length>62);
+            if (period.length>62) scrubber.title=copy('timelineFine');
+            else scrubber.removeAttribute('title');
+        }
+        function updateRibbon() {
+            sparkCache.clear();
+            historyByGroup=period.map(day=>aggregate([day],noOwn()));
+            periodVolume=Math.max(0,...period.map(day=>day.row.tokens ?? 0));
+            const offset=(windowStart-first)/dayMs;
+            const values=usingToolCounts() ? toolWindow.values : allReadings.slice(offset,offset+period.length);
+            peakReading=Math.max(0,...values.filter(valid));
+            updateTrendRibbon();
+        }
+        function updateTrendRibbon() {
+            const offset=(windowStart-first)/dayMs;
+            const tools=usingToolCounts();
+            const values=tools ? toolWindow.values : trendReadings().slice(offset,offset+period.length);
+            const peak=Math.max(0,...values.filter(valid));
+            peakDay=peak>0 ? period[values.indexOf(peak)].stamp : null;
+            measured=period.filter((_,i)=>valid(values[i])).map(day=>day.stamp);
+            get('[data-peak]').disabled=peakDay===null;
+            if (standalone) {
+                const amount=peakDay===null ? '' : tools ? compact.format(peak) : format(peak,trendMetric());
+                text(get('[data-peak-value]'),amount);
+                get('[data-peak]').setAttribute('aria-label',get('[data-peak] span').textContent+
+                    (amount ? ' · '+shortDate.format(peakDay)+' · '+amount+' '+(tools?'calls':trendName()) : ''));
+            }
+            play.disabled=period.length<2;
+            text(get('[data-token-days]'),measured.length+' / '+period.length+' '+(tools?'days with calls':copy('measured').toLowerCase()));
+        }
+        function updateCursor() {
+            const index=(selected-windowStart)/dayMs;
+            const value=readings[index];
+            const tools=usingToolCounts();
+            const unit=tools ? 'Calls' : trendName();
+            const reading=valid(value) ? format(value,tools?'turns':trendMetric()) : tools?'No calls recorded':copy('empty');
+            const a11y=fullDate.format(selected)+' · '+(tools ? toolFocus()+' · ' : '')+
+                (valid(value) ? reading+' '+unit : reading);
+            scrubber.value=index;
+            for (const el of get('[data-x-labels]').children) el.classList.toggle('is-current',!whole && +el.dataset.tick===index);
+            scrubber.setAttribute('aria-valuetext',a11y);
+            followCurve(index);
+            const previewName=rolePreview && !globalModes.has(trendMetric()) ? label(3,rolePreview)+' · ' : '';
+            get('[data-read-trend]').toggleAttribute('data-preview',!!previewName);
+            glideText(get('[data-read-trend]'),previewName+(!tools && series==='rolling'?copy('rolling'):unit)+(whole?'':' · '+reading));
+            if (lastSelection) {
+                lastSelection.tabIndex=-1;
+                lastSelection.setAttribute('aria-pressed','false');
+            }
+            const cell=lastSelection=cells.get(selected);
+            cell.tabIndex=0;
+            cell.setAttribute('aria-pressed',String(!whole));
+            if (view==='year') renderCalendarPreview(true);
+        }
+
+        function closeDates() {
+            if (custom.contains(document.activeElement)) get('[data-dates]').focus({preventScroll:true});
+            custom.hidden=true;
+            get('[data-dates]').setAttribute('aria-expanded','false');
+        }
+        function showWindowNotice(message) {
+            clearTimeout(noticeTimer);
+            const count=get('[data-token-days]');
+            if (message) {
+                windowNotice.setAttribute('aria-label',message);
+                text(windowNotice,'↦ '+(message.startsWith(copy('calendarClamped')) || windowPreset==='custom' ? shortDate.format(selected) :
+                    shortDate.format(windowStart)+' – '+shortDate.format(windowEnd)));
+                noticeTimer=setTimeout(()=>showWindowNotice(''),2700);
+            }
+            count.hidden=!!message;
+            windowNotice.hidden=!message;
+        }
+
+        function setPreset(key,start,finish) {
+            stop();
+            closeDates();
+            clearWindowRequest();
+            showWindowNotice('');
+            const explicit=Number.isFinite(start) && Number.isFinite(finish);
+            if (!explicit) {
+                if (key==='month'||key==='prev') {
+                    const d=new Date(end);
+                    const month=Date.UTC(d.getUTCFullYear(),d.getUTCMonth());
+                    start=key==='prev'?Date.UTC(d.getUTCFullYear(),d.getUTCMonth()-1):month;
+                    finish=key==='prev'?month-dayMs:end;
+                } else {
+                    start=key==='all'?first:end-(Number(key)-1)*dayMs;
+                    finish=end;
+                }
+            }
+            windowPreset=key;
+            windowStart=start;
+            windowEnd=finish;
+            const previous=selected;
+            selected=Math.max(start,Math.min(finish,selected));
+            period=days.slice((start-first)/dayMs,(finish-first)/dayMs+1);
+            periodPeaks=projectProfile(period).peaks;
+            const dated=explicit && (key==='month'||key==='prev'||key==='custom');
+            toggle('range',dated?'custom':key);
+            const control=get('[data-dates]');
+            const range=get('[data-range="'+key+'"]');
+            const bounds=shortDate.format(start)+' – '+shortDate.format(finish);
+            text(control,range&&!dated ? range.textContent : bounds);
+            control.title=bounds;
+            control.setAttribute('aria-pressed',String(['prev','month','custom'].includes(key)));
+            refresh();
+            if (!whole && selected!==previous) showWindowNotice(copy('calendarClamped')+' '+fullDate.format(selected));
+        }
+
+        function shiftedWindow(stamp) {
+            if (windowPreset==='month'||windowPreset==='prev') {
+                const day=new Date(stamp);
+                const start=Date.UTC(day.getUTCFullYear(),day.getUTCMonth());
+                const finish=Date.UTC(day.getUTCFullYear(),day.getUTCMonth()+1)-dayMs;
+                return [Math.max(first,start),Math.min(end,finish)];
+            }
+            const duration=windowEnd-windowStart;
+            return stamp<windowStart ? [stamp,stamp+duration] : [stamp-duration,stamp];
+        }
+
+        function selectDay(value,manual=true,move=false) {
+            if (manual) stop();
+            const stamp=Math.max(first,Math.min(end,value));
+            const outside=stamp<windowStart || stamp>windowEnd;
+            if (outside && !move && ['month','prev','custom'].includes(windowPreset)) {
+                showWindowRequest(stamp);
+                return false;
+            }
+            selected=stamp;
+            whole=false;
+            if (outside) {
+                setPreset(windowPreset,...shiftedWindow(stamp));
+                showWindowNotice(copy('calendarMoved')+' '+shortDate.format(windowStart)+' – '+shortDate.format(windowEnd));
+            } else paint();
+            return true;
+        }
+
+        const speed=get('[data-speed]');
+        const rates=[1,2,.5];
+        let rateIndex=0;
+        function playbackDuration() {
+            return 1550/rates[rateIndex];
+        }
+        function showRate() {
+            const value=number.format(rates[rateIndex])+'×';
+            const label=copy('timelineSpeed')+' · '+value;
+            text(speed,value);
+            speed.setAttribute('aria-label',label);
+            speed.title=label;
+        }
+        function setPlaying(playing) {
+            play.setAttribute('aria-label',copy(playing?'timelinePause':'timelinePlay'));
+            play.title=play.getAttribute('aria-label');
+            play.setAttribute('aria-pressed',String(playing));
+            get('[data-play] path').setAttribute('d',playing?'M6 5H10V19H6ZM14 5H18V19H14Z':'M8 5L19 12 8 19Z');
+        }
+        function pausePlayback() {
+            if (!playback) return;
+            cancelAnimationFrame(playback.frame);
+            playback.frame=null;
+            setPlaying(false);
+        }
+        function stop() {
+            if (!playback) return;
+            pausePlayback();
+            const {primed}=playback;
+            playback=null;
+            dialog.classList.remove('is-playing');
+            if (primed && brain) loadScene(projection);
+            positionCursor(xAt((selected-windowStart)/dayMs));
+        }
+        function playFrame(now) {
+            if (!visible()) return stop();
+            const clock=playback;
+            const last=period.length-1;
+            const frame=playbackPosition(clock.cursor,now-clock.at,playbackDuration(),last);
+            clock.at=now;
+            clock.cursor=frame.cursor;
+            if (frame.segment!==clock.segment || (!clock.primed && brain && motion() && ['brain','tools'].includes(view))) {
+                clock.segment=frame.segment;
+                if (clock.primed) brain?.seek(1);
+                prepareSegment(frame.segment);
+            }
+            // Only visuals travel between days. Missing rows remain gaps, measured zeros remain zeros.
+            if (selected!==period[frame.sample].stamp) selectDay(period[frame.sample].stamp,false);
+            if (frame.cursor>=last) return stop();
+            if (clock.primed) brain?.seek(frame.phase);
+            if (motion()) positionCursor(xAt(frame.cursor));
+            clock.frame=requestAnimationFrame(playFrame);
+        }
+        showRate();
+        setPlaying(false);
+        speed.addEventListener('click',()=>{
+            rateIndex=(rateIndex+1)%rates.length;
+            showRate();
+        });
+        play.addEventListener('click',()=>{
+            if (playback?.frame!=null) {
+                if (playback.primed) brain?.seek(playback.cursor-playback.segment,true);
+                return pausePlayback();
+            }
+            if (!visible() || windowEnd<=windowStart) return;
+            if (!playback) {
+                cancelAnimationFrame(animateFrame);
+                cancelAnimationFrame(cursorFrame);
+                const start=whole || selected>=windowEnd ? 0 : (selected-windowStart)/dayMs;
+                playback={cursor:start,segment:-1,primed:false};
+                dialog.classList.add('is-playing');
+                if (whole || selected!==period[start].stamp) selectDay(period[start].stamp,false);
+                else positionCursor(xAt(start));
+            }
+            playback.at=performance.now();
+            setPlaying(true);
+            playback.frame=requestAnimationFrame(playFrame);
+        });
+
+        bind('last-active',()=>{
+            if (lastActive == null || !selectDay(lastActive)) return;
+            (chart ? get('.usage-nav [data-return]') : get('[data-panel="year"]')).focus({preventScroll:true});
+        });
+        bind('peak',()=>{
+            if (peakDay===null) return;
+            selectDay(peakDay);
+            if (view!=='tools' && (view!=='brain' || chart)) panel('brain',true);
+        });
+        bind('day-step',dir => view==='year' ? previewCalendar((calendarPreview ?? selected)+Number(dir)*dayMs,true) : selectDay(whole ? (dir==='1'?windowStart:windowEnd) : selected+Number(dir)*dayMs));
+        bind('entire',()=>{ stop(); closeDates(); whole=!whole; paint(); });
+        bind('range',setPreset);
+        bind('dates',()=>{
+            if (!custom.hidden) return closeDates();
+            stop();
+            custom.hidden=false;
+            get('[data-dates]').setAttribute('aria-expanded','true');
+            get('[data-range-error]').hidden=true;
+            for (const field of custom.querySelectorAll('input')) {
+                field.min=iso(first);
+                field.max=iso(end);
+                field.value=iso(field.name==='from'?windowStart:windowEnd);
+            }
+            // Focusing a date field here opens the native calendar immediately in iOS.
+            (custom.querySelector('[data-range][aria-pressed="true"]') ?? get('[data-entire]')).focus({preventScroll:true});
+        });
+        bind('cancel',closeDates);
+        custom.addEventListener('submit',event=>{
+            event.preventDefault();
+            const start=epoch(custom.elements.from.value), finish=epoch(custom.elements.to.value);
+            if (!(start>=first && start<=finish && finish<=end)) {
+                get('[data-range-error]').hidden=false;
+                return;
+            }
+            setPreset('custom',start,finish);
+        });
+        const info=get('[data-info]');
+        let pinned=false;
+        function showInfo(open) {
+            get('[data-combined-note]').hidden=!open;
+            info.setAttribute('aria-expanded',String(open));
+            if (!open) pinned=false;
+        }
+        if (info && data.source==='all') {
+            const wrapper=info.parentElement;
+            listen(wrapper,'pointerenter',event=>{ if (event.pointerType==='mouse') showInfo(true); });
+            listen(wrapper,'pointerleave',()=>{ if (!pinned && !info.matches(':focus-visible')) showInfo(false); });
+            listen(info,'focus',()=>showInfo(true));
+            listen(info,'blur',()=>showInfo(false));
+            listen(info,'click',()=>{ pinned=!pinned; showInfo(pinned); });
+            listen(dialog,'pointerdown',event=>{
+                if (!wrapper.contains(event.target) && info.getAttribute('aria-expanded')==='true') showInfo(false);
+            });
+        }
+        function backStep(event={preventDefault(){}}) {
+            if (info?.getAttribute('aria-expanded')==='true') {
+                event.preventDefault();
+                showInfo(false);
+                return;
+            }
+            if (!handoff.hidden) {
+                event.preventDefault();
+                cancelHandoff();
+                return;
+            }
+            if (requestDay!==null) {
+                event.preventDefault();
+                clearWindowRequest(true);
+                return;
+            }
+            if (custom.hidden) {
+                if ((view==='details' && detailArmed && clearDetailPreview(true)) || (view==='brain' && !chart && returnToDetailRoute())) {
+                    event.preventDefault();
+                    return;
+                }
+                if (view!=='brain'||chart) { event.preventDefault(); panel('brain'); }
+                else if (zoomLevel>0) { event.preventDefault(); zoom(-1); }
+                else if (standalone) event.preventDefault();
+                return;
+            }
+            event.preventDefault();
+            closeDates();
+            get('[data-dates]').focus();
+        }
+        // Some browsers make a repeated native cancel non-cancelable. Route Escape once.
+        listen(dialog,'keydown',event=>{
+            if (event.key==='Escape' && !event.defaultPrevented && event.target.type!=='date') {
+                if (event.repeat) event.preventDefault();
+                else backStep(event);
+            }
+        });
+        listen(dialog,'cancel',backStep);
+        listen(dialog,'pointerdown',event=>{
+            if (!custom.hidden && !event.target.closest('[data-custom],[data-dates]')) closeDates();
+        });
+        let fineDrag=null;
+        function scrubTo(i) {
+            stop();
+            cancelAnimationFrame(animateFrame);
+            const stamp=windowStart+i*dayMs;
+            if (stamp!==selected || whole) animateFrame=requestAnimationFrame(()=>selectDay(stamp));
+        }
+        scrubber.addEventListener('pointerdown',event=>{
+            if (!event.isPrimary || event.button!==0) return;
+            cursorMoving=true;
+            if (period.length<=62) return;
+            event.preventDefault();
+            scrubber.focus({preventScroll:true});
+            scrubber.setPointerCapture(event.pointerId);
+            const box=scrubber.getBoundingClientRect();
+            const last=period.length-1, at=(selected-windowStart)/dayMs;
+            const relative=(event.clientX-box.left)/Math.max(1,box.width)*last;
+            // Keep a drag from the selected dot aligned with the actual day.
+            const cursor=Math.abs(relative-at)/last*box.width<8 ? at : Math.round(relative);
+            fineDrag={id:event.pointerId,x:event.clientX,at:event.timeStamp,cursor,last,base:last/Math.max(1,box.width)};
+            scrubTo(Math.max(0,Math.min(last,cursor)));
+        });
+        scrubber.addEventListener('pointermove',event=>{
+            if (!fineDrag || event.pointerId!==fineDrag.id) return;
+            const dx=event.clientX-fineDrag.x;
+            const pace=Math.abs(dx)/Math.max(8,event.timeStamp-fineDrag.at);
+            // Slow motion magnifies the portion near the cursor, while a swipe
+            // retains the ordinary scale for navigating through long periods.
+            const fine=pace<.48;
+            const gain=fine ? Math.min(fineDrag.base,.19) : fineDrag.base;
+            fineScale.hidden=!fine || trendMode;
+            fineDrag.x=event.clientX;
+            fineDrag.at=event.timeStamp;
+            fineDrag.cursor=Math.max(0,Math.min(fineDrag.last,fineDrag.cursor+dx*gain));
+            scrubTo(Math.round(fineDrag.cursor));
+        });
+        for (const event of ['pointerup','pointercancel','lostpointercapture']) {
+            scrubber.addEventListener(event,()=>{
+                cursorMoving=false;
+                fineScale.hidden=true;
+                fineDrag=null;
+            });
+        }
+        scrubber.addEventListener('input',()=>scrubTo(Number(scrubber.value)));
+        bind('panel',name=>view===name ? backStep() : panel(name));
+        bind('return',()=>backStep());
+        if (standalone) {
+            listen(get('.usage-close'),'click',()=>{
+                closeDates();
+                resetDetailRoute();
+                panel('brain',true);
+            });
+            bind('model-summary',()=>showChart(1));
+        }
+        bind('expand',value=>showChart(Number(value)));
+        const layers=hasRoles ? [0,3,1,2] : [0,1,2];
+        bind('layer-step',direction=>{
+            const i=layers.indexOf(layer);
+            showChart(layers[(i+Number(direction)+layers.length)%layers.length]);
+        });
+        bind('clear',()=>{
+            stop();
+            keepPivot=false;
+            filters.fill(null);
+            zoomLevel=0;
+            parentLayer=null;
+            if (!chart) layer=stacked ? 1 : 0;
+            if (view!=='year') brain?.reset();
+            filterTrigger.focus({preventScroll:true});
+            get('[data-table]').scrollTop=0;
+            refresh();
+        });
+        bind('spin',()=>{
+            stop();
+            paused=!paused;
+            markMotion();
+            paint();
+        });
+        function markMotion() {
+            const el=get('[data-spin]');
+            el.hidden=reduced.matches || space.classList.contains('is-fallback');
+            el.querySelector('path:last-child').setAttribute('d',paused?'M10 9v6l5-3z':'M11 10v4m3-4v4');
+            el.setAttribute('aria-label',copy(paused?'showMotion':'stopMotion'));
+            el.title=el.getAttribute('aria-label');
+            el.setAttribute('aria-pressed',String(!paused));
+            dialog.classList.toggle('usage-static',!motion());
+        }
+        function setDepth(mode) {
+            depth=mode==='depth';
+            toggle('calendar-mode',mode);
+            transition(scene,depth);
+            transition(get('[data-calendar-frame]'),!depth);
+            get('[data-reset-view]').hidden=!depth;
+            text(get('[data-year-hint]'),copy(depth?'rotate':'calendarNote'));
+            if (period) paint();
+        }
+        bind('calendar-mode',setDepth);
+        calendarPane.addEventListener('keydown',event=>{
+            if (!event.target.closest('[data-calendar],[data-scene]') || requestDay!==null) return;
+            const from=depth ? calendarPreview ?? selected : epoch(event.target.value);
+            if (depth && (event.key==='Enter'||event.key===' ')) {
+                event.preventDefault();
+                chooseCalendarDay(from);
+                return;
+            }
+            const daysByKey={ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1};
+            const delta=daysByKey[event.key];
+            if (!delta && event.key!=='Home' && event.key!=='End') return;
+            event.preventDefault();
+            const next=event.key==='Home' ? first : event.key==='End' ? end : from+delta*dayMs;
+            previewCalendar(next,true);
+            if (!depth) focusCalendarPreview();
+        });
+        bind('metric',key=>{
+            stop();
+            setGraph(true);
+            selectMetric(key);
+        });
+        bind('series',()=>{
+            setGraph(true);
+            series=series==='daily'?'rolling':'daily';
+            drawTrend();
+            updateCursor();
+        });
+        function resync() {
+            stop();
+            markMotion();
+            if (visible()) paint();
+            else {
+                stop();
+                brain?.run(false);
+            }
+        }
+        listen(document,'visibilitychange',resync);
+        listen(reduced,'change',resync);
+        listen(matchMedia('(prefers-color-scheme: dark)'),'change',resync);
+        const theme=new MutationObserver(resync);
+        theme.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme-mode']});
+        listen(get('[data-cortex]'),'webglcontextlost',event=>{
+            event.preventDefault();
+            renderer=null;
+            brain?.run(false);
+            dialog.classList.remove('has-year-mesh','is-year-return');
+            cortex.inert=false;
+            space.classList.add('is-fallback');
+            get('[data-fallback]').hidden=false;
+            brain=null;
+            stop();
+            markMotion();
+            paint();
+        });
+        if (brain) {
+            brain.rebind(weekday);
+            brain.onPose(followPose,channelState);
+        }
+        const saved=!currentLink && sourceViews.get(data.source);
+        const resume=saved && saved.end===end && saved.filters.length===filters.length;
+        if (resume) {
+            ({selected,whole,metric,series,layer,zoomLevel,parentLayer,rateIndex,trendUnit}=saved);
+            filters.splice(0,filters.length,...saved.filters);
+            setGraph(saved.trendMode);
+            showRate();
+        }
+        toggle('metric',metric);
+        setDepth('depth');
+        markMotion();
+        if (resume) setPreset(saved.windowPreset,saved.windowStart,saved.windowEnd);
+        else setPreset(stacked || selected<end-29*dayMs?'all':'30');
+
+        const shareResult = get('[data-share-result]');
+        let shareTimer;
+        function hideHandoff(restore=false) {
+            handoff.hidden=true;
+            delete handoff.dataset.expired;
+            get('.usage-deck').inert=false;
+            get('.usage-masthead').inert=false;
+            if (restore) (share.disabled ? get('[data-panel="year"]') : share).focus({preventScroll:true});
+        }
+        function showHandoff(expired) {
+            stop();
+            closeDates();
+            handoff.toggleAttribute('data-expired',!!expired);
+            clearTimeout(shareTimer);
+            shareResult.textContent='';
+            const validDate=expired && Number.isFinite(epoch(expired)) && iso(epoch(expired))===expired;
+            text(get('[data-shared-date]'),validDate ? fullDate.format(epoch(expired)) : expired || fullDate.format(selected));
+            text(get('[data-share-note]'),copy(expired?'outdatedDay':'shareExplain'));
+            text(get('[data-share-confirm]'),expired ? copy('showRecent')+' · '+shortDate.format(end) : copy('copyDay'));
+            text(get('[data-share-cancel]'),get(expired?'.usage-close':'[data-cancel]').getAttribute('aria-label') || get('[data-cancel]').textContent);
+            handoff.hidden=false;
+            get('.usage-deck').inert=true;
+            get('.usage-masthead').inert=true;
+            get('[data-share-confirm]').focus({preventScroll:true});
+        }
+        share.addEventListener('click',()=>{ if (!whole) showHandoff(null); });
+        function cancelHandoff() {
+            if (!handoff.hasAttribute('data-expired')) return hideHandoff(true);
+            if (!standalone) return dialog.close();
+            window.history.replaceState(window.history.state,'',location.pathname+location.search);
+            hideHandoff(true);
+            if (chart || view!=='brain') panel('brain',true);
+        }
+        bind('share-cancel',cancelHandoff);
+        get('[data-share-confirm]').addEventListener('click',async () => {
+            const expired=handoff.hasAttribute('data-expired');
+            hideHandoff(true);
+            if (expired) {
+                window.history.replaceState(window.history.state,'','#codex-usage-'+iso(end));
+                openSharedDay(end);
+                get('[data-panel="year"]').focus({preventScroll:true});
+                return;
+            }
+            if (whole) return;
+            const url = new URL(locale === 'en' ? '/en' : '/nl', location.origin);
+            url.hash = 'codex-usage-' + iso(selected);
+            try {
+                await navigator.clipboard.writeText(standalone ? iso(selected) : url.href);
+                shareResult.textContent=copy('copied');
+            } catch {
+                shareResult.textContent=copy('copyError');
+            }
+            clearTimeout(shareTimer);
+            shareTimer = setTimeout(() => { shareResult.textContent=''; }, 2500);
+        });
+
+        function open(link=null) {
+            if (!dialog.open) dialog.showModal();
+            if (chart || view!=='brain') panel('brain',true);
+            else paint();
+            if (link?.[1] && link[1]!==iso(selected)) showHandoff(link[1]);
+        }
+        listen(opener,'click',()=>open());
+        const command = get('[data-command]');
+        command?.querySelector('button').addEventListener('click',async () => {
+            const code = command.querySelector('code');
+            const status = command.querySelector('[role=status]');
+            try {
+                await navigator.clipboard.writeText(code.textContent.trim());
+                status.textContent = command.dataset.success;
+            } catch {
+                const range = document.createRange();
+                range.selectNodeContents(code);
+                const selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
+                status.textContent = copy('copyError');
+            }
+        });
+        // A shared day always opens unfiltered, even from a second link in this document.
+        function openSharedDay(day) {
+            stop();
+            closeDates();
+            hideHandoff();
+            resetDetailRoute();
+            chartOrigin=null;
+            whole=false;
+            cancelAnimationFrame(animateFrame);
+            keepPivot=false;
+            filters.fill(null);
+            reference=null;
+            parentLayer=null;
+            zoomLevel=0;
+            layer=0;
+            metric='tokens';
+            trendUnit=null;
+            series='daily';
+            toggle('metric',metric);
+            setGraph(true);
+            selected=day;
+            setPreset(selected<end-29*dayMs?'all':'30');
+            open();
+        }
+        listen(window,'hashchange',()=>{
+            const link=readLink();
+            if (!link) return;
+            const day=linkedDay(link);
+            if (link[1] && link[1]!==iso(day)) {
+                if (!dialog.open) dialog.showModal();
+                showHandoff(link[1]);
+                return;
+            }
+            openSharedDay(day);
+        });
+        listen(opener,'pointerenter',()=>{
+            if (loading || document.querySelector('[data-preload-brain]')) return;
+            const link=document.createElement('link');
+            link.rel='prefetch';
+            link.href=meshURL;
+            link.dataset.preloadBrain='';
+            document.head.append(link);
+        },{once:true});
+        listen(dialog,'close',()=>{
+            stop();
+            closeDates();
+            hideHandoff();
+            calendarPanel(view,'brain');
+            panelTrail.length=0;
+            resetDetailRoute();
+            clearTimeout(shareTimer);
+            shareResult.textContent='';
+            brain?.run(false);
+            cancelAnimationFrame(animateFrame);
+            cancelAnimationFrame(cursorFrame);
+
+        });
+        listen(dialog,'click',event=>{
+            if (event.target!==dialog) return;
+            const box=dialog.getBoundingClientRect();
+            if (event.clientX<box.left || event.clientX>box.right || event.clientY<box.top || event.clientY>box.bottom) dialog.close();
+        });
+        releaseView=()=>{
+            stop();
+            lifetime.abort();
+            theme.disconnect();
+            cancelAnimationFrame(layoutFrame);
+            cancelAnimationFrame(animateFrame);
+            cancelAnimationFrame(cursorFrame);
+            clearTimeout(noticeTimer);
+            clearTimeout(settleGraph);
+            clearTimeout(shareTimer);
+            brain?.onPose(null);
+            if (data.source) sourceViews.set(data.source,{
+                end,selected,whole,windowStart,windowEnd,windowPreset,trendMode,trendUnit,metric,series,
+                filters:[...filters],layer,zoomLevel:Math.min(2,zoomLevel),parentLayer,rateIndex
+            });
+            return {brain,paused};
+        };
+        root.hidden=false;
+        if (standalone) document.querySelector('[data-status]').hidden = true;
+        if (currentLink || standalone) open(currentLink);
+        return true;
+    }
+
+    function unavailable(selector) {
+        if (!standalone) return;
+        const status = document.querySelector('[data-status]');
+        status.hidden = false;
+        status.querySelector('[data-pending]').hidden = true;
+        status.querySelector(selector).hidden = false;
+        root.hidden = true;
+    }
+
+    const template=standalone ? dialog.cloneNode(true) : null;
+    // Fast scans render immediately. For slower scans move the actual canvas
+    // out of the closed dialog until its data arrives, then carry it back.
+    function startAssembly() {
+        const status=document.querySelector('[data-status]');
+        const stage=status.querySelector('[data-assembly]');
+        if (!stage) return;
+        const surface=get('[data-cortex]'), region=get('[data-brain-hit]');
+        let done=false, finish;
+        const timer=setTimeout(()=>{
+            stage.append(surface);
+            renderer=brainRenderer(surface,0,region).catch(()=>null);
+            renderer.then(brain=>{
+                if (done) return;
+                if (brain) finish=brain.beginAssembly(status);
+                else stage.hidden=true;
+            });
+        },135);
+        return success=>{
+            if (done) return;
+            done=true;
+            clearTimeout(timer);
+            finish?.(success);
+            if (surface.parentElement===stage) dialog.prepend(surface);
+        };
+    }
+    const finishAssembly=standalone ? startAssembly() : null;
+    const sourceViews=new Map();
+    let switching, activeSource, sourceSearch=location.search;
+    async function switchSource(link,fromHistory=false) {
+        const id=new URL(link.href).searchParams.get('source') || 'all';
+        if (!/^(codex|claude|ollama|all)$/.test(id)) return;
+        switching?.abort();
+        if (id===activeSource) return;
+        switching=new AbortController();
+        const {signal}=switching;
+        link.setAttribute?.('aria-busy','true');
+        try {
+            const response=await fetch('usage-'+id+'.json?current',{credentials:'omit',cache:'no-store',redirect:'error',signal});
+            if (!response.ok) throw new Error();
+            const data=await response.json();
+            if (signal.aborted || !dialog.open) return;
+            if (data?.source!==id) throw new Error();
+            const retained=releaseView();
+            const hitPlane=get('[data-brain-hit]');
+            const shell=template.cloneNode(true);
+            shell.querySelector('[data-brain-hit]').replaceWith(hitPlane);
+            shell.querySelector('[data-cortex]').remove();
+            dialog.className=template.className;
+            // Leave the live WebGL canvas attached while changing source controls.
+            for (const child of [...dialog.childNodes]) if (child!==get('[data-cortex]')) child.remove();
+            dialog.append(...shell.childNodes);
+            delete root.dataset.split;
+            root.querySelector('[data-total="hours"]').parentElement.hidden=false;
+            if (!fromHistory) history.pushState(null,'',link.href);
+            sourceSearch=location.search;
+            activeSource=id;
+            root.dispatchEvent(new CustomEvent('usage-source',{detail:data}));
+            if (!render(data,retained)) throw new Error();
+            if (!reduced.matches && !retained.paused) {
+                for (const node of all('.usage-orbit,[data-wires],.usage-transport,.usage-context'))
+                    node.animate([{opacity:0},{opacity:1}],{duration:480,easing:'ease-out'});
+            }
+            get('[data-panel="filters"]').focus({preventScroll:true});
+        } catch {
+            // A stale local snapshot may have been replaced by a rescan in a second tab.
+            if (!signal.aborted) location.replace(link.href);
+        } finally {
+            link.removeAttribute?.('aria-busy');
+            if (switching?.signal===signal) switching=null;
+        }
+    }
+    if (standalone && root.dataset.source) window.addEventListener('popstate',()=>{
+        if (activeSource && (switching || sourceSearch!==location.search)) {
+            sourceSearch=location.search;
+            switchSource(location,true);
+        }
+    });
+    if (standalone) root.addEventListener('click',event=>{
+        const link=event.target.closest('[data-sources] a');
+        if (!link || event.button!==0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        switchSource(link);
+    });
+    fetch(root.dataset.source || 'usage.json', {
+        cache:'no-store',
+        credentials:'omit', referrerPolicy:'no-referrer', redirect:'error',
+        signal:standalone ? undefined : AbortSignal.timeout(6000)
+    }).then(response => {
+        if (!response.ok) throw new Error('Usage unavailable');
+        return response.json();
+    }).then(data => {
+        finishAssembly?.(!!data);
+        activeSource=data?.source;
+        if (standalone && data?.source) root.dispatchEvent(new CustomEvent('usage-source',{detail:data}));
+        if (!render(data)) unavailable(data === null ? '[data-empty]' : '[data-failed]');
+    }).catch(() => {
+        finishAssembly?.(false);
+        unavailable('[data-failed]');
+    });
+})();
