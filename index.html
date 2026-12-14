@@ -18,7 +18,7 @@
 </head>
 <body>
 <main data-status aria-labelledby="usage-loading-title">
-    <h1 id="usage-loading-title"><img src="mark.svg" alt=""><span>TokenCortex · Demo</span></h1>
+    <h1 id="usage-loading-title"><span>TokenCortex · Demo</span></h1>
     <div data-pending>
         <div data-assembly role="group" aria-label="Rotate the loading brain by dragging or using the arrow keys. Home resets the view."></div>
         <div class="assembly-report">
@@ -44,7 +44,7 @@
     <dialog aria-labelledby="usage-title">
         <canvas data-cortex aria-hidden="true"></canvas>
         <header class="usage-masthead">
-            <div><h2 id="usage-title" tabindex="-1" autofocus><img src="mark.svg" alt=""><span>TokenCortex · Demo</span></h2>
+            <div><h2 id="usage-title" tabindex="-1" autofocus><span>TokenCortex · Demo</span></h2>
                 <button data-panel="lens" aria-label="View and compare">
                     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m2 6 8-4 8 4-8 4zM2 10l8 4 8-4M2 14l8 4 8-4"/></svg>
                     <span data-location></span><i aria-hidden="true"></i>
@@ -126,7 +126,7 @@
                         <div class="usage-canvas-tools">
                             <button data-zoom="-1" aria-label="Zoom out">−</button>
                             <button data-zoom="1" aria-label="Explore">+</button>
-                            <button data-spin><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7.2 7.2 0 0 1 13-3l1 2m0-5v5h-5M4 14l2 3a7.2 7.2 0 0 0 13-3M4 19v-5h5"/><path/></svg></button>
+                            <button data-cluster="projects" aria-label="Grouped by Projects · Switch to Models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l-4-4M20 16H4l4 4"/></svg><span>Projects</span></button>
                         </div>
                         <span data-tool-marker hidden aria-hidden="true"></span>
                         <p id="usage-tap"><span>Tap to focus · drag to rotate</span></p>
@@ -151,6 +151,36 @@
                         <strong data-caption></strong>
                         <button type="button" data-lens-jump aria-controls="usage-lens-compare" hidden>Compare ↓</button>
                     </div>
+                    <section class="usage-report" data-pane="project" aria-labelledby="usage-report-title" tabindex="0" hidden>
+                        <header>
+                            <h2 id="usage-report-title"></h2>
+                            <button type="button" data-project-brain>Focus in brain ↗</button>
+                        </header>
+                        <div class="usage-report-context">
+                            <span data-report-scope></span>
+                            <button type="button" data-report-period></button>
+                        </div>
+                        <dl>
+                            <div><dt>Tokens</dt><dd data-project-metric="tokens"></dd></div>
+                            <div><dt>Agent hours</dt><dd data-project-metric="hours"></dd></div>
+                            <div><dt>Tasks</dt><dd data-project-metric="turns"></dd></div>
+                        </dl>
+                        <p data-report-note hidden></p>
+                        <div data-report-effort hidden></div>
+                        <section data-report-links>
+                            <div class="usage-report-heading"><h3>Models</h3><span>Tokens</span><span>Hours</span><span>Tasks</span></div>
+                            <div data-project-models></div>
+                        </section>
+                        <section>
+                            <div class="usage-report-heading"><h3>Agent roles</h3><span>Tokens</span><span>Hours</span><span>Tasks</span></div>
+                            <div data-project-roles></div>
+                        </section>
+                        <section>
+                            <h3>Token mix</h3>
+                            <div data-report-mix></div>
+                        </section>
+                        <p data-report-cost hidden></p>
+                    </section>
                     <div data-pane="lens" class="usage-lens" hidden>
                         <div id="usage-lens-views" role="group" aria-label="Views" tabindex="-1">
                             <div class="usage-modes">
@@ -162,6 +192,7 @@
                                 <button data-mode="efficiency"><span><span>Tokens per task</span></span><strong></strong></button>
                             </div>
                             <p data-mode-caption></p>
+                            <button type="button" class="usage-arc-option" data-codex-hours aria-pressed="false" hidden>Codex hours on timeline</button>
                             <button type="button" class="usage-arc-option" data-graph aria-pressed="false"><span>Timeline arc</span></button>
                         </div>
                         <section id="usage-lens-compare" aria-labelledby="usage-lens-compare-title">
@@ -473,10 +504,7 @@
                 </div>
                 <div class="usage-ticks"><output data-read-trend></output></div>
                 <div class="usage-track">
-                    <div class="usage-runner">
-                        <button data-play aria-label="Play measured days"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L19 12 8 19Z"/></svg></button>
-                        <button data-speed type="button" aria-label="Playback speed"></button>
-                    </div>
+                    <button data-play type="button" aria-label="Play measured days"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L19 12 8 19Z"/></svg></button>
                     <div class="usage-trend" data-trend>
                         <div class="usage-trend-y" data-y-labels aria-hidden="true"></div>
                         <div class="usage-trend-body">
@@ -503,11 +531,7 @@
                         </div>
                         <div class="usage-trend-dates" data-x-labels aria-hidden="true"></div>
                     </div>
-                    <button type="button" data-trend-unit hidden>
-                        <span data-trend-unit-name></span>
-                        <small data-trend-scope hidden>All projects</small>
-                        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7h13m-4-4 4 4-4 4M17 13H4m4-4-4 4 4 4"/></svg>
-                    </button>
+                    <button data-speed type="button" aria-label="Playback speed"></button>
                 </div>
                 <div class="tool-metrics" data-tool-metrics hidden>
                     <output><strong data-tool-calls></strong><span>Calls</span></output>
@@ -739,8 +763,6 @@
                             <span data-copy="calendarNote"><span>Each column is a week. Choose a day to see the breakdown.</span></span>
                             <span data-copy="rotate"><span>Drag to rotate and tilt. Tap a column for the daily value.</span></span>
                             <span data-copy="measured"><span>Days recorded</span></span>
-                            <span data-copy="showMotion"><span>Resume motion</span></span>
-                            <span data-copy="stopMotion"><span>Pause motion</span></span>
                             <span data-copy="tokens"><span>Tokens</span></span>
                             <span data-copy="networkTip"><span>Select a node or row to trace the flow.</span></span>
                     </div>
