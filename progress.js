@@ -36,6 +36,7 @@ if (!hostedDemo) {
     async function readProgress() {
         if (!visible()) return stop();
         request = new AbortController();
+        const timeout=setTimeout(()=>request?.abort(),5000);
         try {
             const response = await fetch('progress.json', {
                 cache:'no-store', credentials:'omit', redirect:'error', signal:request.signal
@@ -48,6 +49,7 @@ if (!hostedDemo) {
             }
         } catch { /* Progress is advisory. The usage request owns the error state. */ }
         finally {
+            clearTimeout(timeout);
             request = null;
             if (visible()) timer = setTimeout(readProgress, 650);
             else stop();
@@ -97,13 +99,15 @@ root.addEventListener('usage-source', ({detail:data}) => {
         const nav = get('[data-sources]');
         nav.replaceChildren();
         nav.style.setProperty('--sources',choices.length);
-        for (const {id,tokens} of choices) {
+        for (const {id,tokens,status} of choices) {
             const active = id === data.source;
             const item = document.createElement(active || tokens === null ? 'span' : 'a');
             if (active) item.setAttribute('aria-current','page');
             else if (tokens !== null) item.href = '?source=' + id;
             const amount = document.createElement('small');
-            amount.textContent = tokens === null ? 'No data' : compact.format(tokens) + ' tokens';
+            const states={not_found:'Not found',empty:'No activity',error:'Read error',partial:'Partial'};
+            amount.textContent = tokens === null ? states[status] ?? 'No data' :
+                compact.format(tokens) + ' tokens'+(status==='partial'?' · partial':'');
             item.append(sources[id], amount);
             nav.append(item);
         }

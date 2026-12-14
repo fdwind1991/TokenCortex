@@ -1,6 +1,7 @@
 // Standard USD per million short-context tokens, 30 min cache writes.
 // OpenAI model pages, 2026-12-13. Missing rates are deliberately excluded.
 (() => {
+    window.codexPricingMetadata = Object.freeze({checkedAt:'2026-12-13', currency:'USD', label:'Short-context API equivalent'});
     const rates = {
         // Fresh input, cache read, output (including reasoning), cache write.
         'gpt-6.3-astra': [8, .40, 40, 10],
