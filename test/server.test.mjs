@@ -39,6 +39,13 @@ test('both local entry points declare the dark palette before loading styles', a
         t.after(app.close);
         const html = await (await fetch(app.url)).text();
         const head = html.split('<link rel="stylesheet"')[0];
+        assert.equal(head.includes('data-hosted-demo'), demo);
+        assert.equal(html.includes('Loading the demo'), demo);
+        assert.equal(html.includes('annual token total and mix reflect aggregate usage'), demo);
+        assert.equal(html.includes('This view uses only local Codex sessions'), !demo);
+        assert.equal(html.includes('without --demo'), demo);
+        assert.equal(html.includes('A year of synthetic activity'), demo);
+        assert.equal(html.includes('Counting local files…'), !demo);
         assert.match(head, /<meta name="color-scheme" content="dark">/);
         assert.match(head, /<meta name="theme-color" content="#050506">/);
         const css = await (await fetch(app.url + 'local.css')).text();

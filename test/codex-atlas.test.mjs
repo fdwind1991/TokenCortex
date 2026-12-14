@@ -148,3 +148,27 @@ test('the demo mesh grows each pair locally without crossing into another territ
         }
     }
 });
+
+test('sustained annual activity keeps most of the available line budget despite staggered peaks',()=>{
+    const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
+    const mesh=cortexMesh(positions);
+    const data=demoUsage();
+    const days=Object.values(data.days).map(day=>({
+        records:Object.entries(day.projects).flatMap(([project,models])=>Object.entries(models)
+            .map(([model,parts])=>({keys:[project,model],value:parts.reduce((s,n)=>s+n,0)}))),
+    }));
+    const history=projectProfile(days);
+    const records=days.flatMap(day=>day.records);
+    const whole=projectProfile([{records}]);
+    const plan=modelPlan(records,null,0,null,history.pairs,whole.pairPeaks);
+    const nodes=Array.from(whole.peaks,([key,value])=>({key,value}));
+    const budgetUnit=200000000;
+    const unit=mesh.projectUnit(history.weights,whole.peaks,budgetUnit,plan);
+    const layout=mesh.partition(nodes,data.tokens,unit,history.weights,plan);
+    assert.ok(layout.graph.size>data.tokens/budgetUnit*.7,'a crowded route suppressed the annual network');
+    assert.ok(layout.graph.size<=Math.ceil(data.tokens/unit));
+    for (const [project,models] of whole.pairPeaks) for (const [model,value] of models) {
+        const route=pair(layout,project,model);
+        assert.ok(route.size && route.size<=Math.round(value/unit)+1);
+    }
+});

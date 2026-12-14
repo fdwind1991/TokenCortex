@@ -193,3 +193,37 @@ test('reasoning detail stays inside its parent and each level uses its own verti
     }
     assert.deepEqual(tours[0],tours[1]);
 });
+
+test('a scarce effort colour can displace a stronger one to another measured contact', () => {
+    const subset = readings([['p01', 'mA', 4], ['p02', 'mA', 65]]);
+    const effortLevels = new Map([
+        ['p01', new Map([['high', 3], ['medium', 1]])],
+        ['p02', new Map([['high', 2], ['low', 20], ['ultra', 22], ['unknown', 21]])],
+    ]);
+    const efforts = new Map([['mA', effortLevels]]);
+    const baseline = scene(0, { subset });
+    const projects = scene(0, { subset, efforts });
+    const models = scene(1, { subset, efforts, rows: [...records].reverse() });
+    assertTranspose(projects, models);
+    assert.deepEqual(points(projects), points(baseline));
+    assert.deepEqual(edges(projects), edges(baseline));
+    assert.equal(pair(baseline, 'p01', 'mA').size, 1);
+    const allLevels = new Set();
+    for (const [project, route] of models.anchors.get('mA').routes) {
+        const used = new Set();
+        assert.deepEqual(route.efforts, projects.anchors.get(project).routes.get('mA').efforts);
+        for (const [level, part] of route.efforts) {
+            assert.equal(part.value, effortLevels.get(project).get(level));
+            assert.ok(part.active.size);
+            for (const id of part.active) {
+                assert.ok(route.active.has(id));
+                assert.ok(!used.has(id));
+                used.add(id);
+            }
+            allLevels.add(level);
+        }
+        assert.deepEqual(used, route.active);
+    }
+    assert.deepEqual(new Set(models.anchors.get('mA').routes.get('p01').efforts.keys()), new Set(['medium']));
+    assert.deepEqual(allLevels, new Set(['low', 'medium', 'high', 'ultra', 'unknown']));
+});
