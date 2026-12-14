@@ -645,6 +645,29 @@ test('pulse timing is independent of frame rate, other tips and cycle boundaries
 });
 
 
+test('successive charges visit new mapped tips even on a single busy route', () => {
+    const pulse=runInNewContext(existing('cortexPulse')+'\ncortexPulse');
+    const tour=[11,2,7,9,10,5,8,1,6];
+    for (const hz of [30,60]) {
+        const lane=pulse({tour,power:1},0);
+        const visits=[];
+        for (let frame=0;frame<=hz*16;frame++) {
+            lane.step(frame/hz);
+            if (lane.mix<1 || lane.id===visits.at(-1)?.id) continue;
+            visits.push({id:lane.id,time:frame/hz});
+        }
+        assert.ok(visits.length>=11);
+        assert.deepEqual(visits.slice(0,tour.length).map(v=>v.id),tour);
+        for (let i=1;i<visits.length;i++) {
+            assert.ok(visits[i].time-visits[i-1].time<1.6);
+        }
+        const next=pulse({tour:[11,10,9,8,7,6,5,2,1],power:.2},1,lane,16);
+        next.step(16);
+        assert.equal(next.id,lane.id);
+        assert.equal(next.clock,lane.clock);
+    }
+});
+
 test('fine packets drift apart and a new reading preserves the active pulse clock', () => {
     const pulse=runInNewContext(existing('cortexPulse')+'\ncortexPulse');
     const first=pulse({tour:[37,4,91],power:.23},0);

@@ -1018,29 +1018,37 @@
     // keeps successive journeys distinct without frame-dependent randomness.
     function cortexPulse({tour,power,pairs},index,previous,start=0) {
         const seed=(Math.imul(tour[0]+1,0x85ebca6b)>>>0)/4294967296;
-        const offset=previous?.offset ?? .13+.87*((.47+index*.618033989)%1);
+        const handoff=.19;
+        const offset=previous?.offset ?? handoff+(1-handoff)*((.47+index*.618033989)%1);
         const rate=(.183+.103*power)*(.84+.32*seed);
         const angle=seed*2*Math.PI;
         const origin=Math.sin(angle);
         const initial=previous?.travel ?? 0;
+        // A reweighted tour may have gained or lost points. Keep the current
+        // destination through its discharge if it still belongs to this lane.
+        const held=previous ? tour.indexOf(previous.id) : -1;
+        const shift=held<0 ? 0 : (held+tour.length-previous.turn%tour.length)%tour.length;
         return {
             pairs,offset,focus:previous?.focus ?? 1,
             step(seconds) {
                 // Integrate speed from the last layout handoff. A change of
                 // rank or volume must never rescale the entire time history.
                 const travel=this.travel=initial+(seconds-start)*rate;
-                const sway=Math.sin(angle+travel*2.39);
-                const position=offset+travel+.032*(sway-origin);
-                const turn=Math.floor(position), fraction=position-turn;
-                const i=turn%tour.length;
+                // Three complete charge / release cycles per slow modulation.
+                // A pulse owns one contact on both sides until it has drained.
+                const cycles=3*travel;
+                const sway=Math.sin(angle+cycles*2.39);
+                const position=offset+cycles+.032*(sway-origin);
+                const turn=this.turn=Math.floor(position), fraction=position-turn;
+                const i=(turn+shift)%tour.length;
                 if (this.id!==tour[i]) this.fronts=null;
                 this.id=tour[i];
                 this.previous=tour[(i+tour.length-1)%tour.length];
                 // Change only this tip after its discharge, with both ends
                 // physically attached throughout the crossfade.
-                const t=this.id===this.previous ? 1 : Math.min(1,fraction/.13);
-                this.mix=t*t*(3-2*t);
-                this.clock=(fraction-.13)/.87;
+                const t=this.id===this.previous ? 1 : Math.min(1,fraction/handoff);
+                this.mix=t*t*t*(10+t*(6*t-15));
+                this.clock=(fraction-handoff)/(1-handoff);
                 this.sway=sway;
             },
             packet(turns) {
@@ -1560,7 +1568,7 @@
                         const gain=lane.focus*force/Math.sqrt(1+.18*(route.length-1));
                         fronts.forEach((ids,index)=>{
                             const at=landing+sign*.214*index/Math.max(3,fronts.length-1);
-                            const strength=gain*waveLevel(lane.clock,at,.36)/(1+.14*index);
+                            const strength=gain*waveLevel(lane.clock,at,.54)/(1+.14*index);
                             if (strength>.004) for (const id of ids) fire(id,strength);
                         });
                     }
@@ -1650,8 +1658,8 @@
                             // an additive flash when two pulses happen to overlap.
                             let surge=0;
                             if (trunk) {
-                                for (const pulse of route) surge=Math.max(surge,pulse.focus*waveLevel(pulse.clock,at,.28));
-                            } else surge=focus*waveLevel(lane.clock,at,.28);
+                                for (const pulse of route) surge=Math.max(surge,pulse.focus*waveLevel(pulse.clock,at,.46));
+                            } else surge=focus*waveLevel(lane.clock,at,.46);
                             surge*=force;
                             const extent=taper*5.2+3;
                             const norm=extent/Math.max(.001,Math.hypot(vx,vy));
@@ -1668,7 +1676,9 @@
                                 routeStrip[a+6]=visibility*feather*opacity*alpha*(.2+.8*focus)*Math.min(1,immersion+.52*surge);
                                 routeStrip[a+7]=phase+sign*remaining;
                                 routeStrip[a+8]=taper;
-                                routeStrip[a+9]=packet*focus*detail*(.24+.76*power);
+                                // Keep carrier shimmer subordinate to the single
+                                // travelling crest, particularly on a busy branch.
+                                routeStrip[a+9]=packet*focus*detail*(.24+.76*power)*(trunk ? .52 : .18);
                                 routeStrip[a+10]=visibility*surge;
                                 written+=stride;
                                 if ((!j && side===-1) || (j===steps && side===1)) {
@@ -2692,6 +2702,17 @@
                 if (dim===1) {
                     rail.classList.toggle('many-models',ids.length>(compactScene.matches ? 3 : 7));
                     rail.classList.toggle('dense-models',ids.length>5);
+                    const summary=rail.querySelector('[data-model-summary]');
+                    if (summary) {
+                        summary.hidden=!compactScene.matches || ids.length<=5;
+                        if (!summary.hidden) {
+                            const key=focus || ids[0];
+                            const title=label(dim,key);
+                            text(summary,(key.startsWith('claude:') ? title.replace(/^claude-/i,'') : title)+'  ·  +'+(ids.length-1)+'  ↗');
+                            summary.setAttribute('aria-label','View all '+ids.length+' models · '+title);
+                            summary.style.color=hue(dim,key);
+                        }
+                    }
                 }
                 rail.style.setProperty('--n',Math.max(1,ids.length));
                 if (dim!==3) rail.firstElementChild.setAttribute('aria-label',rail.firstElementChild.textContent+' · '+totals.size);
@@ -2773,6 +2794,19 @@
                 if (!visible() || chart) return;
                 const box=space.getBoundingClientRect(), c=cortex.getBoundingClientRect();
                 const full=surface.getBoundingClientRect();
+                if (standalone && !compactScene.matches) {
+                    // Budget for one or two lines using the actual remaining height.
+                    const rail=rails[1], n=Number(rail.style.getPropertyValue('--n'));
+                    const row=rail.querySelector('.usage-nodes').clientHeight/n;
+                    rail.classList.toggle('inline-models',row<40 || innerHeight<576);
+                    const stride=Math.max(1,Math.ceil(16/Math.max(1,row)));
+                    if (stride>1 || rail.classList.contains('sampled-models')) {
+                        rail.classList.toggle('sampled-models',stride>1);
+                        for (const {el} of pins[1].values()) {
+                            el.classList.toggle('port-only',Number(el.style.getPropertyValue('--slot'))%stride!==0);
+                        }
+                    }
+                }
                 geometry={left:c.left-box.left,top:c.top-box.top,w:c.width,h:c.height,
                     dx:box.left-full.left,dy:box.top-full.top};
                 for (const edge of edges) {
@@ -3773,12 +3807,12 @@
         const filterTrigger=get('[data-panel="filters"]');
         function placeFilter() {
             const focused=document.activeElement===filterTrigger;
-            if (compactScene.matches) get('.usage-actions').prepend(filterTrigger);
+            if (standalone || compactScene.matches) get('.usage-actions').prepend(filterTrigger);
             else get('[data-clear]').before(filterTrigger);
             if (focused) filterTrigger.focus({preventScroll:true});
         }
         placeFilter();
-        listen(compactScene,'change',placeFilter);
+        if (!standalone) listen(compactScene,'change',placeFilter);
         const options=new Map();
         const pathOrder=[0,1,3,2].filter(dim=>dim<filters.length);
         const facetGrid=get('.usage-facets');
@@ -3946,6 +3980,7 @@
             comparison=filters[layer] ? aggregate(span,noOwn()) : filtered;
             const filterCount=filters.filter(Boolean).length;
             const hasFocus=filterCount>0;
+            if (standalone) get('.usage-close').hidden=view==='brain' && !chart;
             const badge=get('[data-filter-count]');
             badge.hidden=!hasFocus;
             text(badge,String(filterCount));
@@ -4458,6 +4493,12 @@
             peakDay=peak>0 ? period[values.indexOf(peak)].stamp : null;
             measured=period.filter((_,i)=>valid(values[i])).map(day=>day.stamp);
             get('[data-peak]').disabled=peakDay===null;
+            if (standalone) {
+                const amount=peakDay===null ? '' : format(peak,metric);
+                text(get('[data-peak-value]'),amount);
+                get('[data-peak]').setAttribute('aria-label',get('[data-peak] span').textContent+
+                    (amount ? ' · '+shortDate.format(peakDay)+' · '+amount+' '+metricName(metric) : ''));
+            }
             play.disabled=period.length<2;
             text(get('[data-token-days]'),measured.length+' / '+period.length+' '+copy('measured').toLowerCase());
         }
@@ -4677,11 +4718,33 @@
             }
             setPreset('custom',start,finish);
         });
+        const info=get('[data-info]');
+        let pinned=false;
+        function showInfo(open) {
+            get('[data-combined-note]').hidden=!open;
+            info.setAttribute('aria-expanded',String(open));
+            if (!open) pinned=false;
+        }
+        if (info && data.source==='all') {
+            const wrapper=info.parentElement;
+            listen(wrapper,'pointerenter',event=>{ if (event.pointerType==='mouse') showInfo(true); });
+            listen(wrapper,'pointerleave',()=>{ if (!pinned && !info.matches(':focus-visible')) showInfo(false); });
+            listen(info,'focus',()=>showInfo(true));
+            listen(info,'blur',()=>showInfo(false));
+            listen(info,'click',()=>{ pinned=!pinned; showInfo(pinned); });
+            listen(dialog,'pointerdown',event=>{
+                if (!wrapper.contains(event.target) && info.getAttribute('aria-expanded')==='true') showInfo(false);
+            });
+        }
         function backStep(event) {
+            if (info?.getAttribute('aria-expanded')==='true') {
+                event.preventDefault();
+                showInfo(false);
+                return;
+            }
             if (!handoff.hidden) {
                 event.preventDefault();
-                if (handoff.hasAttribute('data-expired')) dialog.close();
-                else hideHandoff(true);
+                cancelHandoff();
                 return;
             }
             if (requestDay!==null) {
@@ -4696,6 +4759,7 @@
                 }
                 if (view!=='brain'||chart) { event.preventDefault(); panel('brain'); }
                 else if (zoomLevel>0) { event.preventDefault(); zoom(-1); }
+                else if (standalone) event.preventDefault();
                 return;
             }
             event.preventDefault();
@@ -4759,6 +4823,14 @@
         scrubber.addEventListener('input',()=>scrubTo(Number(scrubber.value)));
         bind('panel',name=>panel(view===name?'brain':name));
         bind('return',()=>panel('brain'));
+        if (standalone) {
+            listen(get('.usage-close'),'click',()=>{
+                closeDates();
+                resetDetailRoute();
+                panel('brain',true);
+            });
+            bind('model-summary',()=>showChart(1));
+        }
         bind('expand',value=>showChart(Number(value)));
         const layers=hasRoles ? [0,3,1,2] : [0,1,2];
         bind('layer-step',direction=>{
@@ -4891,7 +4963,14 @@
             get('[data-share-confirm]').focus({preventScroll:true});
         }
         share.addEventListener('click',()=>{ if (!whole) showHandoff(null); });
-        bind('share-cancel',()=>handoff.hasAttribute('data-expired') ? dialog.close() : hideHandoff(true));
+        function cancelHandoff() {
+            if (!handoff.hasAttribute('data-expired')) return hideHandoff(true);
+            if (!standalone) return dialog.close();
+            window.history.replaceState(window.history.state,'',location.pathname+location.search);
+            hideHandoff(true);
+            if (chart || view!=='brain') panel('brain',true);
+        }
+        bind('share-cancel',cancelHandoff);
         get('[data-share-confirm]').addEventListener('click',async () => {
             const expired=handoff.hasAttribute('data-expired');
             hideHandoff(true);
@@ -5091,7 +5170,7 @@
                 for (const node of all('.usage-orbit,[data-wires],.usage-transport,.usage-context'))
                     node.animate([{opacity:0},{opacity:1}],{duration:480,easing:'ease-out'});
             }
-            get('[data-panel="lens"]').focus({preventScroll:true});
+            get('[data-panel="filters"]').focus({preventScroll:true});
         } catch {
             // A stale local snapshot may have been replaced by a rescan in a second tab.
             location.assign(link.href);

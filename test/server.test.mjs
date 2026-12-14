@@ -92,6 +92,19 @@ test('switching data sources reuses the loaded snapshot until explicit reload', 
     assert.deepEqual(await read('usage-claude.json?current'),{tokens:6});
 });
 
+test('the local app starts in All models and keeps its source picker inside Filters', async t => {
+    const app = await serve({loadSources: () => ({})});
+    t.after(app.close);
+    const html = await (await fetch(app.url)).text();
+    assert.match(html, /data-standalone data-source="usage-all\.json"/);
+    assert.equal((html.match(/<nav data-sources/g) ?? []).length, 1);
+    assert.match(html, /data-pane="filters"[^>]*>\s*<section data-source-picker[^>]*>\s*<h3[^>]*>Sources<\/h3>\s*<nav data-sources/);
+    assert.equal(await (await fetch(app.url+'usage-all.json')).json(), null);
+    const demo = await serve({demo:true,load:demoUsage});
+    t.after(demo.close);
+    assert.doesNotMatch(await (await fetch(demo.url)).text(), /data-source="usage-all\.json"/);
+});
+
 test('all-models view uses the current scan, distinct namespaces and local logo', async t => {
     const date='2026-03-19';
     const make=source=>({source,date,tokens:22,days:{[date]:{tokens:22,models:{common:[10,5,6,1,0,0]}}}});

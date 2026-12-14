@@ -15,7 +15,7 @@ This downloads the ready-to-run application from GitHub and opens a local URL in
 To pin the release, use
 
 ```sh
-npx -y github:fdwind1991/TokenCortex#v1.2.3
+npx -y github:fdwind1991/TokenCortex#v1.2.4
 ```
 
 To explore without scanning local activity, use
@@ -46,12 +46,16 @@ Directory flags restrict the scan to the supplied stores. To add another provide
 npx -y github:fdwind1991/TokenCortex --data "$HOME/.codex" --data "/path/to/second/home" --source codex --source claude
 ```
 
-By default, the first available source opens in the order Codex, Claude Code, Ollama. Use the **source name under the title** or **Overview** to switch. On wide screens, select another source directly in the header. Each source has its own total and calendar. Switching keeps the same WebGL canvas and uses the latest scan. With at least two recorded sources, **All models** shows their combined 365-day window. Source names distinguish identical model IDs. The totals count source readings. A client and its inference server may both record the same request. Use individual sources for roles, tool calls, time, tasks and price estimates.
+**All models** opens automatically when two or more sources have readings. With one recorded source, the app opens that source directly. Use **Filters → Sources** to switch between the combined 365-day window and individual sources. Source changes reuse the scan and the WebGL canvas. Reloading a link to a specific source respects that choice.
+
+The combined total adds recorded readings. A client and its inference server may both record the same request. Hover over, focus or tap the **ⓘ** beside Tokens to see the overlap warning and any unclassified amount. Choose an individual source for available roles, tool calls, time, tasks and price estimates.
 
 During longer scans, the brain assembles and rotates once every 12 seconds. Drag it or use the arrow keys to adjust the angle as it turns. Press Home to reset the view. The network opens at the current angle as soon as the scan finishes. The progress bar tracks files processed. With reduced motion enabled, you can still rotate the brain manually. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested.
 
 ## Reading the network
 
+- **Read the timeline** using the coverage count and the highest measured day above the curve. Select the peak to jump to that day. The three figures below the line reflect the current scope.
+- **Models ↗** opens the full list. When space is tight the network keeps all model connections and shows fewer labels. Use **×** to return directly to the brain from a panel or breakdown. **Back** retraces one step.
 - **Select** a project, model, role or token type to trace its contribution. Drag the network to rotate it. Open **Details** for the selected breakdown and estimate coverage. The mode menu below the title changes the measure.
 - **Tools** (the terminal icon) lists recorded calls across the entire source. Choose a tool to isolate its history, show the selected period, or jump to its busiest day in the current window. The network retains its project filters. Tool counts span all projects because the recording does not reliably attribute individual calls to token measurements.
 - **Follow the flow** from projects through coloured activity points to models. Each branch has its own rhythm. An incoming pulse lights the connected fibres and travels out from the same point toward a model. After discharge, that branch fades into its next contact while the others keep moving. Keep a selection steady to see every mapped point receive a direct connection. Hover over a label or focus it with the keyboard to trace recorded relationships.

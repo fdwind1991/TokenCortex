@@ -73,14 +73,13 @@ root.addEventListener('usage-source', ({detail:data}) => {
     const readableSources = [...available.values()].filter(item=>Number.isFinite(item.tokens));
     if (readableSources.length >= 2 && data.combined?.id === 'all' && Number.isFinite(data.combined.tokens))
         available.set('all',data.combined);
-    const choices = [...available.values()];
+    const choices = [...available.values()].sort((a,b) => Number(b.id==='all')-Number(a.id==='all'));
     const current = available.get(data.source);
     const show = selector => { get(selector).hidden = false; };
     root.toggleAttribute('data-combined',combined);
-    get('[data-combined-note]').hidden = !combined;
+    get('[data-reading-info]').hidden = !combined;
     get('[data-copy="macDay"]').textContent = source + ' · Day';
     get('[data-copy="macRange"]').textContent = source + ' · Total';
-    get('[data-panel="lens"]').setAttribute('aria-label', 'Sources & views');
     get('#usage-mac').textContent = combined ? source : source + ' activity';
     const note = data.usedTimings
         ? 'Includes partial server timings without model names. '
@@ -92,15 +91,12 @@ root.addEventListener('usage-source', ({detail:data}) => {
         ? 'Source coverage varies by date. This view adds recorded tokens. Multiple sources can count the same request. Reload to rescan. Empty dates have no usable reading.'
         : note + current.files + ' files checked in ' + current.roots +
         (current.roots === 1 ? ' location.' : ' locations.') + ' Reload to rescan. Empty dates have no usable reading.' + sourceScope;
-    for (const nav of root.querySelectorAll('[data-sources]')) {
-        const quick=nav.hasAttribute('data-quick');
-        const shown=quick ? choices.filter(item=>item.tokens!==null) : choices;
+    get('[data-source-picker]').hidden = choices.length < 2;
+    if (choices.length > 1) {
+        const nav = get('[data-sources]');
         nav.replaceChildren();
-        nav.hidden = shown.length < 2;
-        nav.toggleAttribute('data-with-combined',shown.some(({id})=>id==='all'));
-        if (nav.hidden) continue;
-        nav.style.gridTemplateColumns = 'repeat(' + shown.length + ', minmax(0, 1fr))';
-        for (const {id,tokens} of shown) {
+        nav.style.setProperty('--sources',choices.length);
+        for (const {id,tokens} of choices) {
             const active = id === data.source;
             const item = document.createElement(active || tokens === null ? 'span' : 'a');
             if (active) item.setAttribute('aria-current','page');

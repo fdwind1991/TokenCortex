@@ -51,7 +51,6 @@
                     <span data-location></span><i aria-hidden="true"></i>
                 </button>
             </div>
-            <nav data-sources data-quick aria-label="Switch local source" hidden></nav>
             <div class="usage-actions">
                 <button data-panel="tools" aria-label="Tool calls" title="Tool calls" hidden>
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg><span>Tools</span>
@@ -60,7 +59,7 @@
                 <button data-share aria-label="Copy date"><span>Copy date</span>                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8H5v13h14V8h-4M12 15V2m-5 5 5-5 5 5"/></svg>
                 </button>
                 <span data-share-result role="status" aria-atomic="true"></span>
-                <form method="dialog"><button class="usage-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form>
+                <button type="button" class="usage-close" aria-label="Back to brain" title="Back to brain" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
             </div>
         </header>
         <section data-handoff aria-labelledby="usage-link-date" aria-describedby="usage-link-note" role="dialog" aria-modal="true" hidden>
@@ -99,6 +98,7 @@
                                             <section class="usage-orbit" data-orbit="1">
                                                             <button data-expand="1"><span>Models</span> ↗</button>
                                 <div class="usage-nodes"></div>
+                                <button type="button" data-model-summary hidden></button>
                                                     </section>
                                             <section class="usage-orbit" data-orbit="2">
                                                             <button data-expand="2"><span>Token mix</span> ↗</button>
@@ -147,8 +147,7 @@
                         <button type="button" data-lens-jump aria-controls="usage-lens-compare" hidden>Compare ↓</button>
                     </div>
                     <div data-pane="lens" class="usage-lens" hidden>
-                        <div id="usage-lens-views" role="group" aria-label="Sources and views" tabindex="-1">
-                            <nav data-sources aria-label="Local sources" hidden></nav>
+                        <div id="usage-lens-views" role="group" aria-label="Views" tabindex="-1">
                             <div class="usage-modes">
                                 <button data-mode="tokens"><span><span>Tokens</span></span><strong></strong></button>
                                 <button data-mode="cache"><span><span>Cache share</span></span><strong></strong></button>
@@ -195,6 +194,10 @@
                         <p data-tools-partial hidden>Some records are incomplete. Counts may be low.</p>
                     </div>
                     <div id="usage-filters" data-pane="filters" hidden>
+                        <section data-source-picker hidden>
+                            <h3 id="usage-sources">Sources</h3>
+                            <nav data-sources aria-labelledby="usage-sources"></nav>
+                        </section>
                         <div class="usage-facets">
                                                             <section><h3><span>Projects</span></h3><div data-options="0"></div></section>
                                                             <section><h3><span>Models</span></h3><div data-options="1"></div></section>
@@ -217,7 +220,6 @@
                         <p data-year-hint></p>
                     </div>
                     <div class="usage-about" data-pane="profile" tabindex="0" hidden>
-                        <nav data-sources aria-label="Local sources" hidden></nav>
             <p><span data-account-date hidden><span>Account measured on</span></span><span>Activity through</span> <time></time></p>
             <div class="usage-overview">
                 <section aria-labelledby="usage-account" data-profile hidden>
@@ -450,6 +452,14 @@
                     <p data-range-error role="status" hidden><span>Choose a start and end date within the available history.</span></p>
                     <div class="usage-bar"><button type="button" data-cancel><span>Cancel</span></button><button><span>Apply</span></button></div>
                 </form>
+                <div class="usage-timebar">
+                    <button data-dates aria-expanded="false"></button>
+                    <span data-token-days></span>
+                    <button data-peak aria-label="Peak day"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 19 10 5l5 8 2-3 5 9H2ZM7 10l3 2 2-3"/></svg><span>Peak</span><b data-peak-value></b></button>
+                    <button data-panel="details"><span>Details</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></button>
+                    <button data-detail-return type="button" hidden>← <span>Back to details</span></button>
+                </div>
+                <div class="usage-ticks"><output data-read-trend></output></div>
                 <div class="usage-track">
                     <div class="usage-runner">
                         <button data-play aria-label="Play measured days"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L19 12 8 19Z"/></svg></button>
@@ -483,22 +493,21 @@
                     </div>
                     <button data-graph aria-label="Trend" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5m0 14h18M6 14l4-5 4 3 6-7"/></svg></button>
                 </div>
-                <div class="usage-timebar">
-                    <button data-dates aria-expanded="false"></button>
-                    <span data-token-days></span>
-                    <button data-peak aria-label="Peak day"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 19 10 5l5 8 2-3 5 9H2ZM7 10l3 2 2-3"/></svg><span>Peak</span></button>
-                    <button data-panel="details"><span>Details</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></button>
-                    <button data-detail-return type="button" hidden>← <span>Back to details</span></button>
-                </div>
-                <div class="usage-ticks"><output data-read-trend></output></div>
                 <div class="usage-quantities">
-                                            <button data-metric="tokens"><span><span>Tokens</span><em data-selection-label hidden> · <span>Selection</span></em></span><strong></strong></button>
+                    <div class="usage-token-total">
+                        <button data-metric="tokens"><span><span>Tokens</span><em data-selection-label hidden> · <span>Selection</span></em></span><strong></strong></button>
+                        <div data-reading-info hidden>
+                            <button type="button" data-info aria-label="About the combined total" aria-expanded="false" aria-controls="usage-reading-note" aria-describedby="usage-reading-note">
+                                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.5V14m0-8v.4"/></svg>
+                            </button>
+                            <small id="usage-reading-note" role="tooltip" data-combined-note hidden></small>
+                        </div>
+                    </div>
                                             <button data-metric="hours"><span><span>Agent hours</span></span><strong></strong></button>
                                             <button data-metric="turns"><span><span>Tasks</span></span><strong></strong></button>
                                         <output data-split="in" hidden><strong></strong>Input</output>
                                         <output data-split="out" hidden><strong></strong>Output</output>
                                         <small data-global-note aria-hidden="true"><span>All projects</span></small>
-                                        <small data-combined-note hidden>All models · Source readings may overlap</small>
                 </div>
             </section>
         </div>
