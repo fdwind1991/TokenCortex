@@ -1,7 +1,7 @@
 {
   "name": "tokencortex",
-  "version": "1.0.0",
-  "description": "Explore local Codex activity as a WebGL network and a calendar.",
+  "version": "1.1.0",
+  "description": "Local WebGL activity explorer for Codex, Claude Code and Ollama.",
   "license": "MIT",
   "type": "module",
   "private": true,

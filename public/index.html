@@ -17,10 +17,10 @@
     <p data-pending>Reading local activity…</p>
     <div data-empty hidden>
         <h2>No usable activity found</h2>
-        <p>Check that your Codex home contains session logs in <code>sessions/</code> or <code>archived_sessions/</code>. Reload after your first recorded task.</p>
-        <p>To choose a different directory, stop the server with Ctrl+C and run</p>
+        <p>Check Codex sessions or archives, Claude Code projects, or Ollama responses with recorded token counts. A list of installed models is not usage history.</p>
+        <p>Reload to rescan. For a different folder, stop the server with Ctrl+C and use <code>--data</code>, <code>--claude</code> or <code>--ollama</code>. For example</p>
         <code>npx -y github:fdwind1991/TokenCortex --data /path/to/codex-home</code>
-        <p>To explore a synthetic example instead, start with <code>--demo</code>.</p>
+        <p><a href="./">Show detected sources</a> or explore synthetic activity with <code>--demo</code>.</p>
     </div>
     <p data-failed hidden>Could not load activity. Check local file permissions and that the server is running, then reload.</p>
     <noscript>Enable JavaScript to view the interactive network.</noscript>
@@ -40,6 +40,7 @@
                     <span data-location></span><i aria-hidden="true"></i>
                 </button>
             </div>
+            <nav data-sources data-quick aria-label="Switch local source" hidden></nav>
             <div class="usage-actions">
                 <button data-panel="profile" aria-label="Overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-1a8 6 0 0 1 16 0v1"/></svg><span>Overview</span></button>
                 <button data-share aria-label="Copy date"><span>Copy date</span>                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8H5v13h14V8h-4M12 15V2m-5 5 5-5 5 5"/></svg>
@@ -131,6 +132,7 @@
                         <strong data-caption></strong>
                     </div>
                     <div data-pane="lens" class="usage-lens" hidden>
+                        <nav data-sources aria-label="Local sources" hidden></nav>
                         <div class="usage-modes">
                                                             <button data-mode="tokens"><span><span>Tokens</span></span><strong></strong></button>
                                                             <button data-mode="cache"><span><span>Cache share</span></span><strong></strong></button>
@@ -177,6 +179,7 @@
                         <p data-year-hint></p>
                     </div>
                     <div class="usage-about" data-pane="profile" tabindex="0" hidden>
+                        <nav data-sources aria-label="Local sources" hidden></nav>
             <p><span data-account-date hidden><span>Account measured on</span></span><span>Activity through</span> <time></time></p>
             <div class="usage-overview">
                 <section aria-labelledby="usage-account" data-profile hidden>
@@ -288,10 +291,10 @@
                             </div>
             <footer class="usage-footer">
                 <h3><span>Sources and measurement</span></h3>
-                <p><span>Only recorded days count towards averages. Agent hours sum task time, including parallel work.</span></p>
-                <p><span>This view uses only local Codex sessions. Refresh the page to rescan. Empty dates have no usable reading.</span></p>
-                <p><span>Project letters distinguish workspaces without showing folder paths. Demo projects and their sizes are fictional.</span></p>
-                <p><span>Auto-review and gpt-reserve are recorded routes. They contribute to token totals and are excluded from model counts and pricing. Select a group and open Details for its source.</span></p>
+                <p><span>Only recorded days count towards averages. Where available, agent hours include parallel work.</span></p>
+                <p data-source-note><span>This view uses only local Codex sessions. Refresh the page to rescan. Empty dates have no usable reading.</span></p>
+                <p><span>Local projects use repository or folder names when available. Start with --anonymous to hide them. Demo projects are fictional.</span></p>
+                <p data-codex-only><span>Auto-review and gpt-reserve are recorded routes. They contribute to token totals and are excluded from model counts and pricing. Select a group and open Details for its source.</span></p>
                 <p><span>Source sizes are unavailable for local workspaces.</span></p>
                 <p><span>Brain model by Anderson Winkler, adapted for this visualisation. Light patterns represent token usage, not brain function.</span> <a rel="noreferrer" target="_blank" href="https://brainder.org/research/brain-for-blender/">Brainder</a> · <a rel="noreferrer" target="_blank" href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a></p>
                 <p data-partial hidden><span>Some records or measurements are incomplete. Totals may be lower than actual use.</span></p>
@@ -347,9 +350,9 @@
                                                                     <div><dt><span>Agent hours per task</span></dt><dd data-extra="hoursPerTask"></dd></div>
                                                                     <div><dt><span>API equivalent per task</span></dt><dd data-extra="costPerTask"></dd></div>
                                                             </dl>
-                            <p><span>Per-task values divide observed totals by tasks completed in the same period. Tasks can span multiple days.</span></p>
-                            <p data-no-ratio><span>Per-task values require all projects and complete readings on days with tasks.</span></p>
-                            <p><span>The source groups activity by day. Sessions, tasks and time are unavailable for individual agents.</span></p>
+                            <p data-codex-only><span>Per-task values divide observed totals by tasks completed in the same period. Tasks can span multiple days.</span></p>
+                            <p data-codex-only data-no-ratio><span>Per-task values require all projects and complete readings on days with tasks.</span></p>
+                            <p data-codex-only><span>The source groups activity by day. Sessions, tasks and time are unavailable for individual agents.</span></p>
                         </div>
                         <div class="usage-secondary">
                                                             <button data-metric="cost"><span><span>API equivalent</span></span><strong></strong></button>
@@ -377,11 +380,11 @@
                                                             <div><dt><span>Agent hours</span></dt><dd data-global="hours"></dd></div>
                                                             <div><dt><span>Tasks</span></dt><dd data-global="turns"></dd></div>
                                                     </dl>
-                        <p><span>Hours and tasks cover all projects and roles.</span></p>
-                        <p><span>Estimate in USD using the bundled short-context rates per million tokens, including 30-minute cache writes where priced. Unpriced usage is excluded. Your actual bill can differ.</span></p>
+                        <p data-codex-only><span>Hours and tasks cover all projects and roles.</span></p>
+                        <p data-codex-only><span>Estimate in USD using the bundled short-context rates per million tokens, including 30-minute cache writes where priced. Unpriced usage is excluded. Your actual bill can differ.</span></p>
                         <h3><span>Reading the network</span></h3>
                         <p data-scale></p>
-                        <p><span>Colour follows the group. More connections mean more volume. Brightness follows the reading relative to the peak day in the range. In token mix, input travels inward and output travels outward. Motion shows direction, not live events.</span></p>
+                        <p><span>Colour follows the group. More connections mean more volume. Brightness follows the reading relative to the peak day in the range. In token mix, input travels inward and output travels outward. Pulses illustrate recorded activity. Hover or focus a label to trace related paths.</span></p>
                     </div>
                 </div>
             </div>
@@ -452,6 +455,8 @@
                                             <button data-metric="tokens"><span><span>Tokens</span><em data-selection-label hidden> · <span>Selection</span></em></span><strong></strong></button>
                                             <button data-metric="hours"><span><span>Agent hours</span></span><strong></strong></button>
                                             <button data-metric="turns"><span><span>Tasks</span></span><strong></strong></button>
+                                        <output data-split="in" hidden><strong></strong>Input</output>
+                                        <output data-split="out" hidden><strong></strong>Output</output>
                                         <small data-global-note aria-hidden="true"><span>All projects</span></small>
                 </div>
             </section>
@@ -584,7 +589,7 @@
                             <span data-copy="networkInvalid"><span>Select a valid reference within the recorded year.</span></span>
                             <span data-copy="networkCompareHelp"><span>Set the reference, then move the timeline or choose a range. Both readings use the same filters.</span></span>
                             <span data-copy="networkLegend"><span>Reading the network</span></span>
-                            <span data-copy="networkLegendBody"><span>Colour follows the group. More connections mean more volume. Brightness follows the reading relative to the peak day in the range. In token mix, input travels inward and output travels outward. Motion shows direction, not live events.</span></span>
+                            <span data-copy="networkLegendBody"><span>Colour follows the group. More connections mean more volume. Brightness follows the reading relative to the peak day in the range. In token mix, input travels inward and output travels outward. Pulses illustrate recorded activity. Hover or focus a label to trace related paths.</span></span>
                             <span data-copy="networkCoarse"><span>The source groups activity by day. Sessions, tasks and time are unavailable for individual agents.</span></span>
                             <span data-copy="networkPath"><span>Recorded connections</span></span>
                             <span data-copy="networkFocus"><span>Explore</span></span>

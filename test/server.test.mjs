@@ -64,3 +64,30 @@ test('concurrent clients share the scan and progress only reports file counts', 
     assert.deepEqual(progress, {done:1, total:2});
     assert.equal(calls, 1);
 });
+
+test('only configured source datasets are served, with no silent substitution', async t => {
+    const app = await serve({loadSources: () => ({claude:{tokens:32},ollama:{tokens:14}})});
+    t.after(app.close);
+    const read = async key => (await fetch(app.url + key)).json();
+    assert.equal(await get(app.url + '?source=claude'),200);
+    assert.equal(await get(app.url + '?source=unknown'),404);
+    assert.equal(await get(app.url + 'usage-unknown.json'),404);
+    assert.equal(await get(app.url + 'usage-claude.json',{Origin:'https://invalid.example'}),403);
+    assert.deepEqual(await read('usage.json'),{tokens:32});
+    assert.deepEqual(await read('usage-ollama.json'),{tokens:14});
+    assert.equal(await read('usage-codex.json'),null);
+});
+
+test('switching data sources reuses the loaded snapshot until explicit reload', async t => {
+    let calls = 0;
+    const app = await serve({loadSources: () => ({codex:{tokens:++calls},claude:{tokens:calls*3}})});
+    t.after(app.close);
+    const read = async key => (await fetch(app.url + key)).json();
+    assert.equal(await get(app.url + 'usage-claude.json?current'),404);
+    assert.deepEqual(await read('usage.json'),{tokens:1});
+    assert.deepEqual(await read('usage-claude.json?current'),{tokens:3});
+    assert.equal(await read('usage-ollama.json?current'),null);
+    assert.equal(calls,1);
+    assert.deepEqual(await read('usage-codex.json'),{tokens:2});
+    assert.deepEqual(await read('usage-claude.json?current'),{tokens:6});
+});

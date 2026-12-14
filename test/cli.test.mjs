@@ -25,13 +25,13 @@ test('CODEX_HOME, explicit home, Zstandard, refresh, SIGINT and restart', {timeo
     await mkdir(join(dir,'sessions'),{recursive:true});
     const timestamp = '2026-01-03T08:00:00Z';
     const rows = [
-        {timestamp,type:'session_meta',payload:{id:'demo-id'}},
+        {timestamp,type:'session_meta',payload:{id:'demo-id',cwd:'/hidden/work/Orchid'}},
         {timestamp,type:'event_msg',payload:{type:'token_count',info:{total_token_usage:{total_tokens:300}}}},
     ];
     await writeFile(join(dir,'sessions','test.jsonl.zst'),zstdCompressSync(rows.map(v=>JSON.stringify(v)).join('\n')));
     t.after(()=>rm(root,{recursive:true,force:true}));
-    for (const [args,total] of [[[],300],[['--data',root],null],[['--demo'],undefined]]) {
-        const child = spawn(process.execPath,[bin,'--no-open',...args],{env:{...process.env,CODEX_HOME:dir}});
+    for (const [args,total] of [[[],300],[['--anonymous'],300],[['--data',root],null],[['--demo'],undefined]]) {
+        const child = spawn(process.execPath,[bin,'--no-open',...args],{env:{PATH:process.env.PATH,HOME:root,USERPROFILE:root,CODEX_HOME:dir}});
         const exit = once(child,'exit');
         try {
             const url = await new Promise((resolve,reject) => {
@@ -47,7 +47,11 @@ test('CODEX_HOME, explicit home, Zstandard, refresh, SIGINT and restart', {timeo
             const data = await read();
             if (total === null) assert.equal(data,null);
             else if (total === undefined) assert.ok(data.tokens>300);
-            else assert.equal(data.tokens,total);
+            else {
+                assert.equal(data.tokens,total);
+                assert.equal(data.projectContext.p01.name,args.includes('--anonymous') ? undefined : 'Orchid');
+                assert.doesNotMatch(JSON.stringify(data),/hidden/);
+            }
             assert.deepEqual(await read(),data);
             child.kill('SIGINT');
             assert.equal((await exit)[0],0);

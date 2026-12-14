@@ -1,6 +1,6 @@
 # TokenCortex
 
-See where your Codex activity goes. Rotate the WebGL brain, select a project or a model, follow its token mix and agent roles, then replay the timeline or compare days in the 3D calendar.
+Explore local **Codex**, **Claude Code** and **Ollama** activity in one viewer. Rotate the WebGL brain, select a project or a model, follow its token mix and agent roles, then replay the timeline or compare days in the 3D calendar.
 
 ![TokenCortex showing synthetic activity in the interactive network](docs/network.png)
 
@@ -15,10 +15,10 @@ This downloads the ready-to-run application from GitHub and opens a local URL in
 To pin the release, use
 
 ```sh
-npx -y github:fdwind1991/TokenCortex#v1.0.0
+npx -y github:fdwind1991/TokenCortex#v1.1.0
 ```
 
-To explore without reading any files from your Codex home, use
+To explore without scanning local activity, use
 
 ```sh
 npx -y github:fdwind1991/TokenCortex --demo
@@ -30,13 +30,23 @@ npx -y github:fdwind1991/TokenCortex --demo
 
 | Option | Effect |
 | --- | --- |
-| `--data <directory>` | Read this Codex home instead of `CODEX_HOME` or the default `~/.codex`. Point to the parent of `sessions/`. |
+| `--source <id>` | Limit discovery to `codex`, `claude` or `ollama`. Repeat to choose multiple sources. |
+| `--data <directory>` | Use a Codex home or a directory named `sessions` or `archived_sessions`. Repeat for more homes. |
+| `--claude <directory>` | Use a Claude Code configuration directory or its `projects` directory. Repeatable. |
+| `--ollama <directory>` | Use an Ollama home, logs directory or folder containing usage exports. Repeatable. |
+| `--anonymous` | Omit project names from the data sent to your local browser. Useful for screen sharing. |
 | `--no-open` | Print the private URL without launching a browser. |
 | `--port 4321` | Prefer port 4321. A busy port falls back to a free port. |
-| `--demo` | Use the built-in synthetic year. Incompatible with `--data`. |
+| `--demo` | Use the built-in synthetic year. Incompatible with source or directory options. |
 | `--help` | Show CLI usage. |
 
-For a different home, run `npx -y github:fdwind1991/TokenCortex --data "/path/to/codex-home"`. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested.
+Directory flags restrict the scan to the supplied stores. To add another provider’s defaults, list every enabled provider with `--source`. For example, to combine two Codex homes and include automatic Claude Code discovery, run
+
+```sh
+npx -y github:fdwind1991/TokenCortex --data "$HOME/.codex" --data "/path/to/second/home" --source codex --source claude
+```
+
+By default, the first available source opens in the order Codex, Claude Code, Ollama. Use the **source name under the title** or **Overview** to switch. On wide screens, select another source directly in the header. Each source has its own total and calendar. Switching keeps the same WebGL canvas and uses the latest scan. A request can appear in both a client and its inference server, so these totals should never be added together. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested.
 
 ## Reading the network
 
@@ -44,16 +54,22 @@ For a different home, run `npx -y github:fdwind1991/TokenCortex --data "/path/to
 - **Explore time** with the day arrows, play button and curved scrubber. Tap the date to open the activity calendar. The 365-day window ends on the most recent reading, in the local time zone. The overview includes all recorded sessions with usable evidence.
 - **Interpret the numbers** using the on-screen legend. Agent time sums observed task durations, including work in parallel. Tasks and time refer to all projects. A dash means unavailable. Missing days stay distinct from measured zeroes.
 
+## Local discovery and limits
+
+- **Codex** searches `sessions/` and `archived_sessions/` in `CODEX_HOME`, `~/.codex`, the XDG configuration and data roots under `codex/` (by default `~/.config/codex` and `~/.local/share/codex`), and the platform’s `Codex` and `com.openai.codex` application data directories. Discovery also checks sibling homes such as `~/.codex-work` and `~/.codex_personal` plus one level of `profiles/<name>/` within the detected homes. Only their session stores are read. Reopen TokenCortex after adding a new profile directory. A rollout needs a `session_meta` ID and structured usage or task events. Only local records are visible. Point `--data` at additional profiles, backups or mounted homes.
+- **Claude Code** reads [project transcripts](https://code.claude.com/docs/en/how-claude-code-works) in `projects/` under [CLAUDE_CONFIG_DIR](https://code.claude.com/docs/en/settings), `~/.claude` and the XDG configuration root under `claude/`. Assistant usage is reconciled by message ID or an unambiguous request ID. Input, cache reads, cache creation and output are counted once. This does not read Claude web chats.
+- **Ollama** checks `~/.ollama` and the platform’s `Ollama` application data directory, including their `logs/` and `usage/` subdirectories. It reads timestamped [final API responses](https://docs.ollama.com/api/generate) with `done: true`, `prompt_eval_count` and `eval_count` in `usage.jsonl`, `responses.jsonl`, `ollama.jsonl` or `ollama-usage.jsonl` (optional numeric date suffix). Where present, [server logs](https://docs.ollama.com/troubleshooting) named `server.log` or `server-N.log` can provide partial history. Only paired prompt and generation timings bounded by same-day timestamps and a successful generation request are used. Response files take precedence for the whole day to avoid overlaps. Logs can rotate and omit counts. Installing a model or seeing a request status alone contributes no tokens. No system journal access, daemon or automatic request logging is required.
+- The application directories checked are `~/Library/Application Support` on macOS and `APPDATA` and `LOCALAPPDATA` on Windows. The viewer never crawls a disk or enumerates other users. Root links to relocated stores are supported. Nested links are skipped. JSONL and logs can also be compressed with gzip (`.gz`) or Zstandard (`.zst`). A large archive may take a while on first load. Reloading reuses up to 12,000 unchanged files per provider in memory. Stopping the process clears that cache.
+- **Scope** — Claude Code and Ollama show input and output in place of Codex task and duration metrics. Input includes reported cache activity. Ollama server timings do not identify a model, project, session or agent. Missing evidence is never inferred from chat text.
+
 ## Data and privacy
 
-The reader scans `sessions/` and `archived_sessions/` under your chosen home for `.jsonl`, `.jsonl.gz` and `.jsonl.zst` rollouts. Relocated root folders are supported. Links nested inside them are skipped. The reader needs a `session_meta` ID and structured usage or task events. A first scan of a large archive can take time. Reloading reuses an in-memory cache of up to 12,000 unchanged files. Stopping the process clears that cache.
+The server binds to `127.0.0.1` on a free port. Keep the random per-run URL private. The local browser receives static application files, aggregate usage and, by default, project names. The reader opens logs read-only, ignores conversational content, and uses hashed identifiers for grouping. No telemetry, uploads, private services, account requests or external font loads. **Copy date** copies only the selected date.
 
-The server binds to `127.0.0.1` on a free port. Keep the random per-run URL private. Only aggregate usage and static application files are served. The reader opens logs read-only, ignores conversational content, and uses hashed identifiers for grouping. No telemetry, uploads, private services, account requests or external font loads. **Copy date** copies only the selected date.
-
-- Repeated cumulative `token_count` readings are differenced. Session IDs, file identity and matching structured histories suppress duplicate imports. The largest observed session counter wins across copies. Ambiguous decreases are ignored and mark the series partial. Inherited history, missing metadata, oversized records and interrupted or changing files can leave gaps.
-- Projects use anonymous repository or workspace aliases from session metadata. Unknown roles, missing model associations and incomplete token splits are kept distinct. Aliases can change after a fresh scan. The reader does not crawl repositories or infer codebase sizes. Model and role names use a fixed vocabulary.
+- Repeated cumulative Codex `token_count` readings are differenced. Session IDs, file identity and matching structured histories suppress duplicate imports. The largest observed session counter wins across copies. Ambiguous decreases are ignored and mark the series partial. Inherited history, missing metadata, oversized records and interrupted or changing files can leave gaps.
+- Codex and Claude Code show the repository name from the recorded Git remote or the final working directory name. Equal names get a distinguishing letter. Full paths and remote URLs are never sent. Missing or unsupported names use aliases. Run with `--anonymous` before screen sharing. Unknown roles, missing model associations and incomplete token splits are kept distinct. Aliases can change after a fresh scan. The reader does not crawl repositories or infer codebase sizes. Model and role names use a fixed vocabulary.
 - Completed turns count once per turn ID within a session. Time requires a recorded duration or a start and completion pair. Cloud-only activity and the ChatGPT profile total are outside this dataset.
-- **API equivalent** is an estimate in USD. The [bundled rate table](public/codex-pricing.js) gives short-context rates per million tokens for fresh input, cache reads, output including reasoning, and applicable 30-minute cache writes. Each component is counted once. Unpriced models and uncertain components are excluded. Subscription fees, discounts and actual invoices can differ.
+- **API equivalent** is an estimate in USD for supported Codex models only. The [bundled rate table](public/codex-pricing.js) gives short-context rates per million tokens for fresh input, cache reads, output including reasoning, and applicable 30-minute cache writes. Each component is counted once. Unpriced models and uncertain components are excluded. Subscription fees, discounts and actual invoices can differ.
 
 ## Development and credits
 

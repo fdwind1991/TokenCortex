@@ -296,3 +296,52 @@ test('an explicit day moves the range minimally while a fixed range waits for co
     assert.deepEqual(start('14')(29),[true,29,false,29,42,null]);
     assert.deepEqual(start('14')(45),[true,45,false,32,45,null]);
 });
+
+test('overview and selection frame the full rotated brain before explicit detail zoom', () => {
+    const frame = runInNewContext(existing('frameCortex')+'\nframeCortex');
+    const {positions} = JSON.parse(readFileSync(new URL('../public/brain.points.json', import.meta.url)));
+    const points = [];
+    for (let i=0; i<positions.length; i+=3) points.push(positions.slice(i,i+3));
+    for (const [w,h] of [[1229,790],[358,232],[490,170],[300,148],[768,924]]) {
+        const size=Math.min(w*.95,h*1.13), fit=[size/w,size/h];
+        for (const [yaw,pitch] of [[-.29,-.18],[1.28,-1.2],[-2.8,.92],[0,0]]) {
+            const [dx,dy,k]=frame(points,yaw,pitch,fit,[.72,-.58,1.17]);
+            assert.ok(k>.45 && k<=1.17);
+            let extent=0;
+            for (const [x,y,z] of points) {
+                const rx=x*Math.cos(yaw)-z*Math.sin(yaw);
+                const rz=x*Math.sin(yaw)+z*Math.cos(yaw);
+                const ry=y*Math.cos(pitch)-rz*Math.sin(pitch);
+                const scale=k*(1+.09*(y*Math.sin(pitch)+rz*Math.cos(pitch)));
+                extent=Math.max(extent,Math.abs(dx+rx*scale*fit[0]),Math.abs(dy+ry*scale*fit[1]));
+            }
+            assert.ok(extent<=.94001,String(extent));
+        }
+    }
+});
+
+test('a range uses a bounded path scale with no fractional tokens or tasks', () => {
+    const unit=runInNewContext(existing('pathUnit')+'\npathUnit');
+    for (const volume of [0,1,17,240,1900,1901,4910,5239,1e6,486870000,7.35e9,221e9]) {
+        const step=unit(volume,true);
+        assert.ok(Number.isInteger(step)&&step>=1);
+        assert.ok(Math.round(volume/step)<=1900);
+        if (volume) assert.ok(Math.round(volume/step)>0);
+    }
+    assert.ok(unit(1,false)>0 && unit(1,false)<.01);
+});
+
+test('local labels follow project identity across days, disambiguate repeats and respect the host', () => {
+    const describe = new Function(existing('describeProjects')+';return describeProjects;')();
+    const context = {
+        p04:{kind:'folder', name:'Orchid'},
+        p02:{kind:'repository', name:'Atlas'},
+        p01:{kind:'repository', name:'Orchid'},
+    };
+    const local = describe(context,new Map(),key=>key,true);
+    assert.equal(local.get('p01').name,'Orchid A');
+    assert.equal(local.get('p04').name,'Orchid B');
+    assert.equal(local.get('p02').name,'Atlas');
+    const hosted = describe(context,new Map(),key=>key);
+    assert.ok([...hosted.values()].every(item=>!/(Orchid|Atlas)/.test(item.name)));
+});

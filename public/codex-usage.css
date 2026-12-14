@@ -231,8 +231,10 @@
 [data-wires] { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; transition:opacity .3s }
 [data-wires] g { transition:opacity .38s }
 [data-wires] path { stroke:currentColor; stroke-linecap:round; fill:none; transition:stroke-width .4s }
-[data-wires] path:first-child { opacity:.37 }
-[data-wires] path:last-child { stroke-dasharray:1.35 98.65; stroke-width:2.1; animation:usage-travel 4.2s linear infinite; filter:drop-shadow(0 0 2px currentColor) }
+[data-wires] path:first-child { opacity:.74 }
+[data-wires] path:last-child { stroke-dasharray:2.5 46.5 .55 50.45; animation:usage-travel 5s linear infinite;
+    stroke:color-mix(in srgb,currentColor 42%,light-dark(#31233d,white));
+    filter:drop-shadow(0 0 3px currentColor) }
 @keyframes usage-travel { to { stroke-dashoffset:-100 } }
 .usage-orbit {
     position:absolute; inset:4% auto 20% 0; width:17%; display:grid; grid-template-rows:auto minmax(0,1fr);
@@ -732,7 +734,19 @@ html:has([data-usage] dialog[open]),body:has([data-usage] dialog[open]) {
 .codex-usage dialog .usage-space [data-expand] span { color:var(--fg) }
 .usage-space .usage-pin i { box-shadow:0 0 0 3px color-mix(in srgb,var(--pin) 14%,transparent),0 0 10px color-mix(in srgb,var(--pin) 63%,transparent) }
 .usage-space .usage-pin[aria-pressed=true] i { box-shadow:0 0 0 4px color-mix(in srgb,var(--pin) 26%,transparent),0 0 14px var(--pin),0 0 22px var(--pin) }
-.usage-space [data-wires] path:first-child { opacity:.56 }
+/* Highlight the destination, not an entire invisible layout slot. */
+.codex-usage dialog .usage-space .usage-pin:focus-visible { outline:none }
+.codex-usage dialog .usage-space .usage-pin:focus-visible span {
+    text-decoration:underline; text-decoration-color:var(--pin); text-decoration-thickness:2px; text-underline-offset:.18em;
+}
+.codex-usage dialog .usage-space .usage-pin:focus-visible i { outline:2px solid var(--fg); outline-offset:4px }
+@media (min-width:1350px) and (min-height:720px) {
+    .codex-usage .usage-space .usage-orbit:is([data-orbit="0"],[data-orbit="1"]) { width:clamp(12rem,15.5vw,19rem) }
+    .usage-space .usage-pin i { width:.58rem; height:.58rem }
+    .usage-space [data-wires] path:first-child { opacity:.82 }
+    .usage-space [data-wires] path:last-child { stroke-dasharray:1.8 31.7 .55 32.95 1.8 31.2; animation-duration:5.8s }
+    .usage-space [data-wires] circle { stroke-width:1.6 }
+}
 .codex-usage dialog .usage-transport {
     display:block; padding:.2rem 0 .8rem; border:0; width:min(100%,64rem); margin-inline:auto; min-width:0;
 }
@@ -1565,3 +1579,28 @@ html:has([data-usage] dialog[open]),body:has([data-usage] dialog[open]) {
 .codex-usage dialog [data-command] button { color:var(--ink); min-height:2.75rem; font-weight:700 }
 .codex-usage dialog [data-command] button:hover { text-decoration:underline; text-underline-offset:.18em }
 .codex-usage dialog [data-command] [role=status] { color:var(--muted); font-size:.8rem }
+
+/* Follow only recorded intersections when brushing a label or moving keyboard focus. */
+.usage-space [data-wires] .is-distant { opacity:.105!important }
+.usage-space [data-wires] .is-traced { opacity:1!important }
+.usage-space [data-wires] .is-traced path:first-child { opacity:1 }
+.usage-space [data-wires] .is-traced path:last-child { filter:drop-shadow(0 0 4px currentColor) drop-shadow(0 0 2px currentColor) }
+.codex-usage dialog .usage-space .usage-pin.is-linked:not(.is-muted) span { color:var(--pin) }
+.usage-space .usage-pin.is-linked i { box-shadow:0 0 0 4px color-mix(in srgb,var(--pin) 24%,transparent),0 0 13px var(--pin) }
+@media (min-width:1350px) and (min-height:720px) {
+    .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin::before {
+        content:""; position:absolute; inset-inline:0; height:1px; top:50%;
+        background:linear-gradient(to right,transparent 46%,var(--pin)); pointer-events:none;
+        opacity:calc(.15 + var(--portion)*.43); transition:opacity .32s;
+    }
+    .usage-space [data-orbit="1"] .usage-pin::before { transform:scaleX(-1) }
+    .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin.is-linked::before { opacity:.92 }
+    .usage-space .usage-canvas-tools { right:0 }
+}
+@media (max-width:760px) and (orientation:portrait) {
+    .codex-usage dialog .usage-space .usage-canvas-tools { bottom:0; right:0 }
+    .codex-usage dialog .usage-space :is([data-zoom],[data-spin]) {
+        background:color-mix(in srgb,var(--bg) 94%,transparent);
+        box-shadow:0 0 0 .11rem color-mix(in srgb,var(--bg) 75%,transparent);
+    }
+}

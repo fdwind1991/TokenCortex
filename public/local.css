@@ -46,3 +46,68 @@ input, button { font: inherit }
 @media (max-width: 410px) {
     .codex-usage[data-standalone] dialog h2 { font-size: clamp(1rem, 5vw, 1.28rem) }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+    [data-standalone] dialog[open] { animation: revealSource .24s ease-out }
+    @keyframes revealSource { from { opacity: .4 } }
+}
+[data-standalone] [data-sources]:not([hidden]) {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: .55rem;
+    margin-block: .4rem 1rem;
+    font-size: clamp(.78rem, 3.2vw, .95rem);
+}
+[data-sources] > :is(a, span) {
+    display: grid;
+    grid-row: 1;
+    align-content: center;
+    gap: .22rem;
+    min-height: 3.4rem;
+    padding-block: .25rem .55rem;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line-strong);
+    text-decoration: none;
+}
+[data-sources] > a { color: var(--fg) }
+[data-sources] > :is([aria-current],a:hover,a:focus-visible) {
+    color: var(--violet);
+    border-color: currentColor;
+    box-shadow: 0 1px currentColor;
+}
+[data-sources] a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px }
+[data-sources] > small { grid-column: 1 / -1; color: var(--muted); line-height: 1.4 }
+[data-split] .usage-quantities [data-global-note] { display: none !important }
+[data-split] .usage-quantities output {
+    text-align: center;
+    color: var(--muted);
+    font-size: .82rem;
+}
+[data-split] .usage-quantities output strong {
+    display: block;
+    font-size: clamp(.96rem, 4vw, 1.42rem);
+    letter-spacing: -.04em;
+    color: var(--fg);
+}
+
+[data-standalone] [data-sources][data-quick]:not([hidden]) { display:none }
+[data-standalone] [data-sources] [aria-busy] { opacity:.62; cursor:progress }
+[data-standalone][data-split] [data-codex-only] { display:none!important }
+@media (min-width:1320px) and (min-height:600px) {
+    [data-standalone] [data-sources][data-quick]:not([hidden]) {
+        display:flex; gap:1.15rem; align-items:center;
+        margin:0 auto 0 clamp(1.25rem,3vw,4rem); font-size:.84rem;
+    }
+    [data-quick] > :is(a,span) {
+        font-weight:550; border:0; padding-block:.38rem;
+        transition:color .25s, box-shadow .32s;
+    }
+    [data-quick] small { font-size:.74rem; font-weight:400; color:var(--muted) }
+    [data-quick] > [aria-current] { color:var(--ink); box-shadow:0 1px var(--ink) }
+}
+
+/* Keep longer repository names legible when inspecting projects on a phone. */
+[data-standalone] .usage-group-row[data-dimension="0"] span {
+    display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+    white-space:normal; overflow-wrap:anywhere; line-height:1.12;
+}

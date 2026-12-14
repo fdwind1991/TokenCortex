@@ -69,13 +69,13 @@
     }
 
     // Only the coarse kinds, purposes and tiers from the validated feed reach the page.
-    function describeProjects(context, vocabulary, copy) {
+    function describeProjects(context, vocabulary, copy, useNames = false) {
         const projects=new Map();
         const groups=new Map();
         for (const id of Object.keys(context).sort()) {
             const {kind,size,purpose}=context[id];
             const base=copy('kind'+kind[0].toUpperCase()+kind.slice(1));
-            const name=vocabulary.get(purpose+'_'+kind) ?? vocabulary.get(purpose) ?? base;
+            const name=(useNames ? context[id].name : null) ?? vocabulary.get(purpose+'_'+kind) ?? vocabulary.get(purpose) ?? base;
             if (!groups.has(name)) groups.set(name,[]);
             groups.get(name).push(id);
             const measured = ['xs','s','m','l','xl'].includes(size);
@@ -330,7 +330,7 @@
     }
 
 
-    function terrain(scene, points, choose, selection, drawYear, preview, committed) {
+    function terrain(scene, points, choose, selection, drawYear, preview, committed, signal) {
         const canvas = scene.querySelector('canvas');
         const ctx = canvas.getContext('2d');
         let yaw, pitch, drag, frame, hoverFrame, hits = [];
@@ -481,7 +481,13 @@
             if (event.pointerId===drag?.id) drag=null;
         });
         get('[data-reset-view]').addEventListener('click',reset);
-        new ResizeObserver(requestDraw).observe(canvas);
+        const observer=new ResizeObserver(requestDraw);
+        observer.observe(canvas);
+        signal.addEventListener('abort',()=>{
+            observer.disconnect();
+            cancelAnimationFrame(frame);
+            cancelAnimationFrame(hoverFrame);
+        },{once:true});
         reset();
         return requestDraw;
     }
@@ -762,6 +768,38 @@
         return {cursor,segment,sample:Math.round(cursor),phase:cursor-segment};
     }
 
+    // Keep a stable, legible path scale across the visible period, including small local histories.
+    function pathUnit(maximum, discrete, budget=1900) {
+        const raw=Math.max(discrete ? 1 : 1e-12, maximum/budget);
+        const base=10**Math.floor(Math.log10(raw));
+        const step=[1,2,2.5,5,10].find(n => n*base>=raw);
+        return discrete ? Math.ceil(step*base) : step*base;
+    }
+
+    // Constrain the actual rotated silhouette until the user deliberately enters detail zoom.
+    // The projected bounds share the vertex shader's perspective and the picker's camera.
+    function frameCortex(points,yaw,pitch,fit,camera) {
+        const cy=Math.cos(yaw), sy=Math.sin(yaw), cp=Math.cos(pitch), sp=Math.sin(pitch);
+        let x0=Infinity, x1=-Infinity, y0=Infinity, y1=-Infinity;
+        for (const p of points) {
+            const z=sy*p[0]+cy*p[2];
+            const perspective=1+.09*(sp*p[1]+cp*z);
+            const x=(cy*p[0]-sy*p[2])*perspective*fit[0];
+            const y=(cp*p[1]-sp*z)*perspective*fit[1];
+            x0=Math.min(x0,x); x1=Math.max(x1,x);
+            y0=Math.min(y0,y); y1=Math.max(y1,y);
+        }
+        const pad=.94;
+        const scale=Math.min(camera[2],2*pad/(x1-x0),2*pad/(y1-y0));
+        const detail=Math.min(1,Math.max(0,(camera[2]-1.17)/.32));
+        const ease=detail*detail*(3-2*detail);
+        const fitAxis=(low,high,pan) => {
+            const value=Math.min(pad-high*scale,Math.max(-pad-low*scale,pan));
+            return value+(pan-value)*ease;
+        };
+        return [fitAxis(x0,x1,camera[0]),fitAxis(y0,y1,camera[1]),scale+(camera[2]-scale)*ease];
+    }
+
     async function brainRenderer(canvas,weekday) {
         const gl = canvas.getContext('webgl',{alpha:true,antialias:true,depth:false});
         if (!gl) return null;
@@ -772,7 +810,7 @@
         if (name!=='brain' || !Array.isArray(positions) || positions.length!==29400 ||
             !positions.every(v => Number.isFinite(v) && Math.abs(v)<=2)) return null;
         const {points,outline,triangles,partition} = cortexMesh(positions);
-        const wideSlots=calendarSlots(points,53,weekday), narrowSlots=calendarSlots(points,27,weekday);
+        let wideSlots=calendarSlots(points,53,weekday), narrowSlots=calendarSlots(points,27,weekday);
         const slots=p=>[wideSlots.get(p) ?? 0,narrowSlots.get(p) ?? 0];
         const program = gl.createProgram();
 
@@ -796,9 +834,15 @@
             uniform float progress, ratio, ambientTime, living, morph, paper, flowAmount, pointQuality, yearMix;
             uniform mediump float shape;
             varying vec4 pigment;
+            varying float energy;
+            uniform vec3 probe;
 
             void main() {
-                vec3 p = pos;
+                // A moving sample rides a measured edge. Its second endpoint uses
+                // the chart slot because these samples fade out before a chart morph.
+                bool samplePoint = phase < -2.5;
+                float cursor = fract(chartAfter.x + ambientTime * (.33+.15*flowAmount));
+                vec3 p = samplePoint ? mix(pos,chartBefore,cursor) : pos;
                 p.xz = mat2(cos(angle.x),sin(angle.x),-sin(angle.x),cos(angle.x))*p.xz;
                 p.yz = mat2(cos(angle.y),sin(angle.y),-sin(angle.y),cos(angle.y))*p.yz;
                 float depth = smoothstep(-.77,.8,p.z);
@@ -817,7 +861,7 @@
                 float drift = living*(.28*ripple+current*.72)*smoothstep(.42,.82,tone.a);
                 vec3 chartPoint = mix(chartBefore,chartAfter,easing);
                 float alpha = min(1.,(tone.a*(1.+.23*drift)+wave)*(.38+depth*.62));
-                float chartOnly = step(phase,-1.5);
+                float chartOnly = samplePoint ? 0. : step(phase,-1.5);
                 alpha *= mix(1.-chartOnly,chartPoint.z,morph);
                 // Narrow the neural strands into a clean trace with slow travelling highlights.
                 float beam = fract(chartPoint.x*.8+chartPoint.y*.52-ambientTime*.23);
@@ -825,13 +869,28 @@
                 float stroke = mix(.13+.33*spark,1.,chartOnly);
                 alpha *= mix(1.,stroke,morph);
                 // Crisp near fibres and sparse luminous junctions. On ivory, let ink carry the depth.
-                float lit = smoothstep(.2,.8,tone.a);
+                float lit = smoothstep(.25,.78,tone.a);
                 float activity = lit*(1.-morph);
                 float point = step(1.5,shape);
                 float jewel = smoothstep(.82,.995,fract(dot(pos,vec3(74.3,25.9,37.7))))*point;
-                alpha *= mix(1.,mix(.69-.17*paper,1.,point)*(.61+.39*flowAmount),activity);
-                float shine = .23*morph*spark + activity*jewel*(1.-paper)*(.51+.16*drift);
+                // Wide screens need a brighter fibre core. Keep the rear anatomy subdued.
                 vec2 anatomy = p.xy*fit*(1.+p.z*.09)*camera.z+camera.xy;
+                float proximity = probe.z*(1.-smoothstep(.035,.31,length((anatomy-probe.xy)/fit)));
+                float band = .5+.5*sin(dot(pos,vec3(6.2,-4.4,2.5))-ambientTime*1.34);
+                float crest = living * mix(.65*smoothstep(.72,1.,band),current,step(0.,flowPhase));
+                float glow = clamp(crest+.84*proximity,0.,1.);
+                float core = mix(.91-.16*paper,1.,point)*(.82+.18*flowAmount);
+                // Separate the rear hemisphere and the brighter, camera-facing crests.
+                core *= mix(.86,1.,depth);
+                alpha *= mix(1.,core*(1.+.50*(1.-depth)+.36*glow),activity);
+                energy = activity*(1.-yearMix);
+                alpha = min(alpha,1.);
+                float shine = .23*morph*spark + activity*(1.-paper)*(.28*glow+jewel*.49);
+                if (samplePoint) {
+                    alpha *= living*lit*smoothstep(0.,.16,cursor)*(1.-smoothstep(.75,1.,cursor));
+                    alpha *= 1.-smoothstep(0.,.23,max(morph,yearMix));
+                    shine = .78*(1.-paper);
+                }
                 vec2 bars = vec2(chartPoint.x*2.-1.,1.-chartPoint.y*2.);
                 vec2 xy = mix(anatomy,bars,morph);
                 // The same mesh vertices, including both endpoints of every fibre, gather
@@ -847,7 +906,7 @@
                     xy=mix(xy,cell,travel);
                     xy.y+=.36*travel*(1.-travel)*p.z;
                     if (shape>1.5) {
-                        alpha=mix(alpha,.52,smoothstep(.17,.55,yearMix)*(1.-chartOnly));
+                        if (!samplePoint) alpha=mix(alpha,.52,smoothstep(.17,.55,yearMix)*(1.-chartOnly));
                         alpha*=1.-smoothstep(.64,.82,yearMix);
                     } else {
                         alpha*=1.-smoothstep(.08,shape<.5 ? .32 : .54,yearMix);
@@ -855,7 +914,8 @@
                 }
                 pigment = vec4(mix(tone.rgb,vec3(1.),shine),alpha);
                 gl_Position = vec4(xy,0.,1.);
-                float size = 5.5+depth*4.+wave*8.+jewel*(7.+drift*2.);
+                float size = 6.+depth*4.+wave*8.+jewel*(7.+drift*2.)+glow*4.;
+                if (samplePoint) size = 12.+depth*6.;
                 gl_PointSize = ratio*(shape>1.5 ? mix(2.1,size,lit) : 1.4+depth);
                 gl_PointSize = mix(gl_PointSize,ratio*(shape>1.5 ? 7.5 : 1.4+depth)*(.52+.48*chartOnly),morph);
                 gl_PointSize = mix(gl_PointSize,ratio*10.,travel);
@@ -865,13 +925,14 @@
             precision mediump float;
             uniform mediump float shape;
             varying vec4 pigment;
+            varying float energy;
 
             void main() {
                 float a=pigment.a;
                 if (shape>1.5) {
                     float d=length(gl_PointCoord-.5);
-                    float halo=.11*(1.-smoothstep(.04,.5,d));
-                    a*=min(1.,halo+1.-smoothstep(.046,.137,d));
+                    float halo=(.105+.065*energy)*(1.-smoothstep(.05,.5,d));
+                    a*=min(1.,halo+1.-smoothstep(.065+.042*energy,.16+.038*energy,d));
                 }
                 gl_FragColor=vec4(pigment.rgb*a,a);
             }`);
@@ -887,6 +948,8 @@
         const paper = uniform('paper');
         const ambientTime = uniform('ambientTime'), livingUniform = uniform('living'), morphUniform = uniform('morph');
         const cameraUniform=uniform('camera'), flowUniform=uniform('flowAmount'), qualityUniform=uniform('pointQuality');
+        const probeUniform=uniform('probe');
+        let probeX=0,probeY=0,probeWeight=0,hovering=false,coastX=0,coastY=0,routeKey;
         const yearUniform=uniform('yearMix');
         const calendarBasis=uniform('calendarBasis'), calendarGrid=uniform('calendarGrid');
         const stride=21;
@@ -916,7 +979,7 @@
         function returningFromYear(returning) {
             if (dialog.classList.toggle('is-year-return',returning)!==canvas.inert) canvas.inert=returning;
         }
-        const scales=[1,1.19,1.43,1.71];
+        const scales=[1,1.17,1.49,1.71];
         const clamp=(n,lo,hi) => Math.max(lo,Math.min(hi,n));
         const transparent = [0,0,0,0];
         const noChart = [.5,.5,0];
@@ -965,7 +1028,7 @@
             const yawOffset=level && centroid ? clamp(x*.26-z*.10,-.28,.28) : 0;
             const pitchOffset=level && centroid ? clamp(-y*.31,-.23,.23) : 0;
             const [u,v]=projected([x,y,z],yaw+yawOffset,pitch+pitchOffset);
-            const nudge=level ? [.0,.54,.73,.92][level] : 0;
+            const nudge=level ? [.0,.32,.73,.92][level] : 0;
             const goal=[clamp(-u*scale*nudge,-.72,.72),clamp(-v*scale*nudge,-.58,.58),scale,yawOffset,pitchOffset];
             const ease=active && lastRigAt ? 1-Math.exp(-Math.min(now-lastRigAt,45)/142) : 1;
             lastRigAt=now;
@@ -1042,11 +1105,20 @@
             } else {
                 living=0;
             }
+            if (active && !drag && !yearData && !chartMode && targetLiving) {
+                const decay=Math.exp(-elapsed/205);
+                yaw+=coastX*205*(1-decay);
+                pitch=clamp(pitch+coastY*205*(1-decay),-1.3,1.3);
+                coastX*=decay; coastY*=decay;
+            } else if (!drag) { coastX=coastY=0; }
+            probeWeight+=(((hovering || routeKey) && active && !drag ? 1 : 0)-probeWeight)*(1-Math.exp(-elapsed/110));
+            const hotspot=pose.get(routeKey);
+            gl.uniform3f(probeUniform,hotspot ? 2*hotspot.x-1 : probeX,hotspot ? 1-2*hotspot.y : probeY,probeWeight);
             const rigMoving=aim(now,active);
             const sway=compare ? .30 : 1;
             viewYaw=yaw+camera[3]+.041*Math.sin(time*.49)*living*sway;
             viewPitch=pitch+camera[4]+.028*Math.sin(time*.37+.7)*living*sway;
-            viewCamera=camera;
+            viewCamera=frameCortex(points,viewYaw,viewPitch,fit,camera);
             gl.uniform3f(cameraUniform,...viewCamera.slice(0,3));
             gl.uniform2f(angle,viewYaw,viewPitch);
             gl.uniform1f(paper,lastBase[0]<.5 ? 1 : 0);
@@ -1055,7 +1127,8 @@
             luminance=journey ? journey.intensity+(intensity-journey.intensity)*t :
                 active ? luminance+(intensity-luminance)*(1-Math.exp(-elapsed/175)) : intensity;
             gl.uniform1f(flowUniform,luminance);
-            gl.uniform1f(qualityUniform,compact ? .83 : 1);
+            const sizeFactor=clamp(Math.sqrt(Math.min(canvas.clientWidth,canvas.clientHeight)/415),.82,1.55);
+            gl.uniform1f(qualityUniform,sizeFactor*(averageFrame>35 ? .92 : 1));
             gl.uniform1f(progress,t);
             gl.uniform1f(morphUniform,morph);
             paintedMorph=morph;
@@ -1085,7 +1158,7 @@
             const bufferWidth=Math.round(w*dpr), bufferHeight=Math.round(h*dpr);
             if (canvas.width<bufferWidth) canvas.width=bufferWidth;
             if (canvas.height<bufferHeight) canvas.height=bufferHeight;
-            const size=Math.min(width*.96,height*1.15);
+            const size=Math.min(width*.95,height*1.13);
             fit=[size/width,size/height];
             gl.viewport(0,0,canvas.width,canvas.height);
             gl.uniform2f(fitUniform,...fit);
@@ -1107,9 +1180,9 @@
         function updatePose(now,smooth) {
             if (!lastLayout) return false;
             const elapsed=now-lastPoseAt;
-            if (smooth && elapsed<49) return true;
+            if (smooth && !drag && elapsed<31) return true;
             const next=new Map(), project=screenProjector();
-            const blend=smooth ? 1-Math.exp(-elapsed/92) : 1;
+            const blend=smooth ? 1-Math.exp(-elapsed/(drag ? 34 : 80)) : 1;
             const clamp=value => Math.max(0,Math.min(1,value));
             let settling=false;
             const anchors=journey && journey.phase<.5 ? journey.layout.anchors : lastLayout.anchors;
@@ -1177,29 +1250,45 @@
         canvas.addEventListener('pointerdown',event => {
             if (!event.isPrimary || event.button!==0) return;
             canvas.setPointerCapture(event.pointerId);
-            drag={id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,moved:false};
+            coastX=coastY=0;
+            drag={id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,moved:false,
+                time:event.timeStamp,sensitivity:clamp(4/canvas.clientWidth,.0042,.012)};
         });
         canvas.addEventListener('pointermove',event => {
-            if (drag?.id!==event.pointerId) return;
+            if (drag?.id!==event.pointerId) {
+                if (!drag && event.pointerType==='mouse' && paintedMorph<.1) {
+                    hovering=true;
+                    probeX=2*event.offsetX/canvas.clientWidth-1;
+                    probeY=1-2*event.offsetY/canvas.clientHeight;
+                }
+                return;
+            }
             const x=event.clientX-drag.x, y=event.clientY-drag.y;
             if (!drag.moved && Math.hypot(x,y)<7) return;
             drag.moved=true;
             if (paintedMorph<.65) {
-                yaw=drag.yaw+x*.012;
-                pitch=Math.max(-1.3,Math.min(1.3,drag.pitch+y*.009));
+                const lastYaw=yaw,lastPitch=pitch,dt=Math.max(10,event.timeStamp-drag.time);
+                yaw=drag.yaw+x*drag.sensitivity;
+                pitch=clamp(drag.pitch+y*drag.sensitivity*.78,-1.3,1.3);
+                drag.time=event.timeStamp;
+                coastX=.52*coastX+.48*clamp((yaw-lastYaw)/dt,-.002,.002);
+                coastY=.52*coastY+.48*clamp((pitch-lastPitch)/dt,-.0015,.0015);
             }
             schedule();
         });
+        canvas.addEventListener('pointerleave',()=>{hovering=false;});
         canvas.addEventListener('pointerup',event => {
             if (drag?.id===event.pointerId && !drag.moved) pick(event);
+            if (!drag?.moved || event.timeStamp-drag.time>85) coastX=coastY=0;
             drag=null;
             schedule();
         });
-        canvas.addEventListener('pointercancel',() => { drag=null; });
-        canvas.addEventListener('lostpointercapture',() => { drag=null; });
+        canvas.addEventListener('pointercancel',() => { drag=null; coastX=coastY=0; });
+        canvas.addEventListener('lostpointercapture',() => { if (drag) coastX=coastY=0; drag=null; });
         canvas.addEventListener('keydown',event => {
             if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key)) return;
             event.preventDefault();
+            coastX=coastY=0;
             if (event.key==='Home') { yaw=defaultYaw; pitch=defaultPitch; }
             yaw+=event.key==='ArrowLeft'?-.18:event.key==='ArrowRight'?.18:0;
             pitch=Math.max(-1.3,Math.min(1.3,pitch+(event.key==='ArrowUp'?-.13:event.key==='ArrowDown'?.13:0)));
@@ -1236,7 +1325,8 @@
                 nodes.every(node => colors.get(node.key).every((value,i) => lastNodes.find(n => n.key===node.key)?.color[i]===value));
             lastNodes=nodes.map(node => ({...node,color:colors.get(node.key)}));
             if (!sameLayout) lastLayout={...partition(lastNodes,total,unit),total};
-            if (anchorKey!==null && cameraChanged && !options.keepPivot) setCentroid(anchorKey);
+            if (anchorKey==='all') { centroid=null; centroidKey=anchorKey; }
+            else if (anchorKey!==null && cameraChanged && !options.keepPivot) setCentroid(anchorKey);
             // Completing a sweep must leave the existing target on screen. Uploading it
             // again starts an unnecessary fade and resets the progress uniform to zero.
             if (sameLayout && sameTheme && selected===focusKey && sameFlow && (!previous || previous.phase===1)) {
@@ -1266,10 +1356,10 @@
                     return [...p,...value,...value,-1,...noChart,...noChart,-1,...slots(p)];
                 };
                 staticVertices=new Float32Array([
-                    ...triangles.flatMap(p => fixed(p,.02)),
-                    ...outline.flatMap(p => fixed(p,.13))
+                    ...triangles.flatMap(p => fixed(p,base[0]<.5 ? .021 : .032)),
+                    ...outline.flatMap(p => fixed(p,base[0]<.5 ? .164 : .188))
                 ]);
-                staticPoints=new Float32Array(points.flatMap(p => fixed(p,.20)));
+                staticPoints=new Float32Array(points.flatMap(p => fixed(p,.245)));
             }
             lastBase=base;
             const seen=new Set(), activeVertices=[], activeDots=[], next=new Map(), nextRendered=new Map();
@@ -1296,6 +1386,12 @@
                     ...chartVertex(barBefore,start,notch,barAfter),...chartVertex(barAfter,start,notch,barBefore),direction(edge.key,edge.a),...slots(points[edge.a]),
                     ...points[edge.b],...before,...to,phase,
                     ...chartVertex(barBefore,start+segment,notch,barAfter),...chartVertex(barAfter,start+segment,notch,barBefore),direction(edge.key,edge.b),...slots(points[edge.b]));
+                // Stable sampling keeps the glow tied to real fibres during history playback.
+                if (noise(id*113)<.22) {
+                    const reverse=direction(edge.key,edge.a)>direction(edge.key,edge.b);
+                    const start=points[reverse?edge.b:edge.a], end=points[reverse?edge.a:edge.b];
+                    activeDots.push(...start,...before,...to,-3,...end,noise(id*97),0,0,-1,...slots(start));
+                }
                 nextRendered.set(id,{before,after:to,edge});
                 if (nextEdge) next.set(id,nextEdge);
                 for (const vertex of [edge.a,edge.b]) {
@@ -1380,6 +1476,22 @@
                 resize();
             },
             load,
+            traceRoute(key) { routeKey=key; },
+            rebind(firstWeekday) {
+                if (weekday!==firstWeekday) {
+                    weekday=firstWeekday;
+                    wideSlots=calendarSlots(points,53,weekday);
+                    narrowSlots=calendarSlots(points,27,weekday);
+                    lastBase=null;
+                }
+                routeKey=null;
+                hovering=false;
+                drag=null;
+                coastX=coastY=0;
+                canvas.inert=false;
+                inYear=false;
+                if (yearData) yearAt=performance.now();
+            },
             seek(phase,held=false) {
                 if (!journey) return;
                 journey.phase=phase;
@@ -1387,6 +1499,7 @@
                 schedule();
             },
             reset() {
+                coastX=coastY=0;
                 yaw=defaultYaw;
                 pitch=defaultPitch;
                 resize();
@@ -1417,7 +1530,8 @@
 
 
 
-    function render(data) {
+    let releaseView, renderer;
+    function render(data,retained={}) {
         if (!data || !valid(data.tokens) || (!valid(data.hours) && !(standalone && data.hours === null)) || !data.days || !data.roles) return;
         const dates = Object.keys(data.days).sort();
         if (dates.length !== 365 || dates.at(-1) !== data.date) return;
@@ -1425,6 +1539,15 @@
         const first = epoch(dates[0]);
         if (!Number.isFinite(first) || !Number.isFinite(end) || (end - first) / dayMs >= 365) return;
 
+        // Source changes keep the live GPU surface. Release only bindings which outlive
+        // the replaced source labels (document, retained controls and observers).
+        const lifetime=new AbortController(), {signal}=lifetime;
+        const listen=(target,type,fn,options={})=>target.addEventListener(type,fn,{...options,signal});
+        const observe=(node,fn)=>{
+            const observer=new ResizeObserver(fn);
+            observer.observe(node);
+            signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
+        };
         const calendarStart = end - 364 * dayMs;
         const dayRows = dates.map(date => data.days[date]);
         const recorded = dayRows.filter(row => metrics.some(key => valid(row[key])));
@@ -1512,7 +1635,7 @@
         const none = Array(hasRoles ? 4 : 3).fill(null);
         const filters = [...none];
         const vocabulary=new Map(all('[data-project-copy]').map(el=>[el.dataset.projectCopy,el.textContent.trim()]));
-        const projects=describeProjects(data.projectContext ?? {},vocabulary,copy);
+        const projects=describeProjects(data.projectContext ?? {},vocabulary,copy,standalone);
         const palette = ['iris','moss','lagoon','fjord','ochre','rose'];
         const keys = aggregate(days,none).groups.map(group => [...group.keys()].sort());
         const roleNames = new Map(all('[data-role]').map(row => [row.dataset.role,row.querySelector('dt').textContent.trim()]));
@@ -1561,10 +1684,10 @@
         let filterOpener, chartOrigin, keepPivot=false;
         const share=get('[data-share]'), handoff=get('[data-handoff]');
         let windowStart, windowEnd, period, readings, peakDay, measured, playback, whole=false;
-        let metric='tokens', series='daily', brain, loading, paused=false;
+        let metric='tokens', series='daily', brain=retained.brain, loading, paused=retained.paused ?? false;
         let historyByGroup, context, filtered, comparison, perDay, allReadings, animateFrame, lastActive;
         const motion = () => !reduced.matches && !paused;
-        const visible = () => dialog.open && !document.hidden;
+        const visible = () => !signal.aborted && dialog.open && !document.hidden;
         const dayAt = stamp => days[(stamp-first)/dayMs];
         const visibleDays = () => whole ? period : [dayAt(selected)];
         const noOwn = () => filters.map((key,i) => i===layer ? null : key);
@@ -1591,6 +1714,7 @@
         // as the WebGL surface. Endpoints follow its camera including during a drag.
         const space=get('.usage-space'), cortex=get('[data-cortex]'), wires=get('[data-wires]');
         const compactScene=matchMedia('(max-width:760px) and (min-height:576px), (max-width:760px) and (orientation:portrait)');
+        const pathBudget=()=>compactScene.matches || innerHeight<576 ? 990 : 1900;
         const wideScene=matchMedia('(min-width:1000px) and (min-height:576px)');
         const svgTag=tag=>document.createElementNS(wires.namespaceURI,tag);
         const anchors=new Map(), activeAnchors=new Set(), wirePool=new Map(), pins=none.map(()=>new Map());
@@ -1617,6 +1741,33 @@
             return el;
         });
         let edges=[], pose=new Map(), chart=false, geometry, layoutFrame, magneticUntil=0;
+        // Preview the real intersections of a destination with the current selection.
+        // Leave the filters, playback clock and numeric readings intact.
+        let traced=null;
+        function traceRoute(pin=null) {
+            if (traced===pin) return;
+            traced=pin;
+            const connected=new Set(), regions=new Map();
+            if (pin && view==='brain' && !chart && projection?.ordinary && !playback) {
+                for (const {keys,value} of filtered.records) {
+                    if (keys[pin.dim]!==pin.el.value) continue;
+                    keys.forEach((key,i)=>connected.add(pins[i]?.get(key)));
+                    regions.set(keys[layer],(regions.get(keys[layer])||0)+value);
+                }
+            }
+            const highlight=regions.size>0;
+            let strongest, maximum=0;
+            for (const [region,value] of regions) if (value>maximum) { strongest=region; maximum=value; }
+            brain?.traceRoute(strongest);
+            for (const edge of edges) {
+                const match=connected.has(edge.pin) && regions.has(edge.key);
+                edge.g.classList.toggle('is-distant',highlight && !match);
+                edge.g.classList.toggle('is-traced',highlight && match);
+            }
+            for (const group of pins) for (const item of group.values()) {
+                item.el.classList.toggle('is-linked',highlight && connected.has(item));
+            }
+        }
         function makePin(dim,key) {
             const el=button('',key), name=document.createElement('span'), n=document.createElement('b');
             const dot=document.createElement('i'), size=document.createElement('small');
@@ -1629,9 +1780,15 @@
             el.append(dot,name,size,n);
             el.addEventListener('click',()=>choose(dim,key));
             rails[dim].querySelector('.usage-nodes').append(el);
-            pins[dim].set(key,{el,dot,n});
-            return pins[dim].get(key);
+            const pin={el,dot,n,dim};
+            pins[dim].set(key,pin);
+            el.addEventListener('pointerenter',e=>{ if (e.pointerType==='mouse') traceRoute(pin); });
+            el.addEventListener('pointerleave',()=>{ if (traced===pin) traceRoute(); });
+            el.addEventListener('focus',()=>{ if (el.matches(':focus-visible')) traceRoute(pin); });
+            el.addEventListener('blur',()=>{ if (traced===pin) traceRoute(); });
+            return pin;
         }
+        const clampShare=(n,local,all)=>Math.sqrt(Math.min(1,n/Math.max(1,local||all)));
         function connect(pin,dim,key,count,lit,shown,color=hue(layer,key)) {
             const id=dim+':'+pin.el.value+':'+key;
             let edge=wirePool.get(id);
@@ -1646,13 +1803,15 @@
                 wirePool.set(id,edge);
             }
             shown.add(edge);
-            const share=count/Math.max(1,context.tokens);
+            const share=clampShare(count,lit ? filtered.tokens : context.tokens,context.tokens);
             edge.g.style.color=color;
-            edge.g.style.opacity=lit ? Math.min(.95,.36+Math.sqrt(share)*.82) : .09;
-            edge.line.style.strokeWidth=(.68+Math.sqrt(share)*1.48)+'px';
-            edge.pulse.style.opacity=lit ? .94 : 0;
+            edge.g.style.opacity=lit ? .66+.34*share : .145;
+            edge.line.style.strokeWidth=((wideScene.matches ? 1.16 : .96)+share*(wideScene.matches ? 1.94 : 1.3))+'px';
+            edge.pulse.style.opacity=lit ? 1 : 0;
+            edge.pulse.style.strokeWidth=(1.9+share*2.1)+'px';
         }
         function updateOrbits() {
+            traceRoute();
             const shown=new Set();
             const grouped=!projection.ordinary && ['tokens','cost'].includes(metric);
             const readings=new Map(grouped ? projection.items.map(item=>[item.key,item]) : []);
@@ -1750,7 +1909,7 @@
                 }
                 const marker=anchors.get(key);
                 marker.style.color=readings.get(key)?.swatch.style.color ?? hue(layer,key);
-                marker.setAttribute('r',2+3.4*Math.sqrt(n/Math.max(1,grouped ? projection.total : filtered.tokens)));
+                marker.setAttribute('r',(compactScene.matches?2.45:3.1)+4.2*Math.sqrt(n/Math.max(1,grouped ? projection.total : filtered.tokens)));
             }
             magneticUntil=motion()?performance.now()+675:0;
             scheduleLayout();
@@ -1799,9 +1958,9 @@
                 pulse.setAttribute('d',path);
             }
         }
-        new ResizeObserver(scheduleLayout).observe(cortex);
-        compactScene.addEventListener('change',()=>{if (visible()) paint();});
-        wideScene.addEventListener('change',()=>{if (visible()) paint();});
+        observe(cortex,scheduleLayout);
+        listen(compactScene,'change',()=>{if (visible()) paint();});
+        listen(wideScene,'change',()=>{if (visible()) paint();});
         space.addEventListener('transitionend',scheduleLayout);
         function updateNumbers(span,roleUnknown=false) {
             const total=key=>{
@@ -1820,6 +1979,12 @@
                 text(output,next);
                 el.title=(partial?copy('filterRoleUnknown')+' · ≥ ':'')+(valid(value)?number.format(value):copy(key==='tokens' && roleUnknown?'filterRoleUnknown':'empty'))+' · '+
                     (key==='turns'||key==='hours' ? get('[data-hours-scope]').textContent : key==='cost' ? get('[data-detail="costCoverage"]').parentElement.firstElementChild.textContent+' '+(valid(price.share)?percentage.format(price.share):'—') : copy('readoutLabel'));
+            }
+            if (standalone && root.dataset.split) {
+                const output=filtered.groups[2].get('output') ?? 0;
+                const known=span.some(day=>valid(day.row.tokens)) && !roleUnknown;
+                text(get('[data-split="in"] strong'),format(known ? filtered.tokens-output : null));
+                text(get('[data-split="out"] strong'),format(known ? output : null));
             }
             text(get('[data-detail-metric]'),metricName(metric));
         }
@@ -1844,6 +2009,7 @@
         }
         const panelTrail=[];
         function panel(name,overview=false) {
+            traceRoute();
             const sheet=get('.usage-sheet');
             if (overview) panelTrail.length=0;
             const restore=!overview && name==='brain' && view!=='brain' ? panelTrail.pop() : null;
@@ -2029,7 +2195,7 @@
             else note=copy('readoutLabel')+' · '+number.format(value);
             text(el,note);
             focusScroll=false;
-            const unit=whole ? Math.max(1,Math.ceil(context.tokens/1.3e10))*1e7 : 1e7;
+            const unit=pathUnit(whole ? context.tokens : periodVolume,true,pathBudget());
             projection=projectScene(nodes,focused,unit);
             const top=projection.ordinary ? nodes.slice(0,5) : [...projection.items].sort((a,b)=>b.value-a.value).slice(0,5);
             if (space.classList.contains('is-fallback')) {
@@ -2066,9 +2232,14 @@
             if ((!annual && !['brain','details','lens'].includes(view)) || !visible()) { brain?.run(false); return; }
             if (!brain && !loading) {
                 loading=true;
-                brainRenderer(get('[data-cortex]'),weekday).catch(() => null).then(result => {
+                renderer??=brainRenderer(cortex,weekday).catch(() => null);
+                renderer.then(result => {
+                    if (signal.aborted) return;
                     brain=result;
-                    if (result) brain.onPose(followPose);
+                    if (result) {
+                        brain.rebind(weekday);
+                        brain.onPose(followPose);
+                    }
                     else {
                         space.classList.add('is-fallback');
                         get('[data-fallback]').hidden=false;
@@ -2137,7 +2308,7 @@
         const deltaColors={up:'var(--lagoon)',down:'var(--rose)',new:'var(--iris)',same:'var(--muted)',missing:'var(--muted)'};
         const shades=new Map();
         const historyCache=new Map();
-        let dailyStats, peakReading;
+        let dailyStats, peakReading, periodVolume;
         function history(filters) {
             const id=JSON.stringify(filters);
             if (!historyCache.has(id)) {
@@ -2243,7 +2414,7 @@
                 for (const node of nodes) items.push({...node,label:shortLabel(layer,node.key)+' · '+format(node.value)});
             } else if (mode!=='tokens') {
                 const max=Math.max(.000001,peakReading,total,mode==='cache'?1:0);
-                lineUnit=10**Math.ceil(Math.log10(max/1250));
+                lineUnit=pathUnit(max,mode==='turns',pathBudget());
             }
             const amplitude=ordinary ? scope.tokens : baseline ? total : volume;
             const intensity=amplitude>0 ? Math.min(1,Math.sqrt(amplitude/Math.max(.000001,peakReading||0))) : 0;
@@ -2254,7 +2425,7 @@
             }
             const active=ordinary ? focus ?? (nodes.some(n=>n.key===zoomPreview) ? zoomPreview : null) : null;
             return {items,total,mode,ordinary,options:{unit:lineUnit,focusKey:active,zoom:zoomLevel,keepPivot,
-                anchorKey:active ?? focus ?? filters.find(Boolean) ?? null,intensity,directions,compare:!!baseline&&!chart}};
+                anchorKey:global?'all':active ?? focus ?? filters.find(Boolean) ?? null,intensity,directions,compare:!!baseline&&!chart}};
         }
         function loadScene(scene,sweep=false) {
             const nodes=scene.items.slice().sort((a,b)=>a.key.localeCompare(b.key));
@@ -2271,7 +2442,7 @@
             for (const [key,value] of dist.groups[layer]) {
                 if (value>0) nodes.push({key,value,swatch:swatch(hue(layer,key)),activate:()=>choose(layer,key)});
             }
-            const destination=projectScene(nodes,filters[layer],1e7,stats,scope,dist);
+            const destination=projectScene(nodes,filters[layer],pathUnit(periodVolume,true,pathBudget()),stats,scope,dist);
             loadScene(destination,true);
             playback.primed=true;
         }
@@ -2629,7 +2800,7 @@
             if (focused) filterTrigger.focus({preventScroll:true});
         }
         placeFilter();
-        compactScene.addEventListener('change',placeFilter);
+        listen(compactScene,'change',placeFilter);
         const options=new Map();
         const pathOrder=[0,1,3,2].filter(dim=>dim<filters.length);
         const facetGrid=get('.usage-facets');
@@ -2761,7 +2932,7 @@
                 (currentCrumb() ?? filterTrigger).focus({preventScroll:true});
             }
         }
-        new ResizeObserver(fitCrumbs).observe(crumbStrip);
+        observe(crumbStrip,fitCrumbs);
         document.fonts?.ready.then(fitCrumbs);
 
         function updateCrumbs() {
@@ -3072,7 +3243,7 @@
             const ready=brain.year(grid,frame);
             dialog.classList.toggle('has-year-mesh',ready);
             return ready;
-        },previewCalendar,()=>whole?windowEnd:selected);
+        },previewCalendar,()=>whole?windowEnd:selected,signal);
         function updateCalendar() {
             const max=Math.max(.000001,...allReadings.filter(valid));
             points.forEach((point,i) => {
@@ -3159,10 +3330,10 @@
         fineScale.hidden=true;
         timelineBody.append(fineScale);
         let timelineWidth=0;
-        new ResizeObserver(entries=>{
+        observe(timelineBody,entries=>{
             timelineWidth=entries[0].contentRect.width;
             if (period && readings && visible()) followCurve((selected-windowStart)/dayMs);
-        }).observe(timelineBody);
+        });
         const xAt=index=>period.length===1 ? 320 : 640*index/(period.length-1);
         function positionCursor(x) {
             cursorX=x;
@@ -3300,6 +3471,7 @@
         function updateRibbon() {
             sparkCache.clear();
             historyByGroup=period.map(day=>aggregate([day],noOwn()));
+            periodVolume=Math.max(0,...period.map(day=>day.row.tokens ?? 0));
             const offset=(windowStart-first)/dayMs;
             const values=allReadings.slice(offset,offset+period.length);
             const peak=Math.max(0,...values.filter(valid));
@@ -3552,14 +3724,14 @@
             get('[data-dates]').focus();
         }
         // Some browsers make a repeated native cancel non-cancelable. Route Escape once.
-        dialog.addEventListener('keydown',event=>{
+        listen(dialog,'keydown',event=>{
             if (event.key==='Escape' && !event.defaultPrevented && event.target.type!=='date') {
                 if (event.repeat) event.preventDefault();
                 else backStep(event);
             }
         });
-        dialog.addEventListener('cancel',backStep);
-        dialog.addEventListener('pointerdown',event=>{
+        listen(dialog,'cancel',backStep);
+        listen(dialog,'pointerdown',event=>{
             if (!custom.hidden && !event.target.closest('[data-custom],[data-dates]')) closeDates();
         });
         let fineDrag=null;
@@ -3687,12 +3859,14 @@
                 brain?.run(false);
             }
         }
-        document.addEventListener('visibilitychange',resync);
-        reduced.addEventListener('change',resync);
-        matchMedia('(prefers-color-scheme: dark)').addEventListener('change',resync);
-        new MutationObserver(resync).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme-mode']});
-        get('[data-cortex]').addEventListener('webglcontextlost',event=>{
+        listen(document,'visibilitychange',resync);
+        listen(reduced,'change',resync);
+        listen(matchMedia('(prefers-color-scheme: dark)'),'change',resync);
+        const theme=new MutationObserver(resync);
+        theme.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme-mode']});
+        listen(get('[data-cortex]'),'webglcontextlost',event=>{
             event.preventDefault();
+            renderer=null;
             brain?.run(false);
             dialog.classList.remove('has-year-mesh','is-year-return');
             cortex.inert=false;
@@ -3703,6 +3877,10 @@
             markMotion();
             paint();
         });
+        if (brain) {
+            brain.rebind(weekday);
+            brain.onPose(followPose);
+        }
         toggle('metric',metric);
         setDepth('depth');
         markMotion();
@@ -3763,7 +3941,7 @@
             else paint();
             if (link?.[1] && link[1]!==iso(selected)) showHandoff(link[1]);
         }
-        opener.addEventListener('click',()=>open());
+        listen(opener,'click',()=>open());
         const command = get('[data-command]');
         command?.querySelector('button').addEventListener('click',async () => {
             const code = command.querySelector('code');
@@ -3803,7 +3981,7 @@
             setPreset(selected<end-29*dayMs?'all':'30');
             open();
         }
-        window.addEventListener('hashchange',()=>{
+        listen(window,'hashchange',()=>{
             const link=readLink();
             if (!link) return;
             const day=linkedDay(link);
@@ -3814,7 +3992,7 @@
             }
             openSharedDay(day);
         });
-        opener.addEventListener('pointerenter',()=>{
+        listen(opener,'pointerenter',()=>{
             if (loading || document.querySelector('[data-preload-brain]')) return;
             const link=document.createElement('link');
             link.rel='prefetch';
@@ -3822,7 +4000,7 @@
             link.dataset.preloadBrain='';
             document.head.append(link);
         },{once:true});
-        dialog.addEventListener('close',()=>{
+        listen(dialog,'close',()=>{
             stop();
             closeDates();
             hideHandoff();
@@ -3836,11 +4014,24 @@
             cancelAnimationFrame(cursorFrame);
 
         });
-        dialog.addEventListener('click',event=>{
+        listen(dialog,'click',event=>{
             if (event.target!==dialog) return;
             const box=dialog.getBoundingClientRect();
             if (event.clientX<box.left || event.clientX>box.right || event.clientY<box.top || event.clientY>box.bottom) dialog.close();
         });
+        releaseView=()=>{
+            stop();
+            lifetime.abort();
+            theme.disconnect();
+            cancelAnimationFrame(layoutFrame);
+            cancelAnimationFrame(animateFrame);
+            cancelAnimationFrame(cursorFrame);
+            clearTimeout(noticeTimer);
+            clearTimeout(settleGraph);
+            clearTimeout(shareTimer);
+            brain?.onPose(null);
+            return {brain,paused};
+        };
         root.hidden=false;
         if (standalone) document.querySelector('[data-status]').hidden = true;
         if (currentLink || standalone) open(currentLink);
@@ -3856,6 +4047,57 @@
         root.hidden = true;
     }
 
+    const template=standalone ? dialog.cloneNode(true) : null;
+    let switching=false;
+    async function switchSource(link) {
+        if (switching) return;
+        const id=new URL(link.href).searchParams.get('source');
+        if (!/^(codex|claude|ollama)$/.test(id)) return;
+        switching=true;
+        link.setAttribute('aria-busy','true');
+        try {
+            const response=await fetch('usage-'+id+'.json?current',{credentials:'omit',cache:'no-store',redirect:'error'});
+            if (!response.ok) throw new Error();
+            const data=await response.json();
+            if (!dialog.open) return;
+            if (data?.source!==id) throw new Error();
+            const retained=releaseView();
+            const canvas=get('[data-cortex]'), from=canvas.getBoundingClientRect();
+            const shell=template.cloneNode(true);
+            shell.querySelector('[data-cortex]').replaceWith(canvas);
+            dialog.className=template.className;
+            dialog.replaceChildren(...shell.childNodes);
+            delete root.dataset.split;
+            root.querySelector('[data-total="hours"]').parentElement.hidden=false;
+            history.replaceState(null,'',link.href);
+            root.dispatchEvent(new CustomEvent('usage-source',{detail:data}));
+            if (!render(data,retained)) throw new Error();
+            if (!reduced.matches && !retained.paused) {
+                const to=canvas.getBoundingClientRect();
+                const dx=from.x-to.x+(from.width-to.width)/2, dy=from.y-to.y+(from.height-to.height)/2;
+                if (from.width && to.width && from.height && to.height) {
+                    const scale=Math.min(from.width/to.width,from.height/to.height);
+                    canvas.animate([{transform:'translate('+dx+'px,'+dy+'px) scale('+scale+')'},{transform:'none'}],
+                        {duration:640,easing:'cubic-bezier(.22,.74,.24,1)'});
+                }
+                for (const node of all('.usage-orbit,[data-wires],.usage-transport,.usage-context'))
+                    node.animate([{opacity:0},{opacity:1}],{duration:480,easing:'ease-out'});
+            }
+            get('[data-panel="lens"]').focus({preventScroll:true});
+        } catch {
+            // A stale local snapshot may have been replaced by a rescan in a second tab.
+            location.assign(link.href);
+        } finally {
+            link.removeAttribute('aria-busy');
+            switching=false;
+        }
+    }
+    if (standalone) root.addEventListener('click',event=>{
+        const link=event.target.closest('[data-sources] a');
+        if (!link || event.button!==0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        switchSource(link);
+    });
     fetch(root.dataset.source || 'usage.json', {
         cache:'no-store',
         credentials:'omit', referrerPolicy:'no-referrer', redirect:'error',
@@ -3864,6 +4106,7 @@
         if (!response.ok) throw new Error('Usage unavailable');
         return response.json();
     }).then(data => {
+        if (standalone && data?.source) root.dispatchEvent(new CustomEvent('usage-source',{detail:data}));
         if (!render(data)) unavailable(data === null ? '[data-empty]' : '[data-failed]');
     }).catch(() => unavailable('[data-failed]'));
 })();
