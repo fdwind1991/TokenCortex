@@ -11,15 +11,15 @@
     font-display: swap;
 }
 :root {
-    color-scheme: light dark;
-    --bg: light-dark(#fbf8f2, #050506);
-    --fg: light-dark(#141515, #f6f2ea);
-    --muted: light-dark(#626963, #aaa39a);
-    --line: light-dark(rgb(22 28 30 / .12), rgb(255 255 255 / .12));
-    --line-strong: light-dark(rgb(22 28 30 / .24), rgb(255 255 255 / .24));
+    color-scheme: dark;
+    --bg: #050506;
+    --fg: #f6f2ea;
+    --muted: #aaa39a;
+    --line: rgb(255 255 255 / .12);
+    --line-strong: rgb(255 255 255 / .24);
     --studio-rule: color-mix(in oklab, var(--fg), transparent 82%);
-    --hot: light-dark(#d94a36, #ff735f);
-    --violet: light-dark(#6650c8, #b7a4ff);
+    --hot: #ff735f;
+    --violet: #b7a4ff;
     --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
     font-family: Inter, system-ui, sans-serif;
     background: var(--bg);
@@ -227,7 +227,7 @@ input, button { font: inherit }
 /* The loader owns one viewport. The same renderer can temporarily live in its stage. */
 [data-status][hidden], [data-status] [hidden] { display:none!important }
 body > [data-status]:has([data-pending]:not([hidden])) {
-    --assembly-ink:light-dark(#5d46ac,#c1aeff);
+    --assembly-ink:#c1aeff;
     --assembly-line:color-mix(in srgb,var(--assembly-ink) 25%,var(--line));
     display:grid;
     align-content:center;
