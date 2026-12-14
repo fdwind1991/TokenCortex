@@ -365,38 +365,14 @@ body > [data-status]:has([data-pending]:not([hidden])) {
     height:clamp(10rem,55dvh,34rem);
     overflow:hidden;
 }
-[data-assembly]::before,
-[data-assembly]::after,
-.assembly-axis {
-    content:'';
-    position:absolute;
-    inset:50% auto auto 50%;
-    transform:translate(-50%,-50%);
-    pointer-events:none;
+[data-assembly][tabindex] {
+    touch-action:none;
+    user-select:none;
+    -webkit-user-select:none;
+    cursor:grab;
 }
-[data-assembly]::before {
-    width:min(84%,56dvh);
-    aspect-ratio:1.45;
-    border:1px solid var(--assembly-line);
-    border-radius:50%;
-    opacity:.48;
-}
-[data-assembly]::after {
-    width:min(76%,50dvh);
-    aspect-ratio:1.45;
-    border:1px dashed var(--assembly-line);
-    border-radius:50%;
-    opacity:.28;
-}
-.assembly-axis {
-    width:min(94%,64dvh);
-    height:min(72%,25rem);
-    background:
-        linear-gradient(var(--assembly-line),var(--assembly-line)) center / 100% 1px,
-        linear-gradient(var(--assembly-line),var(--assembly-line)) center / 1px 100%;
-    background-repeat:no-repeat;
-    opacity:.32;
-}
+[data-assembly][tabindex]:active { cursor:grabbing }
+[data-assembly]:focus-visible { outline:2px solid var(--assembly-ink); outline-offset:-2px }
 [data-assembly] > canvas {
     position:absolute;
     inset:0;
@@ -456,8 +432,6 @@ body > [data-status]:has([data-pending]:not([hidden])) {
 }
 @media (max-width:760px) {
     [data-assembly] { height:clamp(10rem,48dvh,26rem) }
-    [data-assembly]::before { width:min(88%,50dvh) }
-    [data-assembly]::after { width:min(80%,44dvh) }
 }
 @media (max-height:490px) {
     [data-assembly] { height:clamp(6rem,52dvh,15rem) }

@@ -1646,7 +1646,10 @@
             const events=new AbortController();
             const {signal}=events;
             const repaint=()=>resize();
-            introduction={status,level:0,tick:0};
+            introduction={status,level:0,tick:0,manual:false};
+            const stage=surface.parentElement;
+            stage.tabIndex=0;
+            bindRotation(stage,signal);
             load([],0);
             status.addEventListener('assembly-progress',repaint,{signal});
             document.addEventListener('visibilitychange',repaint,{signal});
@@ -1654,8 +1657,14 @@
             matchMedia('(prefers-color-scheme: dark)').addEventListener('change',repaint,{signal});
             return success=>{
                 events.abort();
-                if (success && introduction.tick && !reduced.matches)
-                    handoff={box:surface.getBoundingClientRect(),level:introduction.level,start:0};
+                if (drag && stage.hasPointerCapture(drag.id)) stage.releasePointerCapture(drag.id);
+                drag=null;
+                coastX=coastY=0;
+                stage.removeAttribute('tabindex');
+                if (success && introduction.tick && !reduced.matches) {
+                    handoff={box:surface.getBoundingClientRect(),level:introduction.level,start:0,
+                        yaw:viewYaw-yaw,pitch:viewPitch-pitch};
+                }
                 introduction=null;
                 gl.uniform2f(assemblyUniform,0,0);
                 if (frame!==null) cancelAnimationFrame(frame);
@@ -1667,7 +1676,7 @@
             if (document.hidden || gl.isContextLost() || !surface.clientWidth || !surface.clientHeight) return;
             const active=!reduced.matches;
             const elapsed=introduction.tick ? Math.min(140,now-introduction.tick) : 0;
-            if (!dirty && active && elapsed<32) return schedule();
+            if (!dirty && !drag && active && elapsed<32) return schedule();
             const value=Number(introduction.status.dataset.fraction);
             const level=Number.isFinite(value) ? clamp(value,0,1) : introduction.level;
             introduction.level+=active && elapsed ? (level-introduction.level)*(1-Math.exp(-elapsed/175)) : level-introduction.level;
@@ -1675,11 +1684,12 @@
             if (dirty) fitSurface(surface);
             dirty=false;
             if (active) time+=elapsed/1000;
-            const y=yaw+(active ? .12*Math.sin(time*.49) : 0);
-            const p=pitch+(active ? .035*Math.sin(time*.37+.7) : 0);
+            const drift=active && !introduction.manual;
+            viewYaw=yaw+(drift ? .12*Math.sin(time*.49) : 0);
+            viewPitch=pitch+(drift ? .035*Math.sin(time*.37+.7) : 0);
             gl.clear(gl.COLOR_BUFFER_BIT);
-            gl.uniform2f(angle,y,p);
-            gl.uniform3f(cameraUniform,...frameCortex(points,y,p,fit,camera));
+            gl.uniform2f(angle,viewYaw,viewPitch);
+            gl.uniform3f(cameraUniform,...frameCortex(points,viewYaw,viewPitch,fit,camera));
             gl.uniform1f(paper,matchMedia('(prefers-color-scheme: dark)').matches ? 0 : 1);
             gl.uniform1f(ambientTime,time);
             gl.uniform1f(livingUniform,active ? 1 : 0);
@@ -1759,9 +1769,9 @@
             const hotspot=pose.get(routeKey);
             gl.uniform3f(probeUniform,hotspot ? 2*hotspot.x-1 : probeX,hotspot ? 1-2*hotspot.y : probeY,probeWeight);
             const rigMoving=aim(now,active);
-            const sway=compare ? .30 : 1;
-            viewYaw=yaw+camera[3]+.041*Math.sin(time*.49)*living*sway;
-            viewPitch=pitch+camera[4]+.028*Math.sin(time*.37+.7)*living*sway;
+            const sway=(compare ? .30 : 1)*(1-opening);
+            viewYaw=yaw+camera[3]+.041*Math.sin(time*.49)*living*sway+opening*(handoff?.yaw ?? 0);
+            viewPitch=pitch+camera[4]+.028*Math.sin(time*.37+.7)*living*sway+opening*(handoff?.pitch ?? 0);
             viewCamera=frameCortex(points,viewYaw,viewPitch,fit,camera,projectedXY);
             gl.uniform3f(cameraUniform,...viewCamera.slice(0,3));
             gl.uniform2f(angle,viewYaw,viewPitch);
@@ -1921,54 +1931,77 @@
             });
             if (picked!==-1) nodes[picked]?.activate();
         }
-        region.addEventListener('pointerdown',event => {
-            if (!event.isPrimary || event.button!==0) return;
-            region.setPointerCapture(event.pointerId);
-            coastX=coastY=0;
-            drag={id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,moved:false,
-                time:event.timeStamp,sensitivity:clamp(4/region.clientWidth,.0042,.012)};
-        });
-        region.addEventListener('pointermove',event => {
-            if (drag?.id!==event.pointerId) {
-                if (!drag && event.pointerType==='mouse' && paintedMorph<.1) {
-                    hovering=true;
-                    probeX=2*event.offsetX/region.clientWidth-1;
-                    probeY=1-2*event.offsetY/region.clientHeight;
+        // The loader and the dashboard share camera angles and sensitivity.
+        // Only a gesture on the dashboard can pick a node or start momentum.
+        function bindRotation(control,signal) {
+            const interactive=control===region;
+            const on=(type,fn)=>control.addEventListener(type,fn,{signal});
+            function takeControl() {
+                coastX=coastY=0;
+                if (!interactive && !introduction.manual) {
+                    yaw=viewYaw;
+                    pitch=viewPitch;
+                    introduction.manual=true;
                 }
-                return;
             }
-            const x=event.clientX-drag.x, y=event.clientY-drag.y;
-            if (!drag.moved && Math.hypot(x,y)<7) return;
-            drag.moved=true;
-            if (paintedMorph<.65) {
-                const lastYaw=yaw,lastPitch=pitch,dt=Math.max(10,event.timeStamp-drag.time);
-                yaw=drag.yaw+x*drag.sensitivity;
-                pitch=clamp(drag.pitch+y*drag.sensitivity*.78,-1.3,1.3);
-                drag.time=event.timeStamp;
-                coastX=.52*coastX+.48*clamp((yaw-lastYaw)/dt,-.002,.002);
-                coastY=.52*coastY+.48*clamp((pitch-lastPitch)/dt,-.0015,.0015);
+            on('pointerdown',event=>{
+                if (!event.isPrimary || event.button!==0 || drag) return;
+                control.setPointerCapture(event.pointerId);
+                takeControl();
+                drag={id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,moved:false,
+                    time:event.timeStamp,sensitivity:clamp(4/control.clientWidth,.0042,.012)};
+            });
+            on('pointermove',event=>{
+                if (drag?.id!==event.pointerId) {
+                    if (interactive && !drag && event.pointerType==='mouse' && paintedMorph<.1) {
+                        hovering=true;
+                        probeX=2*event.offsetX/control.clientWidth-1;
+                        probeY=1-2*event.offsetY/control.clientHeight;
+                    }
+                    return;
+                }
+                const x=event.clientX-drag.x, y=event.clientY-drag.y;
+                if (!drag.moved && Math.hypot(x,y)<7) return;
+                drag.moved=true;
+                if (paintedMorph<.65) {
+                    const lastYaw=yaw,lastPitch=pitch,dt=Math.max(10,event.timeStamp-drag.time);
+                    yaw=drag.yaw+x*drag.sensitivity;
+                    pitch=clamp(drag.pitch+y*drag.sensitivity*.78,-1.3,1.3);
+                    drag.time=event.timeStamp;
+                    if (interactive) {
+                        coastX=.52*coastX+.48*clamp((yaw-lastYaw)/dt,-.002,.002);
+                        coastY=.52*coastY+.48*clamp((pitch-lastPitch)/dt,-.0015,.0015);
+                    }
+                }
+                schedule();
+            });
+            if (interactive) on('pointerleave',()=>{hovering=false;});
+            on('pointerup',event=>{
+                if (drag?.id!==event.pointerId) return;
+                if (interactive && !drag.moved) pick(event);
+                if (!drag?.moved || event.timeStamp-drag.time>85) coastX=coastY=0;
+                drag=null;
+                schedule();
+            });
+            function cancel(event) {
+                if (drag?.id!==event.pointerId) return;
+                drag=null;
+                coastX=coastY=0;
             }
-            schedule();
-        });
-        region.addEventListener('pointerleave',()=>{hovering=false;});
-        region.addEventListener('pointerup',event => {
-            if (drag?.id===event.pointerId && !drag.moved) pick(event);
-            if (!drag?.moved || event.timeStamp-drag.time>85) coastX=coastY=0;
-            drag=null;
-            schedule();
-        });
-        region.addEventListener('pointercancel',() => { drag=null; coastX=coastY=0; });
-        region.addEventListener('lostpointercapture',() => { if (drag) coastX=coastY=0; drag=null; });
-        region.addEventListener('keydown',event => {
-            if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key)) return;
-            event.preventDefault();
-            coastX=coastY=0;
-            if (event.key==='Home') { yaw=defaultYaw; pitch=defaultPitch; }
-            yaw+=event.key==='ArrowLeft'?-.18:event.key==='ArrowRight'?.18:0;
-            pitch=Math.max(-1.3,Math.min(1.3,pitch+(event.key==='ArrowUp'?-.13:event.key==='ArrowDown'?.13:0)));
-            dirty=true;
-            schedule();
-        });
+            on('pointercancel',cancel);
+            on('lostpointercapture',cancel);
+            on('keydown',event=>{
+                if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key)) return;
+                event.preventDefault();
+                takeControl();
+                if (event.key==='Home') { yaw=defaultYaw; pitch=defaultPitch; }
+                yaw+=event.key==='ArrowLeft'?-.18:event.key==='ArrowRight'?.18:0;
+                pitch=clamp(pitch+(event.key==='ArrowUp'?-.13:event.key==='ArrowDown'?.13:0),-1.3,1.3);
+                dirty=true;
+                schedule();
+            });
+        }
+        bindRotation(region);
 
         function load(nodes,total,options={}) {
             const unit=options.unit>0 ? options.unit : 1e7;

@@ -15,7 +15,7 @@ This downloads the ready-to-run application from GitHub and opens a local URL in
 To pin the release, use
 
 ```sh
-npx -y github:fdwind1991/TokenCortex#v1.2.0
+npx -y github:fdwind1991/TokenCortex#v1.2.1
 ```
 
 To explore without scanning local activity, use
@@ -48,7 +48,7 @@ npx -y github:fdwind1991/TokenCortex --data "$HOME/.codex" --data "/path/to/seco
 
 By default, the first available source opens in the order Codex, Claude Code, Ollama. Use the **source name under the title** or **Overview** to switch. On wide screens, select another source directly in the header. Each source has its own total and calendar. Switching keeps the same WebGL canvas and uses the latest scan. With at least two recorded sources, **All models** shows their combined 365-day window. Source names distinguish identical model IDs. The totals count source readings. A client and its inference server may both record the same request. Use individual sources for roles, tool calls, time, tasks and price estimates.
 
-During longer scans, the brain assembles as files are processed. The progress bar shows the file count, not the percentage of elapsed time. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested.
+During longer scans, the brain assembles as files are processed. Drag the loading brain or focus it and use the arrow keys. The network keeps the angle you chose. Press Home to reset the view. The progress bar tracks the number of files processed. If the reader finds no usable activity, it explains what to check. Demo data appears only when requested.
 
 ## Reading the network
 
