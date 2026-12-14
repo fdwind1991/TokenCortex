@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
-import { readUsage } from '../lib/usage.mjs';
+import { combinedUsage, readUsage } from '../lib/usage.mjs';
 
 const BASE = Date.parse(new Date(2024,0,9,12).toISOString());
 const at = (hours = 0) => new Date(BASE + hours * 3600000).toISOString();
@@ -60,12 +60,104 @@ test('builds exact role, model, project, time and activity vectors from structur
         tokens:124,hours:1.5,turns:2,models:{'gpt-6.2-sol':[64,42,9,5,4,0]},
         projects:{p01:{'gpt-6.2-sol':[64,42,9,5,4,0]}},
         agents:{p01:{'gpt-6.2-sol':{main:[56,40,5,5,4,0],developer:[8,2,4,0,0,0]}}},
+        work:[['p01','gpt-6.2-sol','main',3600000,1],['p01','turn_gap','developer',1800000,1]],
     });
     assert.deepEqual(result.days['2024-01-08'],{tokens:null,hours:null,turns:null,models:{},projects:{},agents:{}});
     assert.equal(result.partial,false);
     for(const text of ['SECRET TEST MESSAGE',origin,'fake A','turn A','/fake/private/path']) {
         assert.ok(!JSON.stringify(result).includes(text));
     }
+});
+
+test('completed work attributes exact turns and preserves zero and unknown durations',async t=>{
+    const home = await fixture(t);
+    const start = (turn_id,hour) => event('task_started',{turn_id},hour);
+    const finish = (turn_id,hour,duration_ms) => event('task_complete',{turn_id,duration_ms},hour);
+    const records = [
+        meta('private-work-session',{source:'cli'}),
+        start('older',0),
+        model('gpt-6.2-sol','older'),
+        start('active',0),
+        model('gpt-5.5','active'),
+        finish('older',1,60000),finish('older',1,60000),
+        finish('active',1,0),
+        model('gpt-6.2-sol','untimed'),
+        finish('untimed',1),
+        start('ambiguous',1),
+        {...model('gpt-6.2-sol','ambiguous'),timestamp:at(1)},
+        {...model('gpt-5.5','ambiguous'),timestamp:at(2)},
+        finish('ambiguous',2,120000),
+        finish('no-model',2,30000),
+        model('fixture-private-model','private-turn'),
+        finish('private-turn',13,45000),
+        event('task_complete',{turn_id:'cancelled',status:'cancelled',duration_ms:99999},13),
+    ];
+    await logfile(home,'sessions/work.jsonl',records);
+    await logfile(home,'archived_sessions/work-copy.jsonl',records);
+    const result = await readUsage(home);
+    const next = '2024-01-10';
+    const rows = result.days[DAY];
+    assert.equal(rows.tokens,null);
+    assert.equal(rows.hours,null);
+    assert.equal(rows.turns,5);
+    assert.deepEqual(rows.work,[
+        ['p01','gpt-5.5','main',0,1],
+        ['p01','gpt-6.2-sol','main',null,2],
+        ['p01','turn_gap','main',150000,2],
+    ]);
+    assert.equal(result.days[next].hours,45000/3600000);
+    assert.deepEqual(result.days[next].work,[['p01','unlisted','main',45000,1]]);
+    assert.equal(result.projectContext.p01.kind,'folder');
+    assert.ok(!Object.hasOwn(result.days['2024-01-08'],'work'));
+    assert.doesNotMatch(JSON.stringify(rows.work),/private-work-session|private-turn|fixture-private-model/);
+    assert.ok(!Object.hasOwn(combinedUsage({codex:result}).days[DAY],'work'));
+});
+
+test('model attribution is conservative when identical completions have conflicting context timing',async t=>{
+    async function readCopies(contextHours) {
+        const home = await fixture(t);
+        for (const [index,hour] of contextHours.entries()) {
+            const dir = index === 0 ? 'sessions' : 'archived_sessions';
+            await logfile(home,dir+'/copy-'+index+'.jsonl',[
+                meta('private-task-copy',{source:'cli'}),
+                event('task_started',{turn_id:'t1'}),
+                {...model('gpt-6.2-sol','t1'),timestamp:at(hour)},
+                count({total:11,input:11,turn:'t1',hour:1}),
+                event('task_complete',{turn_id:'t1',duration_ms:7000},1),
+            ]);
+        }
+        const data = await readUsage(home);
+        assert.equal(data.tokens,11);
+        assert.equal(data.days[DAY].turns,1);
+        assert.equal(data.days[DAY].hours,7000/3600000);
+        return {work:data.days[DAY].work,partial:data.partial};
+    }
+    const unknown = {work:[['p01','turn_gap','main',7000,1]],partial:true};
+    assert.deepEqual(await readCopies([0,2,0]),unknown);
+    assert.deepEqual(await readCopies([2,0,2]),unknown);
+    assert.deepEqual(await readCopies([0,0]),{work:[['p01','gpt-6.2-sol','main',7000,1]],partial:false});
+});
+
+test('an aborted turn ignores trailing completions and can finish a verified retry',async t=>{
+    const home = await fixture(t);
+    await logfile(home,'sessions/retry.jsonl',[
+        meta('private-abort-session',{source:'cli'}),
+        event('task_started',{turn_id:'retry'}),
+        model('gpt-6.2-sol','retry'),
+        event('turn_aborted',{turn_id:'retry'},1),
+        event('task_complete',{turn_id:'retry',duration_ms:123},1.5),
+        event('task_started',{turn_id:'retry'},2),
+        {...model('gpt-5.5','retry'),timestamp:at(2)},
+        event('task_complete',{turn_id:'retry',started_at:at(),duration_ms:456},2.5),
+        event('task_complete',{turn_id:'retry',duration_ms:7000},3),
+        event('task_started',{turn_id:'cancelled'},4),
+        event('turn_aborted',{turn_id:'cancelled'},5),
+        event('task_complete',{turn_id:'cancelled',duration_ms:9999},6),
+    ]);
+    const data = await readUsage(home);
+    assert.equal(data.hours,7000/3600000);
+    assert.equal(data.days[DAY].turns,1);
+    assert.deepEqual(data.days[DAY].work,[['p01','gpt-5.5','main',7000,1]]);
 });
 
 test('deduplicates archive copies by session and duplicated imports by exact evidence', async t=>{

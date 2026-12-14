@@ -1044,3 +1044,39 @@ test('model focus reuses the exact project vertices, edges and pulse tours even 
         }
     }
 });
+
+test('hours and tasks weight shared project-model routes by completions, independently of tokens', () => {
+    const workIndex = new Function('valid',existing('workIndex')+';return workIndex')(n=>Number.isFinite(n)&&n>=0);
+    const {days}=setup().usageIndex({days:{
+        '2026-12-01':{...MISSING,hours:3,turns:9,work:[
+            ['p01','a','main',7200000,1],['p01','b','main',3600000,2],['p02','b','review',0,6]
+        ]},
+        '2026-12-02':{...MISSING,hours:null,turns:2,work:[
+            ['p02','a','review',null,1],['p01','b','main',3600000,1]
+        ]},
+        '2026-12-03':ZERO,
+        '2026-12-04':MISSING,
+        '2026-12-05':PRICE_FIXTURE['2026-12-01']
+    }});
+    const work=workIndex(days);
+    const period=days.slice(0,4);
+    const hours=work.select(period,'hours',NONE);
+    const tasks=work.select(period,'turns',NONE);
+    assert.deepEqual([...hours.groups[0]],[['p01',3]]);
+    assert.deepEqual([...hours.groups[1]],[['a',2],['b',1]]);
+    assert.deepEqual([...tasks.groups[0]],[['p01',4],['p02',7]]);
+    assert.deepEqual([...tasks.groups[1]],[['a',2],['b',9]]);
+    assert.deepEqual([...tasks.groups[3]],[['main',4],['review',7]]);
+    assert.equal(hours.measured,2);
+    assert.equal(tasks.measured,3);
+    assert.equal(work.select([days[1]],'hours',NONE).records.length,0);
+    assert.equal(work.select([days[2]],'hours',NONE).measured,1);
+    assert.equal(work.select([days[3]],'hours',NONE).measured,0);
+    assert.equal(work.select(days,'hours',NONE),null,'legacy totals cannot imply a route');
+    const filters=['p01','a','cacheRead','main'];
+    assert.equal(work.select(period,'turns',filters).total,1);
+    assert.equal(work.select(period,'turns',filters,1).total,4);
+    assert.equal(work.select(period,'hours',filters).total,2);
+    const modelPlan=new Function(existing('modelPlan')+';return modelPlan')();
+    assert.deepEqual([...modelPlan(tasks.records,null).projects.get('p02').volumes],[['b',6],['a',1]]);
+});

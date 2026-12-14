@@ -33,7 +33,7 @@
     const format = (value, metric = 'tokens') => {
         if (!valid(value)) return '—';
         if (metric==='cache') return percentage.format(value);
-        if (metric==='hoursPerTask' && value>0 && value<.01) return '<'+number.format(.01);
+        if ((metric==='hoursPerTask' || metric==='hours') && value>0 && value<.01) return '<'+number.format(.01);
         return (metric==='tokens'||metric==='efficiency' ? compact : metric==='cost'||metric==='costPerTask' ? usd : number).format(value);
     };
     const sum = values => values.reduce((total, value) => total + value, 0);
@@ -204,6 +204,48 @@
         }
 
         return {days, aggregate, hasRoles};
+    }
+
+    // Work belongs to the completion day. A task may have no token reading
+    // that day, and there is no duration or count for an individual token type.
+    function workIndex(days) {
+        const readings=new WeakMap();
+        const keys=[new Set(),new Set(),null,new Set()];
+        for (const day of days) {
+            const {work,hours,turns}=day.row;
+            if (!Array.isArray(work)) continue;
+            const samples={hours:[],turns:[]};
+            for (const [project,model,role,ms,count] of work) {
+                const route=[project,model,null,role];
+                if (valid(turns) && count>0) samples.turns.push({keys:route,value:count});
+                if (valid(hours) && ms>0) samples.hours.push({keys:route,value:ms/3600000});
+                for (const i of [0,1,3]) keys[i].add(route[i]);
+            }
+            readings.set(day,samples);
+        }
+        const records=(day,mode)=>readings.get(day)?.[mode] ?? [];
+        function select(span,mode,filters,except=-1) {
+            const groups=[new Map(),new Map(),null,new Map()];
+            const selected=[];
+            let total=0, measured=0;
+            const [project,model,,role]=filters;
+            for (const day of span) {
+                if (!valid(day.row[mode])) continue;
+                if (!readings.has(day) && day.row[mode]>0) return null;
+                measured++;
+                for (const record of records(day,mode)) {
+                    const {keys,value}=record;
+                    if ((except!==0 && project && project!==keys[0]) ||
+                        (except!==1 && model && model!==keys[1]) ||
+                        (except!==3 && role && role!==keys[3])) continue;
+                    selected.push(record);
+                    total+=value;
+                    for (const i of [0,1,3]) groups[i].set(keys[i],(groups[i].get(keys[i]) ?? 0)+value);
+                }
+            }
+            return {groups,records:selected,total,measured};
+        }
+        return {records,keys,select};
     }
 
     function yearGPU(gl) {
@@ -677,10 +719,11 @@
 
     // The full unfiltered snapshot sets the available space. Reserve room for
     // both short bursts and long-running projects, even on days they are quiet.
-    function projectProfile(days) {
+    function projectProfile(days,recordsFor=day=>day.records) {
         const totals=new Map(), peaks=new Map();
         let maximum=0, sum=0;
-        for (const {records} of days) {
+        for (const day of days) {
+            const records=recordsFor(day);
             const daily=new Map();
             let volume=0;
             for (const {keys:[key],value} of records) {
@@ -3006,8 +3049,15 @@
         const vocabulary=new Map(all('[data-project-copy]').map(el=>[el.dataset.projectCopy,el.textContent.trim()]));
         const projects=describeProjects(data.projectContext ?? {},vocabulary,copy,standalone);
         const palette = ['iris','moss','lagoon','fjord','ochre','rose'];
+        const work=workIndex(days);
         const {weights:territories}=projectProfile(days);
+        // Keep completion-only projects visible without inventing token events.
+        for (const key of work.keys[0]) if (!territories.has(key)) territories.set(key,1/Math.max(1,work.keys[0].size,territories.size));
         const keys = aggregate(days,none).groups.map(group => [...group.keys()].sort());
+        for (const dim of [0,1,3]) if (keys[dim]) {
+            const known=new Set(keys[dim]);
+            for (const key of work.keys[dim]) if (!known.has(key)) keys[dim].push(key);
+        }
         const roleNames = new Map(all('[data-role]').map(row => [row.dataset.role,row.querySelector('dt').textContent.trim()]));
         // The entire roster stays available in the role chart, even on quiet days.
         const roleOrder=[...roleNames.keys()].filter(k=>k!=='subs' && counts[k]>0);
@@ -3132,13 +3182,13 @@
             traced=pin;
             const connected=new Set(), regions=new Map();
             if (pin && view==='brain' && !chart && projection?.ordinary && !playback) {
-                for (const {keys,value} of filtered.records) {
+                for (const {keys,value} of (projection.work ?? filtered).records) {
                     if (keys[pin.dim]!==pin.el.value) continue;
                     keys.forEach((key,i)=>{
                         const port=pins[i]?.get(key);
                         connected.add(i===0 && !port?.el.classList.contains('is-present') ? projectHub : port);
                     });
-                    const region=keys[projection.spatial ? 0 : layer];
+                    const region=keys[projection.work || projection.spatial ? 0 : layer];
                     regions.set(region,(regions.get(region)||0)+value);
                 }
             }
@@ -3204,8 +3254,9 @@
         }
         function channelState() {
             if (!geometry || view!=='brain' || chart || !edges.length) return null;
-            return {geometry,edges,vertical:compactScene.matches,layer:projection.spatial ? 0 : layer,records:projection.ordinary ? filtered.records : null,
-                ceiling:whole ? context.tokens : periodVolume};
+            return {geometry,edges,vertical:compactScene.matches,layer:projection.work || projection.spatial ? 0 : layer,
+                records:projection.ordinary ? (projection.work ?? filtered).records : null,
+                ceiling:projection.ceiling ?? (whole ? context.tokens : periodVolume)};
         }
         // Only a project that has no individual label uses the Projects control
         // as a shared port. Its registered models still own their exact tips.
@@ -3267,9 +3318,14 @@
             const shown=new Set();
             const grouped=!projection.ordinary && ['tokens','cost'].includes(metric);
             const readings=new Map(grouped ? projection.items.map(item=>[item.key,item]) : []);
-            space.classList.toggle('has-destinations',grouped);
+            const flow=projection.work ?? filtered;
+            const ceiling=projection.ceiling ?? (whole ? context.tokens : periodVolume);
+            space.classList.toggle('has-destinations',grouped || !!projection.work);
             rails.forEach((rail,dim)=>{
-                const dist=filters[dim] ? aggregate(visibleDays(),filters.map((k,i)=>i===dim?null:k)) : filtered;
+                const activity=dim!==2 && projection.work;
+                const dist=activity ? (filters[dim] ? work.select(visibleDays(),metric,filters,dim) : flow) :
+                    filters[dim] ? aggregate(visibleDays(),filters.map((k,i)=>i===dim?null:k)) : filtered;
+                const total=activity ? dist.total : dist.tokens;
                 const totals=dist.groups[dim];
                 const limit=dim===1 ? totals.size : compactScene.matches || dim>=2 || innerHeight<576 ? 3 : 4;
                 const focus=filters[dim];
@@ -3277,7 +3333,7 @@
                 const preview=dim===layer && projection.ordinary ? zoomPreview : null;
                 const heading=rail.querySelector('[data-expand]');
                 if (dim<2) {
-                    const unit=projected || metric==='tokens' ? '' : copy('tokens');
+                    const unit=activity ? titleFor(metric) : projected || metric==='tokens' ? '' : copy('tokens');
                     if (unit) heading.dataset.unit=unit;
                     else delete heading.dataset.unit;
                 }
@@ -3301,12 +3357,12 @@
                     ids.splice(0,ids.length,...slots.map(key=>key ?? arrivals.shift()));
                 }
                 if (dim===0) {
-                    const others=projection.ordinary ? [...filtered.groups[0]].filter(([key])=>!ids.includes(key)) : [];
+                    const others=projection.ordinary ? [...flow.groups[0]].filter(([key])=>!ids.includes(key)) : [];
                     projectHub.dot.hidden=!others.length;
                     if (others.length) {
                         const amount=sum(others.map(([,n])=>n));
-                        connect(projectHub,0,amount,true,shown,.5,whole ? context.tokens : periodVolume,null);
-                        projectHub.el.title=others.length+' more projects · '+format(amount);
+                        connect(projectHub,0,amount,true,shown,.5,ceiling,null);
+                        projectHub.el.title=others.length+' more projects · '+format(amount,activity ? metric : 'tokens');
                     } else projectHub.el.removeAttribute('title');
                 }
                 if (dim===1) {
@@ -3356,19 +3412,19 @@
                     pin.el.classList.toggle('is-idle',dim===3 && !n);
                     pin.el.setAttribute('aria-pressed',String(focus===key));
                     pin.el.style.setProperty('--slot',i);
-                    pin.el.style.setProperty('--portion',dist.tokens ? n/dist.tokens:0);
+                    pin.el.style.setProperty('--portion',total ? n/total:0);
                     const item=projected ? readings.get(key) : null;
                     const color=item?.swatch.style.color ?? hue(dim,key);
                     pin.el.style.setProperty('--pin',color);
                     const focused=projection.ordinary && zoomLevel>0 && layer===dim && dim<2;
                     pin.el.classList.toggle('has-reading',!!item || focused && (!focus || focus===key));
-                    const missingRole=dist.roleGaps.size || dim===3 && dist.records.some(record=>record.keys[3]==null);
+                    const missingRole=!activity && (dist.roleGaps.size || dim===3 && dist.records.some(record=>record.keys[3]==null));
                     const value=projected ? item?.readout ?? '—' : missingRole ? dim<2 && n ? scopedAmount(n,'tokens',dist) : '—' :
-                        !dist.measured ? '—' : dim>=2 ? percentage.format(dist.tokens?n/dist.tokens:0) : format(n);
-                    const reading=preview===key && dist.tokens && !missingRole ? percentage.format(n/dist.tokens) : value;
+                        !dist.measured ? '—' : dim>=2 ? percentage.format(total?n/total:0) : format(n,activity ? metric : 'tokens');
+                    const reading=preview===key && total && !missingRole ? percentage.format(n/total) : value;
                     glideText(pin.n,reading);
                     if (dim===3) pin.el.title=(focus||i?'':copy('largestRole')+' · ')+label(dim,key)+' · '+number.format(counts[key])+' '+copy('sessionUnit');
-                    pin.el.setAttribute('aria-label',(preview===key ? copy('zoomPreview')+' · ' : '')+pin.el.title+' · '+(item?.description ?? reading));
+                    pin.el.setAttribute('aria-label',(preview===key ? copy('zoomPreview')+' · ' : '')+pin.el.title+' · '+(item?.description ?? reading)+(activity ? ' '+titleFor(metric) : ''));
                     if (dim>=2) return;
                     const slot=(i+.5)/ids.length;
                     if (grouped && item) connect(pin,dim,item.value,true,shown,slot,projection.total,new Map([[key,item.value]]));
@@ -3376,7 +3432,7 @@
                         // Each pin owns one trunk. Internal relationships come
                         // from the existing partition, never from paired totals.
                         const lit=(!focus || focus===key) && (!preview || preview===key);
-                        if (filtered.groups[dim].has(key)) connect(pin,dim,n,lit,shown,slot,whole ? context.tokens : periodVolume,null);
+                        if (flow.groups[dim].has(key)) connect(pin,dim,n,lit,shown,slot,ceiling,null);
                     }
                 });
                 if (dim===1 && standalone) updateReasoning(rail,focus,focusSlot);
@@ -3387,7 +3443,7 @@
                 edge.weights=null;
             }
             edges=[...shown].sort((a,b)=>a.dim-b.dim || b.target-a.target);
-            const weights=grouped ? projection.items.map(item=>[item.key,item.value]) : [...filtered.groups[projection.spatial ? 0 : layer]];
+            const weights=grouped ? projection.items.map(item=>[item.key,item.value]) : [...flow.groups[projection.work || projection.spatial ? 0 : layer]];
             const leading=weights.filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]).slice(0,4);
             activeAnchors.clear();
             for (const [key,n] of leading) {
@@ -3399,8 +3455,9 @@
                     anchors.set(key,marker);
                 }
                 const marker=anchors.get(key);
-                marker.style.color=projection.spatial ? hue(1,filters[1]) : readings.get(key)?.swatch.style.color ?? hue(layer,key);
-                marker.setAttribute('r',(compactScene.matches?2.45:3.1)+4.2*Math.sqrt(n/Math.max(1,grouped ? projection.total : filtered.tokens)));
+                marker.style.color=projection.work ? projection.items.find(item=>item.key===key)?.swatch.style.color :
+                    projection.spatial ? hue(1,filters[1]) : readings.get(key)?.swatch.style.color ?? hue(layer,key);
+                marker.setAttribute('r',(compactScene.matches?2.45:3.1)+4.2*Math.sqrt(n/Math.max(1e-12,grouped || projection.work ? projection.total : filtered.tokens)));
             }
             magneticUntil=motion()?performance.now()+675:0;
             scheduleLayout();
@@ -3876,10 +3933,10 @@
                     if (!item) continue;
                     const y=(i+.5)/top.length;
                     const x=.06+.88*item.value/top[0].value;
-                    el.style.setProperty('--pin',projection.ordinary ? hue(layer,item.key) : item.swatch.style.color);
+                    el.style.setProperty('--pin',projection.ordinary && !projection.work ? hue(layer,item.key) : item.swatch.style.color);
                     el.style.setProperty('--portion',item.value/top[0].value);
                     el.style.top=y*100+'%';
-                    text(el,projection.ordinary ? shortLabel(layer,item.key)+' · '+percentage.format(item.value/comparison.tokens) : item.label);
+                    text(el,projection.ordinary && !projection.work ? shortLabel(layer,item.key)+' · '+percentage.format(item.value/comparison.tokens) : item.label);
                     el.onclick=item.activate;
                     anchors.set(item.key,{x,y});
                 }
@@ -3889,7 +3946,7 @@
                 const node=top[i];
                 el.hidden=!node;
                 if (!node) return;
-                text(el,projection.ordinary ? shortLabel(layer,node.key)+' · '+percentage.format(node.value/comparison.tokens) : node.label);
+                text(el,projection.ordinary && !projection.work ? shortLabel(layer,node.key)+' · '+percentage.format(node.value/comparison.tokens) : node.label);
                 el.dataset.rank=node.key;
                 el.classList.toggle('is-preview',!!rolePreview && node.key===rolePreview);
                 el.style.top=(i+.5)*100/top.length+'%';
@@ -3985,7 +4042,8 @@
         const deltaColors={up:'var(--lagoon)',down:'var(--rose)',new:'var(--iris)',same:'var(--muted)',missing:'var(--muted)'};
         const shades=new Map();
         const historyCache=new Map();
-        let dailyStats, peakReading, periodVolume, periodPeaks;
+        let dailyStats, peakReading, periodVolume, periodPeaks, selectedWork;
+        const workPeaks={};
         function history(filters) {
             const id=JSON.stringify(filters);
             if (!historyCache.has(id)) {
@@ -4035,7 +4093,28 @@
         function referenceStats(dim) {
             return networkStats(reference,aggregate(reference,filters),dim,filters.some(Boolean));
         }
-        function projectScene(nodes,focus,unit,stats=current,scope=filtered,distribution=comparison,span=visibleDays()) {
+        // Keep the project atlas and two-ended model routing of the token
+        // scene. Only the weights and the scale of the selected lens change.
+        function workSelection(span) {
+            if (chart || reference || !['hours','turns'].includes(metric)) return null;
+            return work.select(span,metric,filters);
+        }
+        function workScene(span,scope) {
+            const reference=filters[1] ? work.select(span,metric,filters,1) : scope;
+            const plan=modelPlan(reference.records,filters[1]);
+            const peaks=whole ? new Map([...plan.projects].map(([key,p])=>[key,p.total])) : workPeaks[metric];
+            const ceiling=whole ? current.metrics[metric] : peakReading;
+            const unit=pathUnit(ceiling || 0,metric==='turns',pathBudget());
+            const items=Array.from(scope.groups[0],([key,value])=>({
+                key,value,swatch:swatch(filters[1] ? hue(1,filters[1]) : filters[3] ? hue(3,filters[3]) : hue(0,key)),
+                activate:()=>choose(0,key),label:shortLabel(0,key)+' · '+format(value,metric)
+            }));
+            return {items,total:scope.total,mode:metric,ordinary:true,work:scope,peaks,ceiling,
+                options:{unit,projectMap:territories,plan,focusKey:filters[0],anchorKey:filters[0] ?? 'all',
+                    intensity:routeScale(scope.total,ceiling),zoom:zoomLevel,keepPivot}};
+        }
+        function projectScene(nodes,focus,unit,stats=current,scope=filtered,distribution=comparison,span=visibleDays(),activity=selectedWork) {
+            if (activity) return workScene(span,activity);
             // The chart is always the recorded token breakdown. Other modes never allocate global time to a project.
             const asChart=chart && view==='brain';
             const ordinary=asChart || metric==='tokens' && !baseline;
@@ -4150,7 +4229,7 @@
             for (const [key,value] of dist.groups[layer]) {
                 if (value>0) nodes.push({key,value,swatch:swatch(hue(layer,key)),activate:()=>choose(layer,key)});
             }
-            const destination=projectScene(nodes,filters[layer],pathUnit(periodVolume,true,pathBudget()),stats,scope,dist,[next]);
+            const destination=projectScene(nodes,filters[layer],pathUnit(periodVolume,true,pathBudget()),stats,scope,dist,[next],workSelection([next]));
             loadScene(destination,true);
             playback.primed=true;
         }
@@ -4172,14 +4251,16 @@
             const scoped=filters.some(Boolean);
             current=networkStats(span,filtered,layer,scoped);
             baseline=reference ? referenceStats(layer) : null;
+            selectedWork=workSelection(span);
             const active=!!baseline || metric!=='tokens';
             const bar=get('[data-analysis]');
             bar.hidden=!active || chart || view!=='brain';
             get('[data-end-compare]').hidden=!baseline;
             const link=get('[data-baseline]');
             const d=baseline ? change(metric) : null;
-            const qualifier=globalModes.has(metric) ? copy('allScope') : metric==='cost' ? copy('networkCostHint') : '';
-            const amount=current.metrics[metric];
+            const workFocus=selectedWork?.measured && (filters[0] || filters[1] || filters[3]);
+            const qualifier=workFocus ? get('[data-selection-label] span').textContent : globalModes.has(metric) ? copy('allScope') : metric==='cost' ? copy('networkCostHint') : '';
+            const amount=workFocus ? selectedWork.total : current.metrics[metric];
             const display=valid(amount) ? scopedAmount(amount,metric) : metric==='efficiency' && scoped ? copy('networkNoRatio') : copy('networkGap');
             text(link,baseline ? dateSpan(reference)+' → '+dateSpan(span) : titleFor(metric));
             const suffix=baseline && current.days!==baseline.days && !['cache','efficiency'].includes(metric)?' · '+copy('networkDayRate'):'';
@@ -4689,7 +4770,7 @@
         // A preview follows a measured parent → child intersection without committing a filter.
         function depthPath() {
             const path=get('[data-depth-path]');
-            path.hidden=zoomLevel===0 || view!=='brain' || chart;
+            path.hidden=zoomLevel===0 || view!=='brain' || chart || !!selectedWork && zoomLevel===1 && filters.some(Boolean);
             zoomPreview=null;
             branch=[];
             if (zoomLevel===0 || chart || metric!=='tokens' || baseline) {
@@ -4794,9 +4875,10 @@
             for (const list of all('[data-options]')) {
                 const dim=Number(list.dataset.options);
                 if (dim>=keys.length) { list.parentElement.hidden=true; continue; }
-                const facet=aggregate(span,filters.map((v,i)=>i===dim?null:v));
+                const activity=dim!==2 && selectedWork;
+                const facet=activity ? work.select(span,metric,filters,dim) : aggregate(span,filters.map((v,i)=>i===dim?null:v));
                 const values=facet.groups[dim];
-                const partial=facet.roleGaps.size || dim===3 && facet.records.some(record=>record.keys[3]==null);
+                const partial=!activity && (facet.roleGaps.size || dim===3 && facet.records.some(record=>record.keys[3]==null));
                 for (const key of dim===3 ? roleOrder : keys[dim]) {
                     const id=dim+':'+key;
                     let el=options.get(id);
@@ -4809,7 +4891,8 @@
                     }
                     el.setAttribute('aria-pressed',String(filters[dim]===key));
                     el.classList.toggle('is-idle',!values.get(key));
-                    el.title=partial && !values.get(key) ? copy('filterRoleUnknown') :
+                    el.title=activity ? format(facet.measured ? values.get(key) ?? 0 : null,metric)+' '+titleFor(metric) :
+                        partial && !values.get(key) ? copy('filterRoleUnknown') :
                         facet.measured || values.get(key) ? (partial?'≥ ':'')+number.format(values.get(key)||0)+' '+copy('tokens') : copy('empty');
                 }
             }
@@ -4948,13 +5031,13 @@
             get('[data-clear]').hidden=!hasFocus;
             const roleUnknown=!!filtered.roleGaps.size && !filtered.tokens;
             const noData=baseline ? change(metric).status==='missing' : !valid(current.metrics[metric]) || metric==='tokens' && roleUnknown;
-            const quiet=baseline ? noData : !current.metrics[metric];
+            const quiet=baseline ? noData : selectedWork ? !selectedWork.total : !current.metrics[metric];
             space.classList.toggle('is-empty',quiet);
-            const recover=metric==='tokens' && !baseline && !filtered.tokens && hasFocus;
+            const recover=!baseline && hasFocus && (metric==='tokens' && !filtered.tokens || selectedWork && quiet);
             const boundary=whole ? windowStart : selected;
-            lastActive=recover ? days[perDay.findLastIndex((day,i)=>day.tokens>0 && days[i].stamp<boundary)]?.stamp : undefined;
+            lastActive=recover && !selectedWork ? days[perDay.findLastIndex((day,i)=>day.tokens>0 && days[i].stamp<boundary)]?.stamp : undefined;
             recovery.hidden=!quiet || chart || view!=='brain' || !!baseline && !noData;
-            text(get('[data-notice]'),!quiet?'':roleUnknown?copy('filterRoleUnknown'):noData?copy(baseline?'networkCoverage':'noTime'):metric==='tokens'&&hasFocus?copy('noMatch'):format(0,metric)+' '+metricName(metric));
+            text(get('[data-notice]'),!quiet?'':roleUnknown && !selectedWork?copy('filterRoleUnknown'):noData?copy(baseline?'networkCoverage':'noTime'):metric==='tokens'&&hasFocus?copy('noMatch'):format(0,metric)+' '+metricName(metric));
             for (const action of all('[data-last-active]')) {
                 action.hidden=lastActive==null;
                 if (lastActive!=null) text(action,copy('filterPreviousActive')+' · '+shortDate.format(lastActive)+' ↗');
@@ -5263,12 +5346,12 @@
             unitButton.hidden=tools || !hoursAvailable;
             unitButton.dataset.trendUnit=tools ? 'calls' : trendMetric();
             text(get('[data-trend-unit-name]'),trendName());
-            const projectScope=showingHours && filters.some(Boolean);
+            const projectScope=(showingHours || trendMetric()==='turns') && filters.some(Boolean);
             const scope=get('[data-trend-scope]');
             scope.hidden=!projectScope;
             const label=showingHours
                 ? trendHoursName+(projectScope?' · '+scope.textContent.trim():'')+'. Switch timeline to tokens'
-                : trendName()+'. Switch timeline to '+trendHoursName.toLowerCase();
+                : trendName()+(projectScope?' · '+scope.textContent.trim():'')+'. Switch timeline to '+trendHoursName.toLowerCase();
             unitButton.title=label;
             unitButton.setAttribute('aria-label',label);
         }
@@ -5586,6 +5669,7 @@
             selected=Math.max(start,Math.min(finish,selected));
             period=days.slice((start-first)/dayMs,(finish-first)/dayMs+1);
             periodPeaks=projectProfile(period).peaks;
+            for (const mode of ['hours','turns']) workPeaks[mode]=projectProfile(period,day=>work.records(day,mode)).peaks;
             const dated=explicit && (key==='month'||key==='prev'||key==='custom');
             toggle('range',dated?'custom':key);
             const control=get('[data-dates]');

@@ -78,3 +78,46 @@ test('project vectors, model vectors, roles and totals reconcile exactly', () =>
     const roundedDayHours = sum(Object.values(data.days).map(row => row.hours ?? 0));
     assert.ok(Math.abs(data.hours-roundedDayHours)<.2);
 });
+
+test('recorded work reconciles with daily hours and tasks without filling gaps', () => {
+    const data = demoUsage();
+    let totalMs = 0;
+    for (const [date,row] of Object.entries(data.days)) {
+        if (row.tokens === null) {
+            assert.equal(Object.hasOwn(row,'work'),false,date);
+            continue;
+        }
+        const keys = new Set();
+        let dayMs = 0, turns = 0;
+        for (const tuple of row.work) {
+            assert.equal(tuple.length,5,date);
+            const [project,model,role,ms,tasks] = tuple;
+            assert.ok(Object.hasOwn(row.agents[project][model],role),date);
+            const key = JSON.stringify([project,model,role]);
+            assert.ok(!keys.has(key),date);
+            keys.add(key);
+            assert.ok(Number.isSafeInteger(ms) && ms>0 && ms%60000===0,date);
+            assert.ok(Number.isSafeInteger(tasks) && tasks>0,date);
+            dayMs += ms;
+            turns += tasks;
+        }
+        const groups = Object.values(row.agents).flatMap(models => Object.values(models));
+        assert.equal(keys.size,sum(groups.map(roles => Object.keys(roles).length)),date);
+        assert.equal(turns,row.turns,date);
+        assert.equal(Number((dayMs / 3600000).toFixed(3)),row.hours,date);
+        if (row.tokens===0) assert.deepEqual(row.work,[],date);
+        totalMs += dayMs;
+    }
+    assert.equal(Number((totalMs / 3600000).toFixed(3)),data.hours);
+});
+
+test('December 28 has three recorded model flows and the same visible totals', () => {
+    const row = demoUsage().days['2026-12-28'];
+    assert.deepEqual([row.tokens,row.hours,row.turns],[619275285,6.533,271]);
+    assert.deepEqual(row.work,[
+        ['p05','gpt-5.5','frontend_specialist',9300000,97],
+        ['p05','gpt-6.2-sol','main',5880000,75],
+        ['p05','gpt-5.5','test_executor',3120000,27],
+        ['p04','gpt-5.3-codex','main',5220000,72],
+    ]);
+});

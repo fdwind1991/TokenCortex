@@ -17,7 +17,7 @@ This downloads the ready-to-run application from GitHub and opens a local URL in
 To pin the release, use
 
 ```sh
-npx -y github:fdwind1991/TokenCortex#v1.3.2
+npx -y github:fdwind1991/TokenCortex#v1.3.3
 ```
 
 To explore without scanning local activity, use
@@ -67,7 +67,8 @@ During longer scans, the brain assembles and rotates once every 30 seconds. Drag
 - **Track a project** by its fixed centre in the brain. Within a loaded source, the full history reserves space for each project based on its peak and total usage. As daily volume rises, new connections light up from that centre outwards. Lower volume retracts them in reverse order. All projects share a scale across the selected daily window. The scale reserves room for each project’s busiest day. Details shows the approximate value of one line. A gap leaves the area dark. Circulating pulses visit different points inside the active area. Changing the source or loading an updated history can change the layout.
 - **Select a model** to expand Reasoning below it. The count is included in generated output. The percentage uses classified output for that model, project, role and day or period, before any token-type filter. Select the count to isolate reasoning in the network and select it again to return to the model. Codex effort levels show the reasoning tokens explicitly tied to those settings. Their sum may be lower than the reasoning total. An unavailable breakdown stays blank (—). No private reasoning text is displayed.
 - **Explore time** with the day arrows, play button and interactive line chart. The control on the right switches between tokens and recorded agent hours where available. In All models, hours cover Codex only. This switch changes the timeline without changing the network selection. The curved scrubber is available in the mode menu. Tap the date to open the activity calendar. Remove individual filter chips or reset them all in 2D or 3D while keeping the preview date. The 365-day window ends on the latest usage reading or confirmed tool call in the local time zone. Tool-only days do not add token measurements. The overview includes all recorded sessions with usable evidence.
-- **Interpret the numbers** using the on-screen legend. Agent time sums observed task durations, including work in parallel. Tasks and time refer to all projects. A dash means unavailable. Missing days stay distinct from measured zeroes.
+- **Switch the network** by selecting **Agent hours** or **Tasks** below the graph in Codex or the demo. Project and model flows show the duration or count of completed tasks. Agent roles show their share of that measure. Project, model and role filters narrow the network and the reading above it. The time and task KPIs and their timelines still cover all projects. Token-type filters only affect token readings.
+- **Interpret the numbers** using the on-screen legend. Agent time sums recorded task durations, including parallel work. A task belongs to the day it finishes. If its model cannot be identified, it uses an unknown model label. A missing duration leaves the day’s hours unavailable, while the task still counts. A dash means unavailable. Missing days stay distinct from measured zeroes.
 
 ## Local discovery and limits
 
