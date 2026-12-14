@@ -11,7 +11,8 @@ import { checkExit, environmentMetadata, packageMetadata, repositoryRoot, requir
     runNpm, sandbox, startCli, stopCli, writeReport } from './check-support.mjs';
 
 const assets = ['', 'mark.svg', 'progress.js', 'local.css', 'codex-usage.css', 'mobile.css', 'codex-usage.js',
-    'dashboard-core.mjs', 'mobile-layout.mjs', 'codex-pricing.js', 'brain.points.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf'];
+    'dashboard-core.mjs', 'mobile-layout.mjs', 'brain-anatomy.mjs', 'codex-pricing.js', 'brain.points.json',
+    'brain.surface.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf'];
 const get = (url,options={}) => fetch(url,{...options,signal:AbortSignal.timeout(10000)});
 const rawStatus = (url,headers) => new Promise((resolve,reject)=>{
     const req = request(url,{headers},response=>{response.resume();resolve(response.statusCode);});
@@ -37,7 +38,9 @@ export async function smokePackage({root = repositoryRoot} = {}) {
         assert.equal(manifest.name,metadata.name);
         assert.equal(manifest.version,metadata.version);
         assert.ok(manifest.files.some(file=>file.path==='bin/tokencortex.mjs'));
-        assert.ok(manifest.files.some(file=>file.path==='public/dashboard-core.mjs'));
+        for (const asset of ['dashboard-core.mjs','brain-anatomy.mjs','brain.surface.json']) {
+            assert.ok(manifest.files.some(file=>file.path==='public/'+asset),'Packed artifact must contain '+asset);
+        }
         assert.ok(manifest.files.every(file=>!/(?:^|\/)(?:sessions|archived_sessions|node_modules)\//.test(file.path)));
         const archive = join(isolated.root,manifest.filename);
         const install = join(isolated.root,'installed package with spaces');
@@ -71,7 +74,13 @@ export async function smokePackage({root = repositoryRoot} = {}) {
         assert.equal(data.version,metadata.version);
         assert.equal(data.schemaVersion,1);
         assert.doesNotMatch(JSON.stringify(data),/PackageFixture|synthetic\/private|package-check-session/);
-        for (const asset of assets) assert.equal((await get(app.url+asset)).status,200,asset || 'index.html');
+        for (const asset of assets) {
+            const response = await get(app.url+asset);
+            assert.equal(response.status,200,asset || 'index.html');
+            if (asset.endsWith('.mjs')) assert.equal(response.headers.get('content-type'),'text/javascript',asset);
+            if (asset.endsWith('.json')) assert.equal(response.headers.get('content-type'),'application/json',asset);
+            assert.ok((await response.arrayBuffer()).byteLength,asset || 'index.html');
+        }
         checks.push({name:'installed-cli-source-and-assets',status:'passed',tokens:data.tokens,assets:assets.length});
         assert.equal((await get(new URL('/',app.url))).status,404);
         assert.equal((await get(app.url+'package.json')).status,404);

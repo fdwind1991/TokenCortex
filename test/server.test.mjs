@@ -69,9 +69,16 @@ test('busy port falls back, demo includes all assets and closes', async t => {
     assert.match(page, /github:fdwind1991\/TokenCortex --data/);
     const data = await (await fetch(second.url + 'usage.json')).json();
     assert.deepEqual(data, {...demoUsage(), schemaVersion:1, version});
-    for (const asset of ['mark.svg', 'local.css', 'progress.js', 'codex-usage.css', 'mobile.css', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs', 'codex-pricing.js',
-        'Inter-Bold.ttf', 'Inter-Regular.ttf', 'brain.points.json']) {
-        assert.equal(await get(second.url + asset), 200);
+    for (const asset of ['mark.svg', 'local.css', 'progress.js', 'codex-usage.css', 'mobile.css', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs', 'brain-anatomy.mjs', 'codex-pricing.js',
+        'Inter-Bold.ttf', 'Inter-Regular.ttf', 'brain.points.json', 'brain.surface.json']) {
+        const response = await fetch(second.url + asset);
+        assert.equal(response.status,200,asset);
+        if (asset.endsWith('.mjs')) assert.equal(response.headers.get('content-type'),'text/javascript',asset);
+        if (asset.endsWith('.json')) assert.equal(response.headers.get('content-type'),'application/json',asset);
+        const body = Buffer.from(await response.arrayBuffer());
+        if (asset==='brain-anatomy.mjs' || asset==='brain.surface.json') {
+            assert.deepEqual(body,await readFile(new URL('../public/'+asset,import.meta.url)));
+        }
     }
 });
 

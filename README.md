@@ -2,6 +2,8 @@
 
 Explore local **Codex**, **Claude Code** and **Ollama** activity in one viewer. The app and browser demo always open in dark mode, regardless of your system theme. Rotate the WebGL brain, select a project or a model, follow its token mix and agent roles, then replay the timeline or compare days in the 3D calendar.
 
+The brain uses the finer surface, short local fibres and soft depth shading from the Immersive Lab. This quiet anatomical backdrop shows the shape; the existing coloured network and pulses still represent recorded activity. Its extra detail adapts to small screens and slower frames, and fades out for the chart and calendar.
+
 [**Try the interactive demo ↗**](https://fdwind1991.github.io/TokenCortex/) · Explore a year with 191.95B tokens, 176 anonymous project labels and 22 model channels. The token total and mix are calibrated to aggregate usage. Model volumes and the biggest project totals use rounded figures. The calendar, relationships, agent activity, tools and work measurements are simulated. The last 30 days have continuous activity. The demo has no access to your local sessions.
 
 ![TokenCortex showing synthetic activity in the interactive network](docs/network.png)
