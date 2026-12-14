@@ -1704,14 +1704,18 @@
             const events=new AbortController();
             const {signal}=events;
             const repaint=()=>resize();
-            introduction={status,level:0,tick:0,manual:false};
+            const resetClock=()=>{
+                introduction.tick=0;
+                repaint();
+            };
+            introduction={status,level:0,tick:0};
             const stage=surface.parentElement;
             stage.tabIndex=0;
             bindRotation(stage,signal);
             load([],0);
             status.addEventListener('assembly-progress',repaint,{signal});
-            document.addEventListener('visibilitychange',repaint,{signal});
-            reduced.addEventListener('change',repaint,{signal});
+            document.addEventListener('visibilitychange',resetClock,{signal});
+            reduced.addEventListener('change',resetClock,{signal});
             matchMedia('(prefers-color-scheme: dark)').addEventListener('change',repaint,{signal});
             return success=>{
                 events.abort();
@@ -1720,8 +1724,7 @@
                 coastX=coastY=0;
                 stage.removeAttribute('tabindex');
                 if (success && introduction.tick && !reduced.matches) {
-                    handoff={box:surface.getBoundingClientRect(),level:introduction.level,start:0,
-                        yaw:viewYaw-yaw,pitch:viewPitch-pitch};
+                    handoff={box:surface.getBoundingClientRect(),level:introduction.level,start:0};
                 }
                 introduction=null;
                 gl.uniform2f(assemblyUniform,0,0);
@@ -1733,18 +1736,24 @@
         function assemble(now) {
             if (document.hidden || gl.isContextLost() || !surface.clientWidth || !surface.clientHeight) return;
             const active=!reduced.matches;
-            const elapsed=introduction.tick ? Math.min(140,now-introduction.tick) : 0;
-            if (!dirty && !drag && active && elapsed<32) return schedule();
+            const elapsed=introduction.tick ? now-introduction.tick : 0;
+            if (!dirty && !drag && active && elapsed<15) return schedule();
             const value=Number(introduction.status.dataset.fraction);
             const level=Number.isFinite(value) ? clamp(value,0,1) : introduction.level;
             introduction.level+=active && elapsed ? (level-introduction.level)*(1-Math.exp(-elapsed/175)) : level-introduction.level;
             introduction.tick=now;
             if (dirty) fitSurface(surface);
             dirty=false;
-            if (active) time+=elapsed/1000;
-            const drift=active && !introduction.manual;
-            viewYaw=yaw+(drift ? .12*Math.sin(time*.49) : 0);
-            viewPitch=pitch+(drift ? .035*Math.sin(time*.37+.7) : 0);
+            if (active) {
+                time+=elapsed/1000;
+                // One full turn every 12 seconds, independent of file progress.
+                // Move the drag origin too, so pointer events add to the spin.
+                const turn=elapsed*(2*Math.PI/12000);
+                yaw+=turn;
+                if (drag) drag.yaw+=turn;
+            }
+            viewYaw=yaw;
+            viewPitch=pitch;
             gl.clear(gl.COLOR_BUFFER_BIT);
             gl.uniform2f(angle,viewYaw,viewPitch);
             gl.uniform3f(cameraUniform,...frameCortex(points,viewYaw,viewPitch,fit,camera));
@@ -1828,8 +1837,8 @@
             gl.uniform3f(probeUniform,hotspot ? 2*hotspot.x-1 : probeX,hotspot ? 1-2*hotspot.y : probeY,probeWeight);
             const rigMoving=aim(now,active);
             const sway=(compare ? .30 : 1)*(1-opening);
-            viewYaw=yaw+camera[3]+.041*Math.sin(time*.49)*living*sway+opening*(handoff?.yaw ?? 0);
-            viewPitch=pitch+camera[4]+.028*Math.sin(time*.37+.7)*living*sway+opening*(handoff?.pitch ?? 0);
+            viewYaw=yaw+camera[3]+.041*Math.sin(time*.49)*living*sway;
+            viewPitch=pitch+camera[4]+.028*Math.sin(time*.37+.7)*living*sway;
             viewCamera=frameCortex(points,viewYaw,viewPitch,fit,camera,projectedXY);
             gl.uniform3f(cameraUniform,...viewCamera.slice(0,3));
             gl.uniform2f(angle,viewYaw,viewPitch);
@@ -2002,18 +2011,10 @@
         function bindRotation(control,signal) {
             const interactive=control===region;
             const on=(type,fn)=>control.addEventListener(type,fn,{signal});
-            function takeControl() {
-                coastX=coastY=0;
-                if (!interactive && !introduction.manual) {
-                    yaw=viewYaw;
-                    pitch=viewPitch;
-                    introduction.manual=true;
-                }
-            }
             on('pointerdown',event=>{
                 if (!event.isPrimary || event.button!==0 || drag) return;
                 control.setPointerCapture(event.pointerId);
-                takeControl();
+                coastX=coastY=0;
                 drag={id:event.pointerId,x:event.clientX,y:event.clientY,yaw,pitch,moved:false,
                     time:event.timeStamp,sensitivity:clamp(4/control.clientWidth,.0042,.012)};
             });
@@ -2059,7 +2060,7 @@
             on('keydown',event=>{
                 if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key)) return;
                 event.preventDefault();
-                takeControl();
+                coastX=coastY=0;
                 if (event.key==='Home') { yaw=defaultYaw; pitch=defaultPitch; }
                 yaw+=event.key==='ArrowLeft'?-.18:event.key==='ArrowRight'?.18:0;
                 pitch=clamp(pitch+(event.key==='ArrowUp'?-.13:event.key==='ArrowDown'?.13:0),-1.3,1.3);

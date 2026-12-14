@@ -1,6 +1,6 @@
 {
   "name": "tokencortex",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Local WebGL activity explorer for Codex, Claude Code and Ollama.",
   "license": "MIT",
   "type": "module",
