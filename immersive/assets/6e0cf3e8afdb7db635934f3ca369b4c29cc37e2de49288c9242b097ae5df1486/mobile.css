@@ -1,0 +1,502 @@
+/* Mobile controls are absent from the desktop layout. All other rules are scoped. */
+.codex-usage[data-standalone] :is(.usage-mobile-header,.usage-mobile-summary,.usage-mobile-nav,.usage-mobile-drawer) {
+    display:none;
+}
+
+@media (max-width:760px), (max-width:960px) and (max-height:500px) and (pointer:coarse) {
+    /* One viewport, with one scrollable content area on each page. */
+    .codex-usage[data-standalone] dialog {
+        --pad:1rem;
+        --row:4rem;
+        width:100%; height:100dvh; max-height:100dvh;
+        padding:env(safe-area-inset-top) max(1rem,env(safe-area-inset-right)) 0 max(1rem,env(safe-area-inset-left));
+        grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr);
+        overflow:hidden; font-size:.9375rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-masthead {
+        display:block; min-height:3.5rem; padding:.35rem 0;
+        border-bottom:1px solid var(--line);
+    }
+    .codex-usage[data-standalone] dialog .usage-masthead > :not(.usage-mobile-header) { display:none!important }
+    .codex-usage[data-standalone] dialog .usage-mobile-header {
+        display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; width:100%; min-width:0;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-header button {
+        display:flex; align-items:center; justify-content:center; gap:.3rem;
+        min-width:2.75rem; min-height:2.75rem; padding:.45rem .65rem;
+        border:1px solid var(--line-strong); border-radius:.6rem;
+        font-size:.875rem; line-height:1.2;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-header [data-mobile-home] {
+        flex:1; justify-content:flex-start; min-width:0; padding-inline:0;
+        border:0; font-size:1.12rem; font-weight:650; letter-spacing:-.045em;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-header svg {
+        width:1.1rem; height:1.1rem; flex:none; fill:none; stroke:currentColor;
+        stroke-width:1.55; stroke-linecap:round; stroke-linejoin:round;
+    }
+    .codex-usage[data-standalone] dialog [data-mobile-filter-count] {
+        display:grid; place-items:center; min-width:1.1rem; height:1.1rem;
+        padding-inline:.2rem; border-radius:1rem; background:var(--ink); color:var(--bg); font-size:.7rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-header [data-mobile-status] {
+        flex:0 0 100%; width:100%; min-height:2.75rem; justify-content:flex-start; text-align:left;
+        color:var(--ochre); border-color:color-mix(in srgb,var(--ochre) 45%,var(--line));
+        background:color-mix(in srgb,var(--ochre) 7%,var(--bg)); font-size:.875rem; line-height:1.35;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-header > [data-share-result] {
+        display:block; flex:0 0 100%; width:100%; padding:.35rem .15rem .5rem;
+        color:var(--fg); font-size:.9375rem; line-height:1.45; overflow-wrap:anywhere;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-header > [data-share-result]:empty { display:none }
+    .codex-usage[data-standalone] dialog .usage-deck {
+        display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto minmax(0,1fr) auto;
+        min-height:0; min-width:0; gap:0; overflow:hidden;
+    }
+    .codex-usage[data-standalone] dialog .usage-context {
+        grid-area:1/1; display:block; min-height:2.75rem; padding:0; margin:0;
+    }
+    .codex-usage[data-standalone] dialog .usage-context > :not(.usage-step) { display:none!important }
+    .codex-usage[data-standalone] dialog .usage-context .usage-step {
+        position:static; display:flex; justify-content:space-between; align-items:center;
+        width:100%; gap:.25rem; transform:none;
+    }
+    .codex-usage[data-standalone] dialog .usage-step button { min-height:2.75rem; height:auto }
+    .codex-usage[data-standalone] dialog .usage-step [data-day-step] {
+        display:grid; place-items:center; width:2.75rem; flex:none;
+    }
+    .codex-usage[data-standalone] dialog .usage-step [data-panel="year"] {
+        flex:1; justify-content:center; min-width:0; padding:.3rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-step [data-panel] strong { font-size:.875rem; white-space:normal }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-mobile-summary {
+        display:grid; grid-area:2/1; grid-template-columns:auto auto;
+        justify-content:center; justify-items:center; align-content:center; gap:.14rem .5rem;
+        min-width:0; padding:.3rem 0 .45rem; text-align:center;
+    }
+    .codex-usage[data-standalone] dialog [data-mobile-scope] {
+        grid-column:1/-1; color:var(--muted); font-size:.8125rem; line-height:1.35; overflow-wrap:anywhere;
+    }
+    .codex-usage[data-standalone] dialog [data-mobile-value] {
+        grid-column:1/-1; color:var(--fg); font-size:clamp(2.15rem,9vw,2.9rem); line-height:1.1;
+        font-weight:650; letter-spacing:-.055em; overflow-wrap:anywhere;
+    }
+    .codex-usage[data-standalone] dialog [data-mobile-unit] {
+        align-self:center; justify-self:end; color:var(--muted); font-size:.875rem; line-height:1.35;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-summary [data-mobile-panel="lens"] {
+        justify-self:start; min-height:2.75rem; padding:.4rem .3rem; color:var(--muted);
+        font-size:.8125rem; line-height:1.3;
+    }
+    .codex-usage[data-standalone] dialog .usage-universe {
+        grid-area:3/1; min-height:0; min-width:0; overflow:hidden;
+    }
+    .codex-usage[data-standalone] dialog .usage-space {
+        --mobile-port-top:4.25rem; --mobile-port-bottom:4.25rem;
+        margin-top:0; min-height:0;
+    }
+    .codex-usage[data-standalone] dialog .usage-universe > [data-analysis],
+    .codex-usage[data-standalone] dialog .usage-space :where(.usage-orbit,[data-wires],[data-ranks],#usage-tap) { display:none!important }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-space .usage-core {
+        inset:var(--mobile-port-top) 0 var(--mobile-port-bottom)!important; margin:0!important; transition:none;
+    }
+    /* Keep the actual data ports above and below the same live brain. Their
+       labels are compact; every model retains its own physical endpoint. */
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-space .usage-orbit:is([data-orbit="0"],[data-orbit="1"]) {
+        display:grid!important; position:absolute; inset:0 0 auto; width:100%; height:3.5rem;
+        margin:0; grid-template-columns:4.5rem minmax(0,1fr); grid-template-rows:1fr;
+        column-gap:.2rem; align-items:stretch; transform:none; transition:none;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-space .usage-orbit[data-orbit="1"] {
+        inset:auto 0 0;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-space [data-wires] { display:block!important }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) > [data-expand] {
+        position:relative; justify-self:stretch; align-self:stretch; min-width:0; min-height:2.75rem;
+        padding:.2rem .15rem; text-align:left; font-size:.75rem; line-height:1.2;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-nodes {
+        position:relative; width:100%; height:100%; margin:0; overflow:visible;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin {
+        position:absolute; left:calc(100% * var(--slot) / var(--n)); top:0;
+        width:calc(100% / var(--n)); height:100%; min-height:2.75rem;
+        display:flex; flex-flow:column nowrap; justify-content:center; align-items:center;
+        padding:.2rem .15rem .65rem; gap:.1rem; text-align:center; font-size:.75rem;
+        transform:none; transition:opacity .2s;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin > span {
+        display:block; flex:0 0 auto; max-width:100%; font-size:inherit; line-height:1.25;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin > b {
+        display:block; flex:0 0 auto; max-width:100%; font-size:.72rem; line-height:1.2;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin > small { display:none }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-orbit="0"],[data-orbit="1"]) .usage-pin > i,
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="0"] .usage-other-port:not([hidden]) {
+        display:block; position:absolute; inset:auto auto .15rem 50%; width:.42rem; height:.42rem;
+        margin:0; transform:translateX(-50%);
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin { padding:.65rem .15rem .2rem }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"] .usage-pin > i { inset:.15rem auto auto 50% }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].dense-models .usage-pin { pointer-events:none }
+    .codex-usage[data-standalone] dialog .usage-space [data-orbit="1"].dense-models .usage-pin > :not(i) { display:none }
+    .codex-usage[data-standalone] dialog .usage-space [data-model-summary] {
+        position:absolute; inset:.65rem 0 auto 4.7rem; width:auto; height:2.75rem; min-height:2.75rem;
+        padding:.25rem .4rem; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+        font-size:.75rem; line-height:1.3; text-align:center;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-model-reasoning] { display:none!important }
+    .codex-usage[data-standalone] dialog .usage-space .usage-canvas-tools {
+        left:auto; right:.15rem; bottom:.45rem; transform:none;
+        display:flex; flex-direction:row; gap:.4rem; padding:0;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-zoom],[data-cluster]) {
+        display:grid; place-items:center; width:2.75rem; height:2.75rem; min-height:2.75rem;
+        border:1px solid var(--line-strong); border-radius:50%; padding:0;
+        background:color-mix(in srgb,var(--bg) 94%,transparent); font-size:1.05rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-space :is([data-zoom],[data-cluster])::after { content:none }
+    .codex-usage[data-standalone] dialog .usage-space [data-cluster] span { display:none }
+    .codex-usage[data-standalone] dialog .usage-renderer-note { bottom:3.75rem; max-width:100%; font-size:.8125rem }
+    .codex-usage[data-standalone] dialog [data-retry-renderer] { min-height:2.75rem; padding:.35rem .55rem }
+    .codex-usage[data-standalone] dialog [data-fallback] { inset:.5rem .25rem 4rem }
+    .codex-usage[data-standalone] dialog [data-fallback] button { min-height:2.75rem; font-size:.875rem; white-space:normal }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-core > .usage-recovery {
+        position:absolute; inset:0; z-index:2; display:flex; flex-direction:column;
+        align-items:center; align-content:normal; justify-content:center; gap:.75rem;
+        padding:1rem 1rem 4.5rem; font-size:.9375rem; line-height:1.5; text-align:center; pointer-events:none;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-core > .usage-recovery [data-notice] {
+        position:static; max-width:28ch; padding:.55rem .75rem; border-radius:.5rem;
+        background:color-mix(in srgb,var(--bg) 94%,transparent); color:var(--fg); font:inherit; line-height:1.5;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-core > .usage-recovery [data-last-active] {
+        min-height:2.75rem; padding:.6rem .8rem; border:1px solid var(--line-strong); border-radius:.6rem;
+        background:var(--bg); font-size:.875rem; line-height:1.3; pointer-events:auto;
+    }
+    .codex-usage[data-standalone] dialog .usage-deck > .usage-transport { display:none }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-mobile-nav {
+        display:grid; grid-area:4/1; grid-template-columns:none; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:.5rem;
+        padding:.5rem 0 max(.6rem,env(safe-area-inset-bottom)); border-top:1px solid var(--line);
+        background:var(--bg);
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-nav button {
+        min-height:2.875rem; padding:.5rem .2rem; border:1px solid var(--line-strong);
+        border-radius:.65rem; font-size:.875rem; font-weight:550;
+    }
+
+    /* Lists and panels use the entire area below the header. */
+    .codex-usage[data-standalone] dialog[data-mobile-view]:not([data-mobile-view="brain"]) .usage-deck {
+        grid-template-rows:minmax(0,1fr);
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view]:not([data-mobile-view="brain"]) :is(.usage-context,.usage-mobile-summary,.usage-mobile-nav) {
+        display:none;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view]:not([data-mobile-view="brain"]) .usage-universe { grid-area:1/1 }
+    .codex-usage[data-standalone] dialog[data-mobile-view]:not([data-mobile-view="brain"]):not([data-mobile-view="list"]):not([data-mobile-view="year"]) .usage-space {
+        visibility:hidden; pointer-events:none;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view] .usage-universe .usage-sheet {
+        inset:0!important; padding:0; gap:0; min-width:0; min-height:0;
+        grid-template-rows:auto minmax(0,1fr); background:var(--bg); transition:none;
+    }
+    .codex-usage[data-standalone] dialog .usage-sheet > .usage-bar,
+    .codex-usage[data-standalone] dialog .usage-inspect > .usage-bar {
+        position:relative; inset:auto; min-height:3.5rem; height:auto; padding:.3rem 0;
+        gap:.5rem; border-bottom:1px solid var(--line); background:var(--bg); font-size:.9375rem;
+    }
+    .codex-usage[data-standalone] dialog :is(.usage-sheet,.usage-inspect) .usage-bar button {
+        min-width:2.75rem; min-height:2.75rem; height:auto; padding:.35rem .4rem; font-size:.875rem;
+    }
+    .codex-usage[data-standalone] dialog :is([data-caption],[data-list-title]) {
+        min-width:0; font-size:.9375rem; line-height:1.3; overflow-wrap:anywhere;
+    }
+    .codex-usage[data-standalone] dialog .usage-sheet [data-pane] {
+        grid-area:2/1; min-height:0; min-width:0; overflow:auto;
+        padding:.8rem .1rem max(1rem,env(safe-area-inset-bottom));
+        scroll-padding-block:1rem; overscroll-behavior:contain; -webkit-overflow-scrolling:touch;
+    }
+    .codex-usage[data-standalone] dialog [data-pane] p { font-size:.875rem; line-height:1.55 }
+    .codex-usage[data-standalone] dialog [data-pane] h3 { font-size:1rem; line-height:1.35 }
+    .codex-usage[data-standalone] dialog [data-pane] button { min-height:2.75rem }
+    .codex-usage[data-standalone] dialog :is(input:not([type="range"]),select,textarea) {
+        min-width:0; max-width:100%; min-height:2.75rem; font-size:16px; box-sizing:border-box;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view="list"] .usage-space .usage-core { display:none }
+    .codex-usage[data-standalone] dialog[data-mobile-view="list"] .usage-inspect {
+        inset:0; display:grid; grid-template-rows:auto minmax(0,1fr) auto;
+        gap:0; min-height:0; background:var(--bg); opacity:1; pointer-events:auto;
+    }
+    .codex-usage[data-standalone] dialog .usage-inspect > .usage-nav {
+        display:grid; grid-template-columns:auto 2.75rem minmax(0,1fr) 2.75rem; gap:.2rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-inspect [data-table] {
+        min-height:0; overflow:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch;
+    }
+    .codex-usage[data-standalone] dialog .usage-space [data-list] { --row:4rem }
+    .codex-usage[data-standalone] dialog .usage-space .usage-group-row,
+    .codex-usage[data-standalone] dialog .usage-space.inspects-roles .usage-group-row[data-dimension="3"],
+    .codex-usage[data-standalone] dialog .usage-role-columns {
+        grid-template-columns:minmax(0,1fr) max-content max-content 3rem;
+        gap:.5rem; padding-inline:.8rem .15rem; font-size:.875rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-space .usage-group-row { min-height:4rem; height:var(--row) }
+    .codex-usage[data-standalone] dialog .usage-group-row > svg,
+    .codex-usage[data-standalone] dialog .usage-role-columns > span:nth-child(3) { display:none }
+    .codex-usage[data-standalone] dialog .usage-group-row > span {
+        grid-column:1; white-space:normal; overflow-wrap:anywhere; line-height:1.3;
+        display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+        max-height:2.6em; overflow:hidden;
+    }
+    .codex-usage[data-standalone] dialog .usage-group-row > small { grid-column:2; font-size:.7rem; letter-spacing:0 }
+    .codex-usage[data-standalone] dialog .usage-group-row > b { grid-column:3; font-size:.875rem }
+    .codex-usage[data-standalone] dialog .usage-group-row > em { grid-column:4; font-size:.8125rem }
+    .codex-usage[data-standalone] dialog .usage-group-row [data-project-breakdown] { display:none!important }
+    .codex-usage[data-standalone] dialog .has-project-breakdown .usage-group-row[data-dimension="0"] {
+        grid-template-rows:minmax(0,1fr); align-content:center; align-items:center; row-gap:0; padding-block:.5rem;
+    }
+    .codex-usage[data-standalone] dialog .has-project-breakdown .usage-group-row[data-dimension="0"]::before {
+        top:calc(50% - .25rem);
+    }
+    .codex-usage[data-standalone] dialog .usage-role-columns { min-height:2.75rem; font-size:.75rem; padding-block:.45rem }
+    .codex-usage[data-standalone] dialog .usage-role-columns > span:nth-child(4) { grid-column:3 }
+    .codex-usage[data-standalone] dialog .usage-role-columns > span:nth-child(5) { grid-column:4 }
+    .codex-usage[data-standalone] dialog .usage-summary-line {
+        padding:.6rem 0 max(.6rem,env(safe-area-inset-bottom)); font-size:.8125rem; line-height:1.4;
+    }
+
+    /* Sources and filters keep their existing controls and selected state. */
+    .codex-usage[data-standalone] dialog [data-source-picker] { margin-bottom:1.25rem }
+    .codex-usage[data-standalone] dialog [data-sources] { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.5rem; padding:0 }
+    .codex-usage[data-standalone] dialog [data-sources] > :is(a,span) {
+        display:flex; flex-direction:column; justify-content:center; min-height:3.5rem;
+        padding:.6rem; border:1px solid var(--line); border-radius:.5rem; font-size:.875rem;
+    }
+    .codex-usage[data-standalone] dialog [data-sources] > [aria-current="page"] { border-color:var(--ink) }
+    .codex-usage[data-standalone] dialog [data-sources] small { font-size:.75rem; white-space:normal }
+    .codex-usage[data-standalone] dialog .usage-facets { display:grid; grid-template-columns:minmax(0,1fr); gap:1.25rem }
+    .codex-usage[data-standalone] dialog .usage-facets h3 { margin-bottom:.5rem }
+    .codex-usage[data-standalone] dialog [data-options] { display:flex; flex-wrap:wrap; gap:.5rem }
+    .codex-usage[data-standalone] dialog [data-options] button {
+        min-height:2.75rem; padding:.5rem .7rem; border:1px solid var(--line);
+        border-radius:.5rem; font-size:.875rem; white-space:normal; overflow-wrap:anywhere; text-align:left;
+    }
+    .codex-usage[data-standalone] dialog [data-options] button[aria-pressed="true"] {
+        border-color:var(--ink); background:color-mix(in srgb,var(--ink) 7%,transparent);
+    }
+    .codex-usage[data-standalone] dialog [data-pane="filters"] > [data-return] {
+        position:sticky; bottom:0; display:block; width:100%; min-height:3rem; margin-top:1.25rem;
+        padding:.65rem; border-radius:.6rem; background:var(--ink); color:var(--bg); font-size:.9375rem;
+        box-shadow:0 -.5rem 1rem var(--bg);
+    }
+
+    /* A large, pannable calendar replaces tiny annual day targets. */
+    .codex-usage[data-standalone] dialog .usage-sheet.is-calendar [data-caption] { display:block }
+    .codex-usage[data-standalone] dialog .usage-sheet.is-calendar .usage-year {
+        grid-area:2/1; grid-template-rows:auto minmax(0,1fr) auto; gap:.5rem;
+        overflow:hidden; padding:.5rem 0 max(.75rem,env(safe-area-inset-bottom));
+    }
+    .codex-usage[data-standalone] dialog .usage-sheet.is-calendar .usage-year > .usage-bar {
+        padding:0; height:auto; min-height:2.75rem; flex-wrap:wrap; background:var(--bg);
+    }
+    .codex-usage[data-standalone] dialog .usage-sheet.is-calendar .usage-options button {
+        width:2.75rem; min-height:2.75rem; padding:.4rem; font-size:.875rem;
+    }
+    .codex-usage[data-standalone] dialog [data-coverage] { flex:1; font-size:.8125rem }
+    .codex-usage[data-standalone] dialog .usage-calendar-frame {
+        align-items:flex-start; overflow:auto; margin:0; padding:.4rem .1rem .75rem;
+        min-height:0; overscroll-behavior:contain; -webkit-overflow-scrolling:touch;
+    }
+    .codex-usage[data-standalone] dialog .usage-calendar {
+        width:max-content; min-width:0; grid-template-columns:repeat(var(--weeks),2.75rem); gap:.375rem; padding:.1rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-week { grid-template-rows:1.25rem repeat(7,2.75rem); gap:.375rem }
+    .codex-usage[data-standalone] dialog .usage-week button { width:2.75rem; height:2.75rem; min-height:2.75rem; border-radius:.25rem }
+    .codex-usage[data-standalone] dialog .usage-month { font-size:.8125rem }
+    .codex-usage[data-standalone] dialog .usage-calendar-footer { gap:.4rem; padding-top:.35rem; background:var(--bg) }
+    .codex-usage[data-standalone] dialog .usage-calendar-footer :is([data-calendar-preview],[data-year-hint]) {
+        font-size:.8125rem; line-height:1.4; margin:0;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view="year"].has-year-mesh .usage-sheet { background:transparent }
+    .codex-usage[data-standalone] dialog[data-mobile-view="year"] .usage-space .usage-core { inset:0!important; margin:0!important }
+
+    /* Tool names can wrap; both count columns remain aligned and readable. */
+    .codex-usage[data-standalone] dialog .tool-head { align-items:flex-start; gap:.75rem; padding-bottom:.75rem }
+    .codex-usage[data-standalone] dialog .tool-head strong { display:block; font-size:1.6rem; margin:0; line-height:1.2 }
+    .codex-usage[data-standalone] dialog .tool-head span { display:block; font-size:.8125rem; line-height:1.4 }
+    .codex-usage[data-standalone] dialog .tool-head button {
+        min-height:2.75rem; padding:.4rem .65rem; border:1px solid var(--line); border-radius:.5rem; white-space:nowrap;
+    }
+    .codex-usage[data-standalone] dialog .tool-facets { display:flex; flex-wrap:wrap; gap:.5rem; padding:0 0 .6rem }
+    .codex-usage[data-standalone] dialog :is([data-tool-providers],[data-tool-families]) { display:flex; flex-wrap:wrap; gap:.35rem; border:0 }
+    .codex-usage[data-standalone] dialog .usage-tools :is([data-tool-provider],[data-tool-family]) {
+        min-height:2.75rem; padding:.5rem .7rem; font-size:.875rem; border:1px solid var(--line); border-radius:.5rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-tools :is([data-tool-provider],[data-tool-family])[aria-pressed="true"] {
+        border-color:var(--ink); box-shadow:none; background:color-mix(in srgb,var(--ink) 7%,transparent);
+    }
+    .codex-usage[data-standalone] dialog .tool-signal {
+        position:static; flex-wrap:wrap; height:auto; min-height:2.75rem; gap:.4rem; padding:.3rem 0;
+    }
+    .codex-usage[data-standalone] dialog .tool-signal strong { flex:1; white-space:normal; overflow-wrap:anywhere; font-size:.9375rem }
+    .codex-usage[data-standalone] dialog [data-tool-reading] { font-size:.875rem; white-space:nowrap }
+    .codex-usage[data-standalone] dialog .tool-columns,
+    .codex-usage[data-standalone] dialog [data-tool-list] button {
+        grid-template-columns:minmax(0,1fr) minmax(4.5rem,max-content) minmax(4.5rem,max-content); gap:.5rem;
+    }
+    .codex-usage[data-standalone] dialog .tool-columns { top:0; min-height:2.75rem; padding:.6rem 0; font-size:.8125rem }
+    .codex-usage[data-standalone] dialog [data-tool-list] button { min-height:3.5rem; padding:.65rem 0; font-size:.875rem }
+    .codex-usage[data-standalone] dialog [data-tool-list] span { white-space:normal; overflow-wrap:anywhere; line-height:1.4 }
+    .codex-usage[data-standalone] dialog [data-tool-list] span::before { margin-right:.35rem }
+
+    /* Reports use a name row followed by three consistently aligned readings. */
+    .codex-usage[data-standalone] dialog .usage-report > header { flex-direction:column; align-items:flex-start; gap:.25rem }
+    .codex-usage[data-standalone] dialog .usage-report h2 { font-size:1.5rem; line-height:1.2 }
+    .codex-usage[data-standalone] dialog .usage-report :is(header,.usage-report-context) button { min-height:2.75rem; font-size:.875rem }
+    .codex-usage[data-standalone] dialog .usage-report-context { flex-wrap:wrap; font-size:.875rem; gap:.5rem }
+    .codex-usage[data-standalone] dialog .usage-report dl { margin:.75rem 0 1.25rem; gap:.5rem }
+    .codex-usage[data-standalone] dialog .usage-report dl > div {
+        min-width:0; padding:.65rem .5rem; border:1px solid var(--line); border-radius:.5rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-report dt { font-size:.75rem; line-height:1.4 }
+    .codex-usage[data-standalone] dialog .usage-report dd { font-size:1.2rem; line-height:1.4; overflow-wrap:anywhere }
+    .codex-usage[data-standalone] dialog .usage-report :is(.usage-report-row,.usage-report-heading) {
+        grid-template-columns:repeat(3,minmax(0,1fr)); gap:.35rem .5rem; text-align:left;
+    }
+    .codex-usage[data-standalone] dialog .usage-report-heading { position:sticky; top:0; z-index:1; padding:.5rem 0; background:var(--bg); font-size:.75rem }
+    .codex-usage[data-standalone] dialog .usage-report-heading > h3,
+    .codex-usage[data-standalone] dialog .usage-report-row > span:first-child { grid-column:1/-1 }
+    .codex-usage[data-standalone] dialog .usage-report button.usage-report-row { min-height:4.25rem; padding:.75rem .1rem; font-size:.875rem }
+    .codex-usage[data-standalone] dialog .usage-report-row > span:first-child { font-size:.9375rem; line-height:1.4 }
+    .codex-usage[data-standalone] dialog [data-report-mix] button { min-height:2.75rem; font-size:.875rem; gap:.75rem }
+    .codex-usage[data-standalone] dialog [data-report-mix] button > :first-child { min-width:0; overflow-wrap:anywhere }
+
+    /* Overview, details and view settings are ordinary, legible scroll pages. */
+    .codex-usage[data-standalone] dialog :is(.usage-overview,.usage-analytics) { display:grid; grid-template-columns:minmax(0,1fr); gap:1.25rem }
+    .codex-usage[data-standalone] dialog .usage-overview section + section { padding:0; border:0 }
+    .codex-usage[data-standalone] dialog .usage-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; margin-top:1rem }
+    .codex-usage[data-standalone] dialog .usage-kpis dt { font-size:.8125rem; line-height:1.4 }
+    .codex-usage[data-standalone] dialog .usage-kpis dd { font-size:1.2rem; line-height:1.35 }
+    .codex-usage[data-standalone] dialog .usage-kpis .usage-featured dd { font-size:2rem }
+    .codex-usage[data-standalone] dialog .usage-scan-summary { margin:.75rem 0 1rem; padding-bottom:1rem }
+    .codex-usage[data-standalone] dialog .usage-scan-summary p { margin:.3rem 0; font-size:.875rem; line-height:1.5; overflow-wrap:anywhere }
+    .codex-usage[data-standalone] dialog [data-reload] { min-height:2.75rem; padding:.55rem .75rem; font-size:.875rem }
+    .codex-usage[data-standalone] dialog [data-diagnostics] dl > div { padding:.75rem 0 }
+    .codex-usage[data-standalone] dialog [data-diagnostics] dt { font-size:.875rem; line-height:1.4 }
+    .codex-usage[data-standalone] dialog [data-diagnostics] dd { margin-top:.3rem; font-size:.8125rem; line-height:1.55 }
+    .codex-usage[data-standalone] dialog .usage-breakdown > div { grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); font-size:.875rem }
+    .codex-usage[data-standalone] dialog .usage-breakdown button { min-height:2.75rem; overflow-wrap:anywhere }
+    .codex-usage[data-standalone] dialog .usage-breakdown dd { grid-template-columns:minmax(.75rem,1fr) auto 3.2rem }
+    .codex-usage[data-standalone] dialog .usage-summary,
+    .codex-usage[data-standalone] dialog .usage-details .usage-summary { grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem .75rem }
+    .codex-usage[data-standalone] dialog .usage-summary dt { font-size:.8125rem; line-height:1.4 }
+    .codex-usage[data-standalone] dialog .usage-summary dd { font-size:1.05rem; line-height:1.4 }
+    .codex-usage[data-standalone] dialog .usage-details [data-detail-row] {
+        display:grid; grid-template-columns:minmax(0,1fr) auto; min-height:3.5rem; padding:.65rem 0; gap:.75rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-details [data-detail-row] > span {
+        max-width:none; white-space:normal; overflow:visible; overflow-wrap:anywhere; font-size:.875rem; line-height:1.4;
+    }
+    .codex-usage[data-standalone] dialog .usage-details [data-detail-row] > strong { font-size:.9375rem }
+    .codex-usage[data-standalone] dialog .usage-details :is([data-detail-toggle],.usage-route-preview button) { min-height:2.75rem; font-size:.875rem }
+    .codex-usage[data-standalone] dialog .usage-details [data-route-name] { white-space:normal; overflow-wrap:anywhere; font-size:.875rem }
+    .codex-usage[data-standalone] dialog .usage-lens .usage-modes { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.5rem }
+    .codex-usage[data-standalone] dialog .usage-lens [data-mode] {
+        min-height:4.5rem; padding:.75rem; border:1px solid var(--line); border-radius:.5rem; gap:.35rem; font-size:.875rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-lens [data-mode] strong { font-size:1.15rem }
+    .codex-usage[data-standalone] dialog .usage-lens [data-mode][aria-pressed="true"] { border-color:var(--ink) }
+    .codex-usage[data-standalone] dialog #usage-lens-compare { margin-top:1.25rem; padding-top:1.25rem; border-top:1px solid var(--line) }
+    .codex-usage[data-standalone] dialog [data-compare-form] { display:grid; grid-template-columns:minmax(0,1fr); gap:.75rem; margin-top:1rem }
+    .codex-usage[data-standalone] dialog [data-compare-form] label { min-width:0; font-size:.875rem }
+    .codex-usage[data-standalone] dialog [data-compare-form] button { min-height:2.75rem; padding:.55rem .75rem; border:1px solid var(--line-strong); border-radius:.5rem }
+    .codex-usage[data-standalone] dialog .usage-actions-row { gap:.5rem; flex-wrap:wrap }
+    .codex-usage[data-standalone] dialog .usage-actions-row button { min-height:2.75rem; padding:.4rem .5rem; font-size:.875rem }
+
+    /* Drawers cover the viewport; their body owns scrolling and focus stays inside. */
+    .codex-usage[data-standalone] dialog .usage-mobile-drawer {
+        position:absolute; inset:0; z-index:20; display:grid; grid-template-rows:auto minmax(0,1fr);
+        min-width:0; min-height:0; overflow:hidden; background:var(--bg);
+        padding:calc(env(safe-area-inset-top) + .35rem) max(1rem,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(1rem,env(safe-area-inset-left));
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-drawer > header {
+        display:flex; align-items:center; justify-content:space-between; gap:1rem; min-height:3.5rem;
+        padding:.35rem 0 .65rem; border-bottom:1px solid var(--line);
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-drawer h3 { font-size:1.15rem; line-height:1.3 }
+    .codex-usage[data-standalone] dialog [data-mobile-dismiss] {
+        min-width:2.75rem; min-height:2.75rem; padding:.5rem .75rem; border:1px solid var(--line-strong);
+        border-radius:.6rem; font-size:.875rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-drawer-body {
+        min-height:0; min-width:0; overflow:auto; padding:1rem 0;
+        overscroll-behavior:contain; -webkit-overflow-scrolling:touch;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-drawer-body > p { margin:0 0 1rem; font-size:.875rem; line-height:1.5 }
+    .codex-usage[data-standalone] dialog .usage-mobile-menu { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.65rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-menu button {
+        min-height:5rem; padding:.75rem; border:1px solid var(--line-strong); border-radius:.65rem;
+        text-align:left; font-size:.9375rem; font-weight:550; line-height:1.35;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-menu strong { display:block; font-size:.9375rem; line-height:1.35; font-weight:650 }
+    .codex-usage[data-standalone] dialog .usage-mobile-menu span { display:block; margin-top:.3rem; color:var(--muted); font-size:.8125rem; line-height:1.4; font-weight:400 }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-transport {
+        display:flex; flex-direction:column; gap:1rem; width:100%; max-width:none; margin:0; padding:.5rem 0 1rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-timebar {
+        display:flex; flex-wrap:wrap; justify-content:flex-start; gap:.5rem .75rem; grid-area:auto; margin:0; font-size:.875rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-timebar button { min-height:2.75rem; padding:.4rem .5rem; font-size:.875rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot [data-token-days] { border:0; padding:0; font-size:.8125rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-track {
+        display:grid; grid-template-columns:2.75rem minmax(0,1fr) 2.75rem; grid-row:auto;
+        align-items:center; gap:.5rem; padding:1.75rem 0 .4rem;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-transport :is([data-play],[data-speed]) {
+        --diameter:2.75rem; margin:0; align-self:center;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-trend {
+        height:clamp(7rem,25dvh,12rem); min-height:7rem; margin:0; padding:0;
+        grid-template-rows:minmax(0,1fr) auto;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-trend-body { height:100%; min-height:5rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-trend-dates { font-size:.75rem; margin-top:.35rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot [data-timeline-compare] { min-height:2.75rem; font-size:.8125rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-transport .usage-quantities {
+        display:grid; grid-area:auto; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.75rem;
+        align-items:start; width:100%; padding:1rem 0 0; border-top:1px solid var(--line);
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-quantities :is(output,[data-metric]) strong { font-size:1.25rem; line-height:1.3 }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-quantities :is(output,[data-metric] span) { font-size:.8125rem; line-height:1.4; white-space:normal }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .usage-quantities :is([data-kpi-scope],[data-selection-label],[data-selection-label] span) { font-size:.75rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .tool-metrics { width:100%; margin:0; font-size:.8125rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot .tool-metrics strong { font-size:1.25rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot [data-info] { width:2.75rem; min-height:2.75rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot [data-custom] {
+        position:relative; inset:auto; translate:none; width:100%; padding:.75rem;
+        margin:0; border-radius:.6rem; box-shadow:none;
+    }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot [data-custom] .usage-bar { flex-wrap:wrap; gap:.5rem; margin-bottom:.65rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot [data-custom] button { min-height:2.75rem; padding:.4rem .5rem; font-size:.875rem }
+    .codex-usage[data-standalone] dialog .usage-mobile-activity-slot [data-custom] label { flex:1 1 11rem; font-size:.875rem }
+}
+
+@media (max-width:380px) {
+    .codex-usage[data-standalone] dialog .usage-mobile-header button:not([data-mobile-home],[data-mobile-status]) > span { display:none }
+    .codex-usage[data-standalone] dialog .usage-mobile-header button:not([data-mobile-home],[data-mobile-status]) { padding-inline:.55rem }
+}
+
+@media (max-width:760px) and (max-height:500px) and (orientation:landscape), (max-width:960px) and (max-height:500px) and (pointer:coarse) {
+    /* Short phones keep their brain beside, rather than below, the reading. */
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-deck {
+        grid-template-columns:minmax(13rem,.36fr) minmax(0,1fr);
+        grid-template-rows:auto minmax(0,1fr) auto; column-gap:.75rem;
+    }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-context { grid-area:1/1 }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-mobile-summary { grid-area:2/1; padding:.35rem 0 }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] [data-mobile-value] { font-size:2.2rem }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-universe { grid-area:1/2/4/3 }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-mobile-nav { grid-area:3/1; gap:.3rem }
+    .codex-usage[data-standalone] dialog[data-mobile-view="brain"] .usage-mobile-nav button { padding-inline:.1rem }
+}
