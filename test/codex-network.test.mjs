@@ -1,3 +1,4 @@
+import {frameBrain,projectBrainPoint} from '../public/brain-projection.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -300,7 +301,7 @@ test('an explicit day moves the range minimally while a fixed range waits for co
 });
 
 test('overview and selection frame the full rotated brain before explicit detail zoom', () => {
-    const frame = runInNewContext(existing('frameCortex')+'\nframeCortex');
+    const frame = runInNewContext(existing('frameCortex')+'\nframeCortex',{frameBrain});
     const {positions} = JSON.parse(readFileSync(new URL('../public/brain.points.json', import.meta.url)));
     const points = [];
     for (let i=0; i<positions.length; i+=3) points.push(positions.slice(i,i+3));
@@ -314,7 +315,7 @@ test('overview and selection frame the full rotated brain before explicit detail
                 const rx=x*Math.cos(yaw)-z*Math.sin(yaw);
                 const rz=x*Math.sin(yaw)+z*Math.cos(yaw);
                 const ry=y*Math.cos(pitch)-rz*Math.sin(pitch);
-                const scale=k*(1+.09*(y*Math.sin(pitch)+rz*Math.cos(pitch)));
+                const scale=k/(1-.25*(y*Math.sin(pitch)+rz*Math.cos(pitch)));
                 extent=Math.max(extent,Math.abs(dx+rx*scale*fit[0]),Math.abs(dy+ry*scale*fit[1]));
             }
             assert.ok(extent<=.94001,String(extent));
@@ -359,7 +360,7 @@ test('current width and packet frequency use the same increasing volume scale', 
 });
 
 test('a fan reaches only coloured vertices in measured regions and keeps its IDs while rotating', () => {
-    const frame=runInNewContext(existing('frameCortex')+'\nframeCortex');
+    const frame=runInNewContext(existing('frameCortex')+'\nframeCortex',{frameBrain});
     const targets=runInNewContext(existing('cortexTargets')+'\ncortexTargets');
     const weights=runInNewContext(existing('currentWeights')+'\ncurrentWeights');
     const {positions}=JSON.parse(readFileSync(new URL('../public/brain.points.json',import.meta.url)));
