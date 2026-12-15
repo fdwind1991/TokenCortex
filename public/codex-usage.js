@@ -1,6 +1,8 @@
 import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-core.mjs';
 import {createMobileLayout, MOBILE_QUERY} from './mobile-layout.mjs';
 import {loadBrainAnatomy} from './brain-anatomy.mjs';
+import {brainProjectionGLSL,projectBrainPoint,frameBrain} from './brain-projection.mjs';
+import {createBrainCamera} from './brain-camera.mjs';
 
 (() => {
     const root = document.querySelector('[data-usage]');
@@ -1649,27 +1651,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
     // Constrain the actual rotated silhouette until the user deliberately enters detail zoom.
     // The projected bounds share the vertex shader's perspective and the picker's camera.
     function frameCortex(points,yaw,pitch,fit,camera,xy) {
-        let at=0;
-        const cy=Math.cos(yaw), sy=Math.sin(yaw), cp=Math.cos(pitch), sp=Math.sin(pitch);
-        let x0=Infinity, x1=-Infinity, y0=Infinity, y1=-Infinity;
-        for (const p of points) {
-            const z=sy*p[0]+cy*p[2];
-            const perspective=1+.09*(sp*p[1]+cp*z);
-            const x=(cy*p[0]-sy*p[2])*perspective*fit[0];
-            const y=(cp*p[1]-sp*z)*perspective*fit[1];
-            if (xy) { xy[at++]=x; xy[at++]=y; }
-            x0=Math.min(x0,x); x1=Math.max(x1,x);
-            y0=Math.min(y0,y); y1=Math.max(y1,y);
-        }
-        const pad=.94;
-        const scale=Math.min(camera[2],2*pad/(x1-x0),2*pad/(y1-y0));
-        const detail=Math.min(1,Math.max(0,(camera[2]-1.17)/.32));
-        const ease=detail*detail*(3-2*detail);
-        const fitAxis=(low,high,pan) => {
-            const value=Math.min(pad-high*scale,Math.max(-pad-low*scale,pan));
-            return value+(pan-value)*ease;
-        };
-        return [fitAxis(x0,x1,camera[0]),fitAxis(y0,y1,camera[1]),scale+(camera[2]-scale)*ease];
+        return frameBrain(points,yaw,pitch,fit,camera,xy);
     }
 
     // Allocate each port pair once. The same vertex ID belongs to both
@@ -2163,11 +2145,14 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             varying vec4 pigment;
             varying float energy;
             uniform vec3 probe;
+            varying mediump float cortexDepth;
+            ${brainProjectionGLSL}
 
             void main() {
                 stream=vec4(0.);
                 junction=vec4(1.,0.,0.,0.);
                 sharedInk=0.;
+                cortexDepth=0.;
                 if (shape>2.5) {
                     gl_Position=vec4(pos.xy,0.,1.);
                     pigment=before;
@@ -2224,7 +2209,8 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 float point = step(1.5,shape);
                 float jewel = smoothstep(.82,.995,fract(dot(pos,vec3(74.3,25.9,37.7))))*point;
                 // Wide screens need a brighter fibre core. Keep the rear anatomy subdued.
-                vec2 projected = p.xy*fit*(1.+p.z*.09)*camera.z+camera.xy;
+                vec2 projected = projectBrain(p,fit,camera);
+                cortexDepth=.5+.25*p.z;
                 float proximity = probe.z*(1.-smoothstep(.035,.31,length((projected-probe.xy)/fit)));
                 float band = .5+.5*sin(dot(pos,vec3(6.2,-4.4,2.5))-ambientTime*1.34);
                 float crest = living * mix(.65*smoothstep(.72,1.,band),current,step(0.,flowPhase));
@@ -2313,13 +2299,15 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 alpha*=attention*(1.-traceFade*traceShade*(1.-max(morph,yearMix))*(1.-assembly.x));
                 energy*=attention;
                 pigment=vec4(tint*(1.-.3*flash*paper),alpha);
-                gl_Position = vec4(xy,0.,1.);
+                float perspectiveW=mix(brainW(p.z),1.,max(morph,yearMix));
+                gl_Position = vec4(xy*perspectiveW,0.,perspectiveW);
                 float size = 6.+depth*4.+wave*8.+jewel*(7.+drift*2.)+glow*4.;
                 if (samplePoint) size = 12.+depth*6.;
                 gl_PointSize = ratio*(shape>1.5 ? mix(2.1,size,lit) : 1.4+depth);
                 gl_PointSize = mix(gl_PointSize,ratio*(shape>1.5 ? 7.5 : 1.4+depth)*(.52+.48*chartOnly),morph);
                 gl_PointSize = mix(gl_PointSize,ratio*10.,travel);
                 gl_PointSize = (gl_PointSize+ratio*(impulse*14.+reservoir*4.))*pointQuality*(1.-.40*dim);
+                gl_PointSize *= mix(clamp(sqrt(camera.z)/brainW(p.z),.60,1.8),1.,max(morph,yearMix));
 
                 // Build the same resting anatomy as the file cursor advances.
                 // No project colours or flow packets exist before the first reading.
@@ -2360,6 +2348,10 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             varying mediump vec4 stream, junction;
             varying mediump float sharedInk;
             uniform mediump float paper;
+            uniform sampler2D depthMap;
+            uniform vec4 depthViewport;
+            uniform float depthStrength;
+            varying mediump float cortexDepth;
             void main() {
                 if (shape>2.5) {
                     if (shape>3.5) {
@@ -2412,6 +2404,15 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                     float centre=min(1.,energy);
                     a*=min(1.,halo+1.-smoothstep(.065+.042*centre,.16+.038*centre,d));
                 }
+                if (depthStrength>.001) {
+                    vec2 uv=(gl_FragCoord.xy-depthViewport.xy)/depthViewport.zw;
+                    vec4 front=texture2D(depthMap,uv);
+                    float depth=dot(front.rg,vec2(1.,1./255.));
+                    float hidden=front.a*smoothstep(.004,.070,depth-cortexDepth);
+                    // A translucent cortex, never a hard mask: deep measured
+                    // pulses remain visible while nearby fibres carry contrast.
+                    a*=mix(1.,.16+.20*min(1.,energy),hidden*depthStrength);
+                }
                 gl_FragColor=vec4(pigment.rgb*a,a);
             }`);
         gl.linkProgram(program);
@@ -2427,6 +2428,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
         const ambientTime = uniform('ambientTime'), livingUniform = uniform('living'), morphUniform = uniform('morph');
         const cameraUniform=uniform('camera'), flowUniform=uniform('flowAmount'), qualityUniform=uniform('pointQuality');
         const probeUniform=uniform('probe');
+        const depthUniform=uniform('depthMap'), depthViewportUniform=uniform('depthViewport'), depthStrengthUniform=uniform('depthStrength');
         let probeX=0,probeY=0,probeWeight=0,hovering=false,coastX=0,coastY=0,routeKey;
         const yearUniform=uniform('yearMix');
         const calendarBasis=uniform('calendarBasis'), calendarGrid=uniform('calendarGrid');
@@ -2434,7 +2436,15 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
         const buffer = gl.createBuffer();
         const rendererEvents=new AbortController();
         let disposed=false, finishIntroduction;
-        let anatomy=null;
+        let anatomy=null, cameraControl=null;
+        const emptyDepth=gl.createTexture();
+        gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,emptyDepth);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        gl.uniform1i(depthUniform,1);gl.activeTexture(gl.TEXTURE0);
         gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
         for (const [attribute,width,offset] of [['pos',3,0],['before',4,12],['after',4,28],['phase',1,44],['chartBefore',3,48],['chartAfter',3,60],['flowAndDays',3,72]]) {
             const loc = gl.getAttribLocation(program,attribute);
@@ -2444,6 +2454,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
 
+        const cameraMobile=matchMedia(MOBILE_QUERY);
         const defaultYaw=-.29, defaultPitch=-.18;
         let yaw=defaultYaw, pitch=defaultPitch, drag, frame=null, running=false;
         let fit=[0,0], changed=0, linesLength=0, pointsLength=0;
@@ -2491,12 +2502,8 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             if (journey) return journey.phase;
             return reduced.matches || !running || !changed ? 1 : 1-(1-clamp((now-changed)/780,0,1))**2;
         }
-        function projected([px,py,pz],yaw,pitch) {
-            const cy=Math.cos(yaw), sy=Math.sin(yaw), cp=Math.cos(pitch), sp=Math.sin(pitch);
-            const rotatedX=cy*px-sy*pz, rotatedZ=sy*px+cy*pz;
-            const rotatedY=cp*py-sp*rotatedZ, depth=sp*py+cp*rotatedZ;
-            const perspective=1+depth*.09;
-            return [rotatedX*fit[0]*perspective,rotatedY*fit[1]*perspective,depth];
+        function projected(point,yaw,pitch) {
+            return projectBrainPoint(point,yaw,pitch,fit);
         }
 
         function aim(now,active) {
@@ -2715,8 +2722,8 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 const [u,v,z]=projected(lamp.subarray(k,k+3),viewYaw,viewPitch);
                 const x=viewport[0]+viewport[2]*(1+viewCamera[0]+viewCamera[2]*u)/2;
                 const y=viewport[1]+viewport[3]*(1+viewCamera[1]+viewCamera[2]*v)/2;
-                const radius=Math.min(viewport[2],viewport[3])*(.48+.23/Math.sqrt(lamp[k+3]));
-                const amount=show*radiance[k+3]*(paper ? .089 : .175)*clamp(.85+.45*z,.48,1);
+                const radius=Math.min(viewport[2],viewport[3])*(.22+.16/Math.sqrt(lamp[k+3]));
+                const amount=show*radiance[k+3]*(paper ? .045 : .095)*clamp(.85+.45*z,.48,1);
                 for (let j=0;j<corners.length;j+=2) {
                     spill[written]=2*(x+radius*corners[j])/pixelWidth-1;
                     spill[written+1]=2*(y+radius*corners[j+1])/pixelHeight-1;
@@ -2759,7 +2766,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             }
             previousEdges=next;
         }
-        function drawCurrents(elapsed,active) {
+        function drawCurrents(elapsed,active,drawSurface) {
             signals.fill(0,0,routeOffset*2);
             let written=0;
             const state=channelState?.();
@@ -2976,6 +2983,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 }
             }
             illuminate(elapsed,active);
+            drawSurface?.();
             gl.uniform1f(chargeUniform,envelope*charge);
             const start=routeOffset*stride*4;
             if (afterglow) {
@@ -3042,6 +3050,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                     handoff={box:surface.getBoundingClientRect(),level:introduction.level,start:0};
                 }
                 introduction=null;
+                cameraControl?.setPose({yaw,pitch});
                 gl.uniform2f(assemblyUniform,0,0);
                 if (frame!==null) cancelAnimationFrame(frame);
                 frame=null;
@@ -3077,6 +3086,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             gl.uniform1f(ambientTime,time);
             gl.uniform1f(livingUniform,active ? 1 : 0);
             gl.uniform2f(assemblyUniform,1,introduction.level);
+            gl.uniform1f(depthStrengthUniform,0);
             gl.uniform1f(shape,0);
             gl.drawArrays(gl.TRIANGLES,0,triangles.length);
             gl.uniform1f(shape,1);
@@ -3086,11 +3096,15 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             if (active) schedule();
         }
 
+        function sceneVisible() {
+            return !dialog.dataset.mobileDrawer && (yearData || getComputedStyle(region).visibility!=='hidden' &&
+                !dialog.classList.contains('covers-network'));
+        }
         function draw(now) {
             frame=null;
             if (disposed) return;
             if (introduction) return assemble(now);
-            if (!region.clientWidth || !region.clientHeight || !dialog.open || document.hidden || !lastLayout || gl.isContextLost()) {
+            if (!region.clientWidth || !region.clientHeight || !dialog.open || document.hidden || !sceneVisible() || !lastLayout || gl.isContextLost()) {
                 lastDraw=lastFrame=lastRigAt=0;
                 return;
             }
@@ -3104,7 +3118,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             const targetLiving=active && (lastLayout.total>0 || journey?.layout.total>0) ? 1 : 0;
             const elapsed=lastDraw ? Math.min(64,now-lastDraw) : 33;
             // Lower idle GPU work on compact or busy displays and use the screen rate on interaction.
-            if (!yearData && (t===1 || journey?.held) && !morphing && targetLiving===1 && elapsed<(averageFrame>25 ? 46 : compact ? 31 : 15) && !drag && !dirty) {
+            if (!yearData && (t===1 || journey?.held) && !morphing && targetLiving===1 && elapsed<(averageFrame>25 ? 46 : compact ? 31 : 15) && !drag && !cameraControl?.interacting && !dirty) {
                 schedule();
                 return;
             }
@@ -3143,20 +3157,22 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             } else {
                 living=0;
             }
-            if (active && !drag && !yearData && !chartMode && targetLiving) {
-                const decay=Math.exp(-elapsed/205);
-                yaw+=coastX*205*(1-decay);
-                pitch=clamp(pitch+coastY*205*(1-decay),-1.3,1.3);
-                coastX*=decay; coastY*=decay;
-            } else if (!drag) { coastX=coastY=0; }
-            probeWeight+=(((hovering || routeKey) && active && !drag ? 1 : 0)-probeWeight)*(1-Math.exp(-elapsed/110));
+            const manualMoving=cameraControl?.tick(elapsed) ?? false;
+            const manual=cameraControl?.state ?? {yaw,pitch,zoomFactor:1,panNDC:[0,0]};
+            yaw=manual.yaw;pitch=manual.pitch;
+            probeWeight+=(((hovering || routeKey) && active && !drag && !cameraControl?.interacting ? 1 : 0)-probeWeight)*(1-Math.exp(-elapsed/110));
             const hotspot=pose.get(routeKey);
             gl.uniform3f(probeUniform,hotspot ? 2*hotspot.x-1 : probeX,hotspot ? 1-2*hotspot.y : probeY,probeWeight);
             const rigMoving=aim(now,active);
-            const sway=(compare ? .30 : 1)*(1-opening);
+            const sway=(compare ? .30 : 1)*(1-opening)*(cameraControl?.interacting ? 0 : 1);
             viewYaw=yaw+camera[3]+.041*Math.sin(time*.49)*living*sway;
             viewPitch=pitch+camera[4]+.028*Math.sin(time*.37+.7)*living*sway;
-            viewCamera=frameCortex(points,viewYaw,viewPitch,fit,camera,projectedXY);
+            const framed=frameCortex(points,viewYaw,viewPitch,fit,camera,projectedXY);
+            const manualAmount=1-Math.max(morph,yearMix,opening);
+            const manualZoom=1+(manual.zoomFactor-1)*manualAmount;
+            viewCamera=[framed[0]*manualZoom+manual.panNDC[0]*manualAmount,
+                framed[1]*manualZoom+manual.panNDC[1]*manualAmount,framed[2]*manualZoom];
+            cameraReadout.textContent=Math.round(manual.zoomFactor*100)+'%';
             gl.uniform3f(cameraUniform,...viewCamera.slice(0,3));
             gl.uniform2f(angle,viewYaw,viewPitch);
             gl.uniform1f(paper,lastBase[0]<.5 ? 1 : 0);
@@ -3171,15 +3187,19 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             gl.uniform1f(morphUniform,morph);
             paintedMorph=morph;
             paintedProgress=t;
-            // The denser surface shares the camera, but never enters the data
-            // mesh or the pulse shader. It fades away before either chart morph.
-            const anatomyFade=Math.max(0,1-morph/.32)*Math.max(0,1-yearMix/.23)*(1-opening)*(1-.86*traceAmount);
-            anatomy?.draw({angle:[viewYaw,viewPitch],fit,camera:viewCamera,
-                ratio:Math.sqrt(pixelWidth*pixelHeight/(fullWidth*fullHeight)),
-                paper:lastBase[0]<.5,opacity:anatomyFade,compact,slow:averageFrame>35});
-            drawCurrents(elapsed,active);
+            const anatomyFade=Math.max(0,1-morph/.32)*Math.max(0,1-yearMix/.23)*(1-opening)*(1-.42*traceAmount);
+            const anatomyView={angle:[viewYaw,viewPitch],fit,camera:viewCamera,viewport,
+                paper:lastBase[0]<.5,opacity:anatomyFade,compact:region.clientWidth<640 || cameraMobile.matches,slow:averageFrame>38};
+            const depth=anatomyFade>.001 ? anatomy?.prepare(anatomyView) : null;
+            surface.dataset.depthState=depth ? 'ready' : anatomy ? 'inactive' : 'fallback';
+            gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,depth?.texture ?? emptyDepth);gl.activeTexture(gl.TEXTURE0);
+            gl.uniform4f(depthViewportUniform,...viewport);
+            gl.uniform1f(depthStrengthUniform,depth ? anatomyFade : 0);
+            // Compute each existing pulse once, then shade the surface using
+            // those same emitters before drawing its measured fibres and nodes.
+            drawCurrents(elapsed,active,depth ? ()=>anatomy.draw({...anatomyView,lamp,radiance}) : null);
             gl.uniform1f(shape,0);
-            if (yearMix<.32 && (!compact || paintedMorph<.15)) gl.drawArrays(gl.TRIANGLES,0,triangles.length);
+            if (!depth && yearMix<.32 && (!compact || paintedMorph<.15)) gl.drawArrays(gl.TRIANGLES,0,triangles.length);
             gl.uniform1f(shape,1);
             if (yearMix<.54) gl.drawArrays(gl.LINES,triangles.length,outline.length+linesLength);
             gl.uniform1f(shape,2);
@@ -3187,7 +3207,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             gl.disableVertexAttribArray(firing);
             const settling=poseCallback && updatePose(now,active);
             if (yearData) renderYear(yearData.grid,{...yearData.frame,unfold:yearMix});
-            if (handoff || yearData || (!journey && t<1) || morphing || targetLiving>0 || living>0 || settling || rigMoving) schedule();
+            if (handoff || yearData || (!journey && t<1) || morphing || targetLiving>0 || living>0 || settling || rigMoving || manualMoving) schedule();
         }
 
         // A single backing store covers the dialog. Only the camera viewport moves
@@ -3243,9 +3263,10 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
         function updatePose(now,smooth) {
             if (!lastLayout) return false;
             const elapsed=now-lastPoseAt;
-            if (smooth && !drag && elapsed<31) return true;
+            const manipulating=drag || cameraControl?.interacting;
+            if (smooth && !manipulating && elapsed<31) return true;
             const next=new Map(), project=screenProjector();
-            const blend=smooth ? 1-Math.exp(-elapsed/(drag ? 34 : 80)) : 1;
+            const blend=smooth ? 1-Math.exp(-elapsed/(manipulating ? 18 : 80)) : 1;
             const clamp=value => Math.max(0,Math.min(1,value));
             let settling=false;
             const layout=journey && journey.phase<.5 ? journey.layout : lastLayout;
@@ -3338,10 +3359,11 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
         }
         // The loader and the dashboard share camera angles and sensitivity.
         // Only a gesture on the dashboard can pick a node or start momentum.
-        function bindRotation(control,signal) {
+        function bindRotation(control,signal,chartOnly=false) {
             const interactive=control===region;
             const on=(type,fn)=>control.addEventListener(type,fn,{signal});
             on('pointerdown',event=>{
+                if (chartOnly && paintedMorph<.65) return;
                 if (!event.isPrimary || event.button!==0 || drag) return;
                 control.setPointerCapture(event.pointerId);
                 coastX=coastY=0;
@@ -3349,6 +3371,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                     time:event.timeStamp,sensitivity:clamp(4/control.clientWidth,.0042,.012)};
             });
             on('pointermove',event=>{
+                if (chartOnly && !drag) return;
                 if (drag?.id!==event.pointerId) {
                     if (interactive && !drag && event.pointerType==='mouse' && paintedMorph<.1) {
                         hovering=true;
@@ -3388,6 +3411,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
             on('pointercancel',cancel);
             on('lostpointercapture',cancel);
             on('keydown',event=>{
+                if (chartOnly) return;
                 if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key)) return;
                 event.preventDefault();
                 coastX=coastY=0;
@@ -3398,7 +3422,30 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 schedule();
             });
         }
-        bindRotation(region,rendererEvents.signal);
+        const cameraToolbar=document.createElement('div');
+        cameraToolbar.className='usage-camera-controls';
+        cameraToolbar.dataset.cameraControls='';
+        cameraToolbar.setAttribute('role','group');cameraToolbar.setAttribute('aria-label','Brain camera');
+        cameraToolbar.innerHTML='<span class="usage-camera-label">Camera</span><button type="button" data-camera-zoom="out" aria-label="Zoom camera out" title="Zoom out (−)">−</button><output aria-label="Camera zoom">100%</output><button type="button" data-camera-zoom="in" aria-label="Zoom camera in" title="Zoom in (+)">+</button><button type="button" data-camera-reset aria-label="Reset camera" title="Reset camera (Home or double tap)">↺</button>';
+        region.parentElement.append(cameraToolbar);
+        const cameraReadout=cameraToolbar.querySelector('output');
+        cameraControl=createBrainCamera(region,{
+            signal:rendererEvents.signal,initial:{yaw,pitch},
+            enabled:()=>!introduction && sceneVisible() && paintedMorph<.1 && !yearData && dialog.open,
+            reducedMotion:()=>reduced.matches,
+            onChange:()=>{dirty=true;schedule();},onPick:pick,
+            onHover:({x,y,active})=>{probeX=x;probeY=y;hovering=active;}
+        });
+        for (const button of cameraToolbar.querySelectorAll('[data-camera-zoom]')) button.addEventListener('click',()=>
+            cameraControl.zoomBy(button.dataset.cameraZoom==='in' ? 1.24 : 1/1.24),{signal:rendererEvents.signal});
+        cameraToolbar.querySelector('[data-camera-reset]').addEventListener('click',()=>cameraControl.reset(),{signal:rendererEvents.signal});
+        // Rankings retain their existing click/pick route without enabling orbit.
+        bindRotation(region,rendererEvents.signal,true);
+        const sceneObserver=new MutationObserver(()=>{
+            if (!sceneVisible()) { cameraControl.cancel();if (frame!==null) cancelAnimationFrame(frame);frame=null;lastDraw=lastFrame=lastRigAt=0; }
+            else { dirty=true;schedule(); }
+        });
+        sceneObserver.observe(dialog,{attributes:true,attributeFilter:['class','data-mobile-drawer','data-mobile-view']});
 
         function load(nodes,total,options={}) {
             const unit=options.unit>0 ? options.unit : 1e7;
@@ -3747,6 +3794,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                     narrowSlots=calendarSlots(points,27,weekday);
                     lastBase=null;
                 }
+                cameraControl?.cancel();
                 routeKey=null;
                 traceFocus=null;
                 hovering=false;
@@ -3763,6 +3811,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 schedule();
             },
             reset() {
+                cameraControl?.reset();
                 coastX=coastY=0;
                 yaw=defaultYaw;
                 pitch=defaultPitch;
@@ -3799,6 +3848,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 disposed=true;
                 running=false;
                 rendererEvents.abort();
+                cameraControl?.dispose();cameraToolbar.remove();sceneObserver.disconnect();
                 if (drag && region.hasPointerCapture(drag.id)) region.releasePointerCapture(drag.id);
                 drag=null;
                 poseCallback=channelState=null;
@@ -3808,6 +3858,7 @@ import {loadBrainAnatomy} from './brain-anatomy.mjs';
                 renderYear?.dispose?.();
                 anatomy?.dispose();
                 anatomy=null;
+                gl.deleteTexture(emptyDepth);
                 gl.deleteBuffer(buffer);
                 gl.deleteProgram(program);
             }

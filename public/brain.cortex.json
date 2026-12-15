@@ -1,0 +1,547 @@
+{
+  "version": 1,
+  "sourceSha256": "a25b5599d59890b38cda38acf14e20cdb2ad9fbe917efbd1ad456749dfd6e214",
+  "binary": "brain.cortex.bin",
+  "binarySha256": "a605fa3893d3508b6f166d52e44ff3b8a3beb739e5ab228681d4c564cadf9ccf",
+  "byteOrder": "little",
+  "byteLength": 1450098,
+  "vertexStride": 10,
+  "positionScale": 6.103701895199438e-05,
+  "normalScale": 0.007874015748031496,
+  "cavityScale": 0.007874015748031496,
+  "lods": {
+    "high": {
+      "vertexOffset": 0,
+      "vertexCount": 47898,
+      "indexOffset": 478980,
+      "indexCount": 287967,
+      "triangleCount": 95989,
+      "targetTriangles": 96000,
+      "pointToSurface": {
+        "count": 9800,
+        "rms": 0.0008232002177359733,
+        "median": 0.0004392269119105421,
+        "p95": 0.0015815006534181273,
+        "max": 0.015044904346304717
+      },
+      "groups": [
+        {
+          "id": 0,
+          "source": "lh.pial.obj",
+          "vertexCount": 19458,
+          "indexCount": 116736,
+          "triangleCount": 38912,
+          "removedSingleFaceFins": 1,
+          "normalFallbacks": 1962,
+          "topology": {
+            "vertices": 19458,
+            "triangles": 38912,
+            "edges": 58368,
+            "euler": 2,
+            "boundaryEdges": 0,
+            "nonManifoldEdges": 0,
+            "degenerateFaces": 0,
+            "signedVolume": 0.9131172720821112
+          },
+          "pointToSurface": {
+            "count": 4172,
+            "rms": 0.0008739799511413022,
+            "median": 0.00048814250146940344,
+            "p95": 0.0016877633607266954,
+            "max": 0.007450776346265692
+          },
+          "vertexOffset": 0,
+          "indexOffset": 478980
+        },
+        {
+          "id": 1,
+          "source": "rh.pial.obj",
+          "vertexCount": 19536,
+          "indexCount": 117204,
+          "triangleCount": 39068,
+          "removedSingleFaceFins": 2,
+          "normalFallbacks": 2059,
+          "topology": {
+            "vertices": 19536,
+            "triangles": 39068,
+            "edges": 58602,
+            "euler": 2,
+            "boundaryEdges": 0,
+            "nonManifoldEdges": 0,
+            "degenerateFaces": 0,
+            "signedVolume": 0.9186196146742646
+          },
+          "pointToSurface": {
+            "count": 4200,
+            "rms": 0.0008422422503090215,
+            "median": 0.000486882383370669,
+            "p95": 0.0016393638444069005,
+            "max": 0.0065065131197418824
+          },
+          "vertexOffset": 194580,
+          "indexOffset": 712452
+        },
+        {
+          "id": 2,
+          "source": "Left-Cerebellum-Cortex.obj",
+          "vertexCount": 4038,
+          "indexCount": 24603,
+          "triangleCount": 8201,
+          "removedSingleFaceFins": 4,
+          "normalFallbacks": 151,
+          "topology": {
+            "vertices": 4038,
+            "triangles": 8201,
+            "edges": 12293,
+            "euler": -54,
+            "boundaryEdges": 8,
+            "nonManifoldEdges": 16,
+            "degenerateFaces": 0,
+            "signedVolume": 0.10243755736115101
+          },
+          "pointToSurface": {
+            "count": 639,
+            "rms": 0.00043283572061168985,
+            "median": 0.0002496823736228626,
+            "p95": 0.0008741752462682327,
+            "max": 0.0017614681034477792
+          },
+          "vertexOffset": 389940,
+          "indexOffset": 946860
+        },
+        {
+          "id": 3,
+          "source": "Right-Cerebellum-Cortex.obj",
+          "vertexCount": 3692,
+          "indexCount": 22377,
+          "triangleCount": 7459,
+          "removedSingleFaceFins": 1,
+          "normalFallbacks": 50,
+          "topology": {
+            "vertices": 3692,
+            "triangles": 7459,
+            "edges": 11186,
+            "euler": -35,
+            "boundaryEdges": 11,
+            "nonManifoldEdges": 13,
+            "degenerateFaces": 0,
+            "signedVolume": 0.10845693958758144
+          },
+          "pointToSurface": {
+            "count": 595,
+            "rms": 0.0007450108295215681,
+            "median": 0.0002371347677377756,
+            "p95": 0.0008941568123733884,
+            "max": 0.015044904346304717
+          },
+          "vertexOffset": 430320,
+          "indexOffset": 996066
+        },
+        {
+          "id": 4,
+          "source": "Brain-Stem.obj",
+          "vertexCount": 1174,
+          "indexCount": 7047,
+          "triangleCount": 2349,
+          "removedSingleFaceFins": 0,
+          "normalFallbacks": 1,
+          "topology": {
+            "vertices": 1174,
+            "triangles": 2349,
+            "edges": 3524,
+            "euler": -1,
+            "boundaryEdges": 2,
+            "nonManifoldEdges": 1,
+            "degenerateFaces": 0,
+            "signedVolume": 0.037598179241039274
+          },
+          "pointToSurface": {
+            "count": 194,
+            "rms": 0.0003588592329018744,
+            "median": 0.00022193431394065686,
+            "p95": 0.000722503067473309,
+            "max": 0.0009838164941573604
+          },
+          "vertexOffset": 467240,
+          "indexOffset": 1040820
+        }
+      ]
+    },
+    "low": {
+      "vertexOffset": 1054914,
+      "vertexCount": 17925,
+      "indexOffset": 1234164,
+      "indexCount": 107967,
+      "triangleCount": 35989,
+      "targetTriangles": 36000,
+      "pointToSurface": {
+        "count": 9800,
+        "rms": 0.0020479627798476634,
+        "median": 0.0009660128222013349,
+        "p95": 0.003621836467992772,
+        "max": 0.049693306482291144
+      },
+      "groups": [
+        {
+          "id": 0,
+          "source": "lh.pial.obj",
+          "vertexCount": 7297,
+          "indexCount": 43770,
+          "triangleCount": 14590,
+          "removedSingleFaceFins": 3,
+          "normalFallbacks": 1134,
+          "topology": {
+            "vertices": 7297,
+            "triangles": 14590,
+            "edges": 21885,
+            "euler": 2,
+            "boundaryEdges": 0,
+            "nonManifoldEdges": 0,
+            "degenerateFaces": 0,
+            "signedVolume": 0.9099871042958442
+          },
+          "pointToSurface": {
+            "count": 4172,
+            "rms": 0.0019947976878812892,
+            "median": 0.0010677061301221777,
+            "p95": 0.0037386145739756,
+            "max": 0.016244928067193725
+          },
+          "vertexOffset": 1054914,
+          "indexOffset": 1234164
+        },
+        {
+          "id": 1,
+          "source": "rh.pial.obj",
+          "vertexCount": 7326,
+          "indexCount": 43944,
+          "triangleCount": 14648,
+          "removedSingleFaceFins": 3,
+          "normalFallbacks": 1209,
+          "topology": {
+            "vertices": 7326,
+            "triangles": 14648,
+            "edges": 21972,
+            "euler": 2,
+            "boundaryEdges": 0,
+            "nonManifoldEdges": 0,
+            "degenerateFaces": 0,
+            "signedVolume": 0.9153534964517762
+          },
+          "pointToSurface": {
+            "count": 4200,
+            "rms": 0.0020699017036021235,
+            "median": 0.001080322028784129,
+            "p95": 0.003926744156794779,
+            "max": 0.03098022201638524
+          },
+          "vertexOffset": 1127884,
+          "indexOffset": 1321704
+        },
+        {
+          "id": 2,
+          "source": "Left-Cerebellum-Cortex.obj",
+          "vertexCount": 1493,
+          "indexCount": 9222,
+          "triangleCount": 3074,
+          "removedSingleFaceFins": 3,
+          "normalFallbacks": 138,
+          "topology": {
+            "vertices": 1493,
+            "triangles": 3074,
+            "edges": 4596,
+            "euler": -29,
+            "boundaryEdges": 11,
+            "nonManifoldEdges": 26,
+            "degenerateFaces": 0,
+            "signedVolume": 0.10586746410674969
+          },
+          "pointToSurface": {
+            "count": 639,
+            "rms": 0.002762851839682579,
+            "median": 0.0005434477201358543,
+            "p95": 0.0019219021641427203,
+            "max": 0.049693306482291144
+          },
+          "vertexOffset": 1201144,
+          "indexOffset": 1409592
+        },
+        {
+          "id": 3,
+          "source": "Right-Cerebellum-Cortex.obj",
+          "vertexCount": 1367,
+          "indexCount": 8388,
+          "triangleCount": 2796,
+          "removedSingleFaceFins": 2,
+          "normalFallbacks": 146,
+          "topology": {
+            "vertices": 1367,
+            "triangles": 2796,
+            "edges": 4182,
+            "euler": -19,
+            "boundaryEdges": 7,
+            "nonManifoldEdges": 18,
+            "degenerateFaces": 0,
+            "signedVolume": 0.1240717073968161
+          },
+          "pointToSurface": {
+            "count": 595,
+            "rms": 0.0015778844399265554,
+            "median": 0.0006222724711013617,
+            "p95": 0.0020370581123406763,
+            "max": 0.022457965483057694
+          },
+          "vertexOffset": 1216074,
+          "indexOffset": 1428036
+        },
+        {
+          "id": 4,
+          "source": "Brain-Stem.obj",
+          "vertexCount": 442,
+          "indexCount": 2643,
+          "triangleCount": 881,
+          "removedSingleFaceFins": 0,
+          "normalFallbacks": 1,
+          "topology": {
+            "vertices": 442,
+            "triangles": 881,
+            "edges": 1322,
+            "euler": 1,
+            "boundaryEdges": 2,
+            "nonManifoldEdges": 1,
+            "degenerateFaces": 0,
+            "signedVolume": 0.03750757398700783
+          },
+          "pointToSurface": {
+            "count": 194,
+            "rms": 0.0008717317652938212,
+            "median": 0.0005235744493670201,
+            "p95": 0.0016173225643476565,
+            "max": 0.004059725828627567
+          },
+          "vertexOffset": 1229744,
+          "indexOffset": 1444812
+        }
+      ]
+    }
+  },
+  "alignment": {
+    "method": "Fixed proper rotation plus global original-bounds centering and uniform scale; all retained samples checked against source triangles",
+    "matrixOrder": "row-major",
+    "matrix": [
+      0.0,
+      -0.011761280236524051,
+      0.0,
+      -0.17483176591241678,
+      0.0,
+      0.0,
+      0.011761280236524051,
+      0.020932579548962563,
+      -0.011761280236524051,
+      0.0,
+      0.0,
+      -0.004592721125961392,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "sourceCenter": [
+      -0.39049499999999426,
+      -14.865028500000001,
+      -1.7797875000000012
+    ],
+    "rotation": [
+      [
+        0,
+        -1,
+        0
+      ],
+      [
+        0,
+        0,
+        1
+      ],
+      [
+        -1,
+        0,
+        0
+      ]
+    ],
+    "scale": 0.011761280236524051,
+    "pointToSurface": {
+      "count": 9800,
+      "rms": 2.992781095011417e-07,
+      "median": 2.2425440126526895e-07,
+      "p95": 5.530765266269434e-07,
+      "max": 8.865804935908253e-07
+    },
+    "groups": [
+      {
+        "group": 0,
+        "file": "lh.pial.obj",
+        "count": 4172,
+        "rms": 2.983284216143524e-07,
+        "median": 2.2250027696408087e-07,
+        "p95": 5.568123550211928e-07,
+        "max": 8.865804935908253e-07,
+        "minimumNormalDot": 0.9999999939930759,
+        "reversedNormals": 0
+      },
+      {
+        "group": 1,
+        "file": "rh.pial.obj",
+        "count": 4200,
+        "rms": 2.9942440456548566e-07,
+        "median": 2.240296613848977e-07,
+        "p95": 5.530768616660736e-07,
+        "max": 8.696046874060918e-07,
+        "minimumNormalDot": 0.9925036978091932,
+        "reversedNormals": 0
+      },
+      {
+        "group": 2,
+        "file": "Left-Cerebellum-Cortex.obj",
+        "count": 639,
+        "rms": 3.0244551672963084e-07,
+        "median": 2.3347539990801626e-07,
+        "p95": 5.384407599906032e-07,
+        "max": 7.968842508527549e-07,
+        "minimumNormalDot": 0.9999999998932819,
+        "reversedNormals": 0
+      },
+      {
+        "group": 3,
+        "file": "Right-Cerebellum-Cortex.obj",
+        "count": 595,
+        "rms": 3.050338803502551e-07,
+        "median": 2.3527679212963867e-07,
+        "p95": 5.405194142278789e-07,
+        "max": 7.835228977229361e-07,
+        "minimumNormalDot": 0.9999999997656355,
+        "reversedNormals": 0
+      },
+      {
+        "group": 4,
+        "file": "Brain-Stem.obj",
+        "count": 194,
+        "rms": 2.879766991016517e-07,
+        "median": 2.0232371510932406e-07,
+        "p95": 5.284220958119394e-07,
+        "max": 7.767851586638541e-07,
+        "minimumNormalDot": 0.9999999999718613,
+        "reversedNormals": 0
+      }
+    ]
+  },
+  "sources": [
+    {
+      "group": 0,
+      "file": "lh.pial.obj",
+      "sha256": "e48056ddf5087eb9a7fe9a75d6c6775ffb853e0a2f4115e31aff5c39467e6ecf",
+      "topology": {
+        "vertices": 144490,
+        "triangles": 288976,
+        "edges": 433464,
+        "euler": 2,
+        "boundaryEdges": 0,
+        "nonManifoldEdges": 0,
+        "degenerateFaces": 0,
+        "signedVolume": 0.9140445421992238
+      },
+      "correctedFaceWinding": 0
+    },
+    {
+      "group": 1,
+      "file": "rh.pial.obj",
+      "sha256": "f6de3057c426f613fa012729e3c193465ca5b332cd45aadbe22288d51dff69d5",
+      "topology": {
+        "vertices": 145071,
+        "triangles": 290138,
+        "edges": 435207,
+        "euler": 2,
+        "boundaryEdges": 0,
+        "nonManifoldEdges": 0,
+        "degenerateFaces": 0,
+        "signedVolume": 0.9194930471655501
+      },
+      "correctedFaceWinding": 0
+    },
+    {
+      "group": 2,
+      "file": "Left-Cerebellum-Cortex.obj",
+      "sha256": "c9b5437ecaa4cd3782e39c27f59cfdacaea7a87a1d9634642ea6af6d1663ddb6",
+      "topology": {
+        "vertices": 30422,
+        "triangles": 60940,
+        "edges": 91410,
+        "euler": -48,
+        "boundaryEdges": 0,
+        "nonManifoldEdges": 0,
+        "degenerateFaces": 0,
+        "signedVolume": 0.10186552429912137
+      },
+      "correctedFaceWinding": 416
+    },
+    {
+      "group": 3,
+      "file": "Right-Cerebellum-Cortex.obj",
+      "sha256": "4aa418ce044b79d6b314a66b2a87a799ac0510b2e781ef58da8eb024112c72a2",
+      "topology": {
+        "vertices": 27672,
+        "triangles": 55400,
+        "edges": 83100,
+        "euler": -28,
+        "boundaryEdges": 0,
+        "nonManifoldEdges": 0,
+        "degenerateFaces": 0,
+        "signedVolume": 0.1061607158064528
+      },
+      "correctedFaceWinding": 248
+    },
+    {
+      "group": 4,
+      "file": "Brain-Stem.obj",
+      "sha256": "219b361254c23070865dc1cf4d4b161fe24550a9c448ac7c475473dc35dbb221",
+      "topology": {
+        "vertices": 8724,
+        "triangles": 17452,
+        "edges": 26178,
+        "euler": -2,
+        "boundaryEdges": 0,
+        "nonManifoldEdges": 0,
+        "degenerateFaces": 0,
+        "signedVolume": 0.03763887064252602
+      },
+      "correctedFaceWinding": 0
+    }
+  ],
+  "sourceArchives": [
+    {
+      "file": "pial_Full_obj.tar.bz2",
+      "url": "https://s3.us-east-2.amazonaws.com/brainder/software/brain4blender/smallfiles/pial_Full_obj.tar.bz2",
+      "sha256": "b405015b9039bc0b0effb8947423b6c4ea9513406459fefd85e8f8b7c330ada2"
+    },
+    {
+      "file": "subcortical_obj.tar.bz2",
+      "url": "https://s3.us-east-2.amazonaws.com/brainder/software/brain4blender/smallfiles/subcortical_obj.tar.bz2",
+      "sha256": "a489f40e11b1acfa4be8668d6cf4274c43934f5b4080ad8c2b2d80baf2aab2b2"
+    }
+  ],
+  "attribution": {
+    "author": "Anderson Winkler",
+    "source": "https://brainder.org/research/brain-for-blender/",
+    "license": "CC BY-SA 3.0",
+    "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+    "changes": "Original registered meshes rotated, centered and uniformly normalized to the preserved TokenCortex point-cloud frame. Display surface LODs use volume-preserving quadric decimation with isolated zero-volume fins removed. Smooth normals and signed cavity are transferred from the original surfaces; positions, normals and cavity are quantized."
+  },
+  "limitations": "The original sources are closed. Simplified display LODs can retain local boundary/non-manifold edges in high-genus anatomy; exact counts are recorded per group. No hole filling or vertex welding is applied.",
+  "generator": {
+    "script": "scripts/prepare-real-brain.py",
+    "vtk": "9.3.1",
+    "numpy": "2.3.5",
+    "method": "vtkQuadricDecimation; AttributeErrorMetricOff; VolumePreservationOn; exact isolated-fin cleanup",
+    "cavityWorldScale": 0.04,
+    "positionErrorBound": 5.285960898369937e-05
+  }
+}

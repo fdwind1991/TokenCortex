@@ -197,7 +197,7 @@ async function checkStreams(page,testInfo,label,{mobile=true}={}) {
         label+': stream phase must advance on rail '+rail).toBe(true);
 }
 
-test('mobile streams stay attached through Dec 6 detail, timeline, day and responsive changes', async ({page,app},testInfo) => {
+test('mobile streams stay attached through camera changes, Dec 6 detail, timeline, day and responsive changes', async ({page,app},testInfo) => {
     test.setTimeout(60_000);
     await page.addInitScript(installStreamProbe);
     await page.goto(app.url+'#codex-usage-2026-12-06');
@@ -215,6 +215,22 @@ test('mobile streams stay attached through Dec 6 detail, timeline, day and respo
         await expect(page.locator('[data-orbit="1"] .usage-pin.is-present > i')).toHaveCount(models);
         await expect(page.locator('[data-model-summary]')).toBeVisible();
         await checkStreams(page,testInfo,'dec6');
+
+        // Move the real camera through normal input while observing the same
+        // submitted strips. Ports must not drift, disappear or acquire a stale
+        // screen-space trail when the anatomy moves underneath them.
+        const hit=page.locator('[data-brain-hit]');
+        const bounds=await hit.boundingBox();
+        const x=bounds.x+bounds.width*.45,y=bounds.y+bounds.height*.45;
+        await page.locator('[data-camera-zoom="in"]').click();
+        await checkStreams(page,testInfo,'camera-zoom');
+        await page.mouse.move(x,y);
+        await page.mouse.down();
+        try { await page.mouse.move(x+Math.min(35,bounds.width*.12),y+14,{steps:5}); }
+        finally { await page.mouse.up(); }
+        await checkStreams(page,testInfo,'camera-orbit');
+        await page.locator('[data-camera-reset]').click();
+        await checkStreams(page,testInfo,'camera-reset');
 
         // Follow a real recorded connection: standalone '+' opens a report,
         // while this existing route reaches depth 2 through normal controls.

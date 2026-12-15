@@ -144,6 +144,9 @@ if (values.help) {
                 await page.locator('[data-usage] dialog').waitFor({state:'visible'});
                 await page.locator('[data-status]').waitFor({state:'hidden'});
                 await page.waitForFunction(()=>['ready','failed'].includes(document.querySelector('[data-usage]')?.dataset.rendererState),undefined,{timeout:15000});
+                if (await page.locator('[data-usage]').getAttribute('data-renderer-state')==='ready') {
+                    await page.waitForFunction(()=>['ready','fallback'].includes(document.querySelector('[data-cortex]')?.dataset.anatomyState),undefined,{timeout:6000});
+                }
                 await page.evaluate(async()=>{await document.fonts.ready;});
                 for (const [state,enter] of states.filter(([name])=>selectedStates.includes(name))) {
                     const capture = {profile:profile.name,state,viewport:{width:profile.width,height:profile.height},mobileEmulation:profile.mobile};
@@ -184,6 +187,7 @@ if (values.help) {
                             });
                         return {viewport:{width:innerWidth,height:innerHeight},document:{width:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth},
                             pointerCoarse:matchMedia('(pointer:coarse)').matches,rendererState:document.querySelector('[data-usage]')?.dataset.rendererState,
+                            anatomyState:document.querySelector('[data-cortex]')?.dataset.anatomyState,depthState:document.querySelector('[data-cortex]')?.dataset.depthState,
                             regions,panes,controls};
                     });
                     const stem = profile.name+'--'+state;

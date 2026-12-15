@@ -2,7 +2,9 @@
 
 Explore local **Codex**, **Claude Code** and **Ollama** activity in one viewer. The app and browser demo always open in dark mode, regardless of your system theme. Rotate the WebGL brain, select a project or a model, follow its token mix and agent roles, then replay the timeline or compare days in the 3D calendar.
 
-The brain uses the finer surface, short local fibres and soft depth shading from the Immersive Lab. This quiet anatomical backdrop shows the shape; the existing coloured network and pulses still represent recorded activity. Its extra detail adapts to small screens and slower frames, and fades out for the chart and calendar.
+The brain uses the original MRI-derived cortical surface, registered to the existing 9,800 activity points. Perspective, smooth normals, shaded folds and a restrained rim light reveal its depth. The existing coloured network and pulses still represent recorded activity; their light also reaches the nearby surface. Rear connections remain visible more softly through the anatomy. Surface detail adapts to small screens and slower frames, and fades out for the chart and calendar.
+
+[Camera and depth preview](docs/immersive-camera-preview.jpg) · [Validation notes](docs/immersive-camera-validation-2026-12-15.md)
 
 [**Try the interactive demo ↗**](https://fdwind1991.github.io/TokenCortex/) · Explore a year with 191.95B tokens, 176 anonymous project labels and 22 model channels. The token total and mix are calibrated to aggregate usage. Model volumes and the biggest project totals use rounded figures. The calendar, relationships, agent activity, tools and work measurements are simulated. The last 30 days have continuous activity. The demo has no access to your local sessions.
 
@@ -62,6 +64,7 @@ The status beside **TokenCortex** opens **Overview** with the last completed sca
 ## Reading the network
 
 - **Home** returns to the token network for the full year, clears date comparisons and filters, and resets the tool provider, MCP/Skills group, selected tool, rows and totals together. It keeps your choice of project or model colors.
+- **Camera** changes only your viewpoint. Drag to rotate; scroll over the brain or use the camera's **− / +** controls to zoom from 65% to 400%. Shift-drag to pan. On touch screens, drag with one finger to rotate or use two fingers to pinch and pan. The arrow keys rotate, Shift-arrow keys pan, and **Home**, the camera's reset button or a double tap restores the camera. Camera gestures keep your selected data and date.
 - **Read the timeline** using the coverage count and the highest measured day above the curve. Select the peak to jump to that day. The three figures below the line reflect the current scope.
 - **Models ↗** opens the full list. When space is tight the network keeps all model connections and shows fewer labels. Use **×** to return directly to the brain from a panel or breakdown. **Back** or **Escape** retraces one step, including an open chart and its scroll position. Changing sources through **Filters** also supports browser Back and Forward.
 - **Projects ⇄ Models** beside **+** changes which labels and colors explain the same network. Projects are the default. Model focus can show the same color in several projects. Both views use the entire brain and keep every active point and connection in place. Selecting a subset keeps the original points, and the timeline continues to play during a switch. The browser remembers this one preference for the current origin when local storage is available.

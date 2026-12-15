@@ -1,0 +1,25 @@
+/* Camera controls belong to the existing brain plane; dashboard layout stays intact. */
+.usage-camera-controls {
+    position:absolute; z-index:4; left:.5rem; bottom:.5rem;
+    display:flex; align-items:center; gap:.1rem; padding:.15rem .2rem;
+    border:1px solid color-mix(in srgb,var(--ink) 23%,transparent); border-radius:2rem;
+    background:color-mix(in srgb,var(--bg) 82%,transparent); backdrop-filter:blur(12px);
+    font-size:.65rem; color:var(--soft); opacity:.68; transition:opacity .16s;
+}
+.usage-camera-controls:hover,.usage-camera-controls:focus-within { opacity:1 }
+.usage-camera-controls .usage-camera-label { padding:0 .2rem 0 .4rem; font-size:.58rem; letter-spacing:.03em }
+.codex-usage dialog .usage-camera-controls button {
+    display:grid; place-items:center; flex:0 0 auto; width:1.9rem; height:1.9rem; min-height:1.9rem;
+    padding:0; border:0; border-radius:50%; font-size:1.1rem; line-height:1; color:var(--ink); background:transparent;
+}
+.codex-usage dialog .usage-camera-controls button:hover { background:color-mix(in srgb,var(--ink) 12%,transparent) }
+.usage-camera-controls output { min-width:2.5rem; text-align:center; font-variant-numeric:tabular-nums }
+.usage-space.has-chart .usage-camera-controls,
+:is(.is-inspecting,.covers-network,.has-year-mesh,.is-year-return) .usage-camera-controls,
+.is-fallback .usage-camera-controls { visibility:hidden; pointer-events:none }
+@media (max-width:760px), (max-width:960px) and (max-height:500px) and (pointer:coarse) {
+    .usage-camera-controls { left:.05rem; bottom:.45rem; opacity:.87; gap:0; padding:.1rem }
+    .usage-camera-controls .usage-camera-label { display:none }
+    .codex-usage dialog .usage-camera-controls button { width:2.75rem; height:2.75rem; min-height:2.75rem }
+}
+@media (prefers-reduced-motion:reduce) { .usage-camera-controls { transition:none } }

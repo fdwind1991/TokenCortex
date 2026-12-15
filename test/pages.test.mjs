@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { demoUsage } from '../lib/demo.mjs';
 
 const {version} = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-const assets = ['codex-pricing.js', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs', 'brain-anatomy.mjs', 'codex-usage.css', 'mobile.css', 'local.css', 'mark.svg',
+const assets = ['codex-pricing.js', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs', 'brain-anatomy.mjs', 'brain-projection.mjs', 'brain-camera.mjs', 'brain-surface-detail.mjs', 'brain-view.css', 'brain-cortex.mjs', 'brain.cortex.json', 'brain.cortex.bin', 'codex-usage.css', 'mobile.css', 'local.css', 'mark.svg',
     'progress.js', 'brain.points.json', 'brain.surface.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf', 'Inter-LICENSE.txt'];
 const script = fileURLToPath(new URL('../scripts/build-demo.mjs', import.meta.url));
 const build = (cwd, output, entry = script) => execFileSync(process.execPath, [entry, output], {cwd, stdio:'pipe'});
@@ -85,7 +85,7 @@ test('Pages exports only the built-in demo and shared public assets into a fresh
         }
         if (name.endsWith('.css')) for (const [, , reference] of source.matchAll(/url\(\s*(['"]?)([^'"\s)]+)\1\s*\)/g)) await resolves(reference, parent);
     }
-    assert.deepEqual([...requests].sort(), ['brain.points.json', 'brain.surface.json', 'usage.json']);
+    assert.deepEqual([...requests].sort(), ['brain.cortex.bin', 'brain.cortex.json', 'brain.points.json', 'brain.surface.json', 'usage.json']);
 
     const notices = await readFile(join(site, 'THIRD_PARTY.md'), 'utf8');
     for (const path of ['docs/network.png', 'docs/brain-preview.jpg', 'scripts/prepare-brain-surface.py']) {

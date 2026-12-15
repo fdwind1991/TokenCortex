@@ -11,7 +11,7 @@ import { checkExit, environmentMetadata, packageMetadata, repositoryRoot, requir
     runNpm, sandbox, startCli, stopCli, writeReport } from './check-support.mjs';
 
 const assets = ['', 'mark.svg', 'progress.js', 'local.css', 'codex-usage.css', 'mobile.css', 'codex-usage.js',
-    'dashboard-core.mjs', 'mobile-layout.mjs', 'brain-anatomy.mjs', 'codex-pricing.js', 'brain.points.json',
+    'dashboard-core.mjs', 'mobile-layout.mjs', 'brain-anatomy.mjs', 'brain-projection.mjs', 'brain-camera.mjs', 'brain-surface-detail.mjs', 'brain-view.css', 'brain-cortex.mjs', 'brain.cortex.json', 'brain.cortex.bin', 'codex-pricing.js', 'brain.points.json',
     'brain.surface.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf'];
 const get = (url,options={}) => fetch(url,{...options,signal:AbortSignal.timeout(10000)});
 const rawStatus = (url,headers) => new Promise((resolve,reject)=>{

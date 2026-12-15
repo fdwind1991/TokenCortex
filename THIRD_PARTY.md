@@ -10,6 +10,8 @@ The registered hemispheres, cerebellum and brain stem were rotated, normalized a
 
 The surface topology contains short local links and tangent-plane display triangles from the TokenCortex Immersive Lab prototype at commit `2137061454d50e845c394f36ca13057e32e4d429`. It references the unchanged original points and normals; these links do not represent anatomical connectivity. [scripts/prepare-brain-surface.py](scripts/prepare-brain-surface.py) reproduces the topology deterministically with build-only NumPy and SciPy dependencies. The viewer does not require those tools.
 
+The detailed display surface in [public/brain.cortex.bin](public/brain.cortex.bin), its [metadata](public/brain.cortex.json) and the [camera preview renders](docs/immersive-camera-preview.jpg) are also adaptations of Winkler's original pial hemispheres, cerebellum and brain stem, distributed under **CC BY-SA 3.0**. [scripts/prepare-real-brain.py](scripts/prepare-real-brain.py) verifies the original source hashes, applies the existing point cloud's registration, simplifies the surface into two levels of detail, and packs positions, smooth normals and local curvature for the viewer. Source archives, transformation and geometry checks are recorded in the metadata. These display triangles do not add activity, change recorded routes or claim anatomical neural connectivity. The preparation tools are build-only; the application has no new runtime dependency.
+
 ## Inter
 
 Inter Regular and Bold, unmodified static fonts from [Inter v4.1](https://github.com/rsms/inter/releases/tag/v4.1). Copyright The Inter Project Authors. Distributed under the [SIL Open Font License 1.1](public/Inter-LICENSE.txt).

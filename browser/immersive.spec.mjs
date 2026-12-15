@@ -1,0 +1,388 @@
+import { test as base, expect } from '@playwright/test';
+import { startFixture } from './fixtures.mjs';
+
+// Count native submissions without keeping frames, geometry, textures or pixel
+// copies. A framebuffer only counts as a depth pass after an actual depth
+// attachment and a non-empty draw; a readiness flag cannot satisfy this probe.
+function installGpuProbe() {
+    const prototype=window.WebGLRenderingContext?.prototype;
+    const contexts=new WeakMap();
+    let active;
+    const state=gl=>{
+        if (!gl.canvas.matches?.('[data-cortex]')) return null;
+        if (!contexts.has(gl)) contexts.set(gl,{framebuffer:null,depth:new WeakSet(),screenDraws:0,depthDraws:0,draws:0});
+        return active=contexts.get(gl);
+    };
+    window.__immersiveGpu={read:()=>active ? {
+        draws:active.draws,screenDraws:active.screenDraws,depthDraws:active.depthDraws,
+    } : {draws:0,screenDraws:0,depthDraws:0}};
+    if (!prototype) return;
+    const bindFramebuffer=prototype.bindFramebuffer;
+    prototype.bindFramebuffer=function(target,framebuffer) {
+        const result=bindFramebuffer.apply(this,arguments), current=state(this);
+        if (current && target===this.FRAMEBUFFER) current.framebuffer=framebuffer;
+        return result;
+    };
+    const framebufferRenderbuffer=prototype.framebufferRenderbuffer;
+    prototype.framebufferRenderbuffer=function(target,attachment,renderbufferTarget,renderbuffer) {
+        const result=framebufferRenderbuffer.apply(this,arguments), current=state(this);
+        if (current?.framebuffer && target===this.FRAMEBUFFER &&
+            [this.DEPTH_ATTACHMENT,this.DEPTH_STENCIL_ATTACHMENT].includes(attachment)) {
+            if (renderbuffer) current.depth.add(current.framebuffer);
+            else current.depth.delete(current.framebuffer);
+        }
+        return result;
+    };
+    for (const method of ['drawArrays','drawElements']) {
+        const original=prototype[method];
+        prototype[method]=function(...args) {
+            const result=original.apply(this,args), current=state(this);
+            const count=args[method==='drawArrays' ? 2 : 1];
+            if (current && count>0 && !this.isContextLost()) {
+                current.draws++;
+                if (!current.framebuffer) current.screenDraws++;
+                else if (current.depth.has(current.framebuffer)) current.depthDraws++;
+            }
+            return result;
+        };
+    }
+}
+
+const test=base.extend({
+    app: async ({},use)=>{
+        const app=await startFixture('demo');
+        try { await use(app); }
+        finally { await app.close(); }
+    },
+    gpuProbe: [async ({page},use)=>{
+        await page.addInitScript(installGpuProbe);
+        await use();
+    },{auto:true}],
+    javascriptErrors: [async ({page},use)=>{
+        const errors=[];
+        page.on('pageerror',error=>errors.push(error.message));
+        await use(errors);
+        expect(errors,'Camera controls and rendering must not throw JavaScript errors').toEqual([]);
+    },{auto:true}],
+});
+
+test.use({viewport:{width:1280,height:800},reducedMotion:'reduce',locale:'en-US',timezoneId:'UTC'});
+
+const root=page=>page.locator('[data-usage]');
+const surface=page=>page.locator('[data-cortex]');
+const hit=page=>page.locator('[data-brain-hit]');
+const frames=(page,count=3)=>page.evaluate(async count=>{
+    for (let i=0;i<count;i++) await new Promise(resolve=>requestAnimationFrame(resolve));
+},count);
+const gpu=page=>page.evaluate(()=>window.__immersiveGpu.read());
+
+async function monitor(page) {
+    return surface(page).evaluateHandle(canvas=>{
+        const gl=canvas.getContext('webgl'), program=gl.getParameter(gl.CURRENT_PROGRAM);
+        const uniforms=Object.fromEntries(['camera','angle','fit'].map(name=>[name,gl.getUniformLocation(program,name)]));
+        if (Object.values(uniforms).some(location=>!location) || !gl.getUniformLocation(program,'progress')) {
+            throw new Error('The original main renderer program must be restored after its optional passes');
+        }
+        return {canvas,gl,program,uniforms};
+    });
+}
+
+async function open(page,app) {
+    await page.goto(app.url+'#codex-usage-2026-12-06');
+    await expect(page.locator('[data-status]')).toBeHidden();
+    const graphics=await page.evaluate(()=>{
+        const gl=document.createElement('canvas').getContext('webgl');
+        gl?.getExtension('WEBGL_lose_context')?.loseContext();
+        return !!gl;
+    });
+    test.skip(!graphics,'This regression requires actual WebGL draws; the text/navigation fallback is required separately.');
+    await expect(root(page)).toHaveAttribute('data-renderer-state','ready');
+    await expect(surface(page)).toHaveAttribute('data-anatomy-state','ready');
+    await expect(hit(page)).toBeVisible();
+    await frames(page);
+    return monitor(page);
+}
+
+const camera=handle=>handle.evaluate(({gl,program,uniforms})=>Object.fromEntries(
+    Object.entries(uniforms).map(([name,location])=>[name,Array.from(gl.getUniform(program,location))])));
+const distance=(a,b)=>Math.max(...a.map((value,index)=>Math.abs(value-b[index])));
+const changed=(handle,before,key='camera')=>expect.poll(async()=>distance((await camera(handle))[key],before[key])).toBeGreaterThan(.005);
+
+async function cameraEquals(handle,expected) {
+    await expect.poll(async()=>{
+        const actual=await camera(handle);
+        return Math.max(distance(actual.camera,expected.camera),distance(actual.angle,expected.angle));
+    }).toBeLessThan(.001);
+}
+
+async function pointerAtBrain(page) {
+    const bounds=await hit(page).boundingBox();
+    expect(bounds).not.toBeNull();
+    const x=bounds.x+bounds.width*.45,y=bounds.y+bounds.height*.45;
+    await page.mouse.move(x,y);
+    return {x,y,width:bounds.width,height:bounds.height};
+}
+
+async function drag(page,{pan=false}={}) {
+    const {x,y,width,height}=await pointerAtBrain(page);
+    if (pan) await page.keyboard.down('Shift');
+    await page.mouse.down();
+    try { await page.mouse.move(x+Math.min(85,width*.2),y+Math.min(35,height*.13),{steps:6}); }
+    finally {
+        await page.mouse.up();
+        if (pan) await page.keyboard.up('Shift');
+    }
+}
+
+async function intact(handle) {
+    const actual=await handle.evaluate(({canvas,gl})=>({
+        sameCanvas:canvas===document.querySelector('[data-cortex]') && canvas.isConnected,
+        canvasCount:document.querySelectorAll('[data-cortex]').length,
+        sameContext:gl===canvas.getContext('webgl'),lost:gl.isContextLost(),error:gl.getError(),
+        pixels:gl.drawingBufferWidth*gl.drawingBufferHeight,
+    }));
+    expect(actual).toMatchObject({sameCanvas:true,canvasCount:1,sameContext:true,lost:false,error:0});
+    expect(actual.pixels).toBeGreaterThan(0);
+    expect(actual.pixels,'Camera zoom must not grow the backing store beyond its existing budget').toBeLessThan(3_010_000);
+}
+
+test('orbit, pan, bounded zoom and camera reset act only on the brain and preserve the reading',async ({page,app},testInfo)=>{
+    test.setTimeout(60_000);
+    const original=await open(page,app);
+    try {
+        const initial=await camera(original);
+        const date=await page.locator('[data-date]').textContent();
+        await expect(page.locator('.usage-space')).toHaveAttribute('data-depth','0');
+
+        await pointerAtBrain(page);
+        await page.mouse.wheel(0,-450);
+        await expect.poll(async()=>(await camera(original)).camera[2]).toBeGreaterThan(initial.camera[2]+.01);
+        await page.locator('[data-camera-reset]').click();
+        await cameraEquals(original,initial);
+
+        await page.locator('.usage-masthead').hover({position:{x:12,y:12}});
+        await page.mouse.wheel(0,-450);
+        await frames(page,6);
+        await cameraEquals(original,initial);
+
+        await drag(page);
+        await changed(original,initial,'angle');
+        const rotated=await camera(original);
+        await hit(page).focus();
+        await page.keyboard.press('ArrowLeft');
+        await changed(original,rotated,'angle');
+
+        for (let i=0;i<4;i++) await page.locator('[data-camera-zoom="in"]').click();
+        await expect.poll(async()=>(await camera(original)).camera[2]).toBeGreaterThan(1.5);
+        const beforePan=await camera(original);
+        await drag(page,{pan:true});
+        await expect.poll(async()=>distance((await camera(original)).camera.slice(0,2),beforePan.camera.slice(0,2))).toBeGreaterThan(.02);
+        expect(distance((await camera(original)).angle,beforePan.angle),'Shift-drag pans without orbiting').toBeLessThan(.001);
+
+        const beforeOut=await camera(original);
+        await page.locator('[data-camera-zoom="out"]').click();
+        await expect.poll(async()=>(await camera(original)).camera[2]).toBeLessThan(beforeOut.camera[2]-.01);
+        await hit(page).focus();
+        await page.keyboard.press('Home');
+        await cameraEquals(original,initial);
+        await page.keyboard.press('Shift+Equal');
+        await expect.poll(async()=>(await camera(original)).camera[2]).toBeGreaterThan(initial.camera[2]+.01);
+        const keyboardZoom=await camera(original);
+        await page.keyboard.press('Minus');
+        await expect.poll(async()=>(await camera(original)).camera[2]).toBeLessThan(keyboardZoom.camera[2]-.01);
+
+        // Saturate through public input, then send more input at each bound.
+        // These are the manual camera limits relative to the fitted Home rig;
+        // selection focus and viewport framing are independent of manual zoom.
+        for (let i=0;i<24;i++) await page.keyboard.press('Shift+Equal');
+        await expect.poll(async()=>(await camera(original)).camera[2]).toBeCloseTo(initial.camera[2]*4,2);
+        const maximum=await camera(original);
+        for (let i=0;i<4;i++) await page.keyboard.press('Shift+Equal');
+        await frames(page);
+        await cameraEquals(original,maximum);
+        for (let i=0;i<32;i++) await page.keyboard.press('Minus');
+        await expect.poll(async()=>(await camera(original)).camera[2]).toBeCloseTo(initial.camera[2]*.65,2);
+        const minimum=await camera(original);
+        for (let i=0;i<4;i++) await page.keyboard.press('Minus');
+        await frames(page);
+        await cameraEquals(original,minimum);
+        await page.keyboard.press('Home');
+        await cameraEquals(original,initial);
+        await expect(page.locator('[data-date]')).toHaveText(date);
+
+        // A camera Home must not secretly execute the dashboard's Home action.
+        await page.locator('[data-panel="filters"]').click();
+        await page.locator('[data-options="0"] button').first().click();
+        await page.locator('[data-pane="filters"] [data-return]').click();
+        const selection=await page.locator('[data-selection-label]').textContent();
+        await expect(page.locator('[data-selection-label]')).toBeVisible();
+        await page.locator('[data-camera-reset]').click();
+        await frames(page);
+        const selectedCamera=await camera(original);
+        const selectedDepth=await page.locator('.usage-space').getAttribute('data-depth');
+        await drag(page);
+        await hit(page).focus();
+        await page.keyboard.press('Shift+Equal');
+        await changed(original,selectedCamera);
+        await page.keyboard.press('Home');
+        await cameraEquals(original,selectedCamera);
+        await expect(page.locator('[data-date]')).toHaveText(date);
+        await expect(page.locator('[data-selection-label]')).toHaveText(selection);
+        await expect(page.locator('.usage-space')).toHaveAttribute('data-depth',selectedDepth);
+        await intact(original);
+        await testInfo.attach('camera-range',{body:JSON.stringify({initial,maximum,minimum,selectedCamera},null,2),contentType:'application/json'});
+    } finally { await original.dispose(); }
+});
+
+test('production depth pixels follow perspective, front-to-back order, orbit, pan and viewport fit',async ({page,app},testInfo)=>{
+    const original=await open(page,app);
+    try {
+        const result=await page.evaluate(async()=>{
+            const {createBrainAnatomy}=await import(new URL('brain-anatomy.mjs',location.href).href);
+            const canvas=document.createElement('canvas');
+            canvas.width=512;canvas.height=384;
+            const gl=canvas.getContext('webgl',{alpha:true,antialias:false,depth:false});
+            if (!gl) throw new Error('The isolated production-shader probe needs WebGL');
+            const positions=[-.28,-.2,.8, .28,-.2,.8, 0,.32,.8,
+                -.28,-.2,-.4, .28,-.2,-.4, 0,.32,-.4];
+            const normals=[0,0,1, 0,0,1, 0,0,1, 0,0,-1, 0,0,-1, 0,0,-1];
+            const groups=[0,0,0,1,1,1];
+            // The production format has 9,800 points. Fill the unused slots
+            // with a deterministic, unique grid that stays outside every view.
+            // Separate groups keep these filler points out of neighbour searches.
+            for (let i=6;i<9800;i++) {
+                const cell=i-6;
+                positions.push(1.7+(cell%50)*.005,1.8+(Math.floor(cell/50)%40)*.004,-.1+Math.floor(cell/2000)*.04);
+                normals.push(0,0,1);groups.push(i+2);
+            }
+            const topology={version:1,pointCount:9800,
+                // Both planes are double-sided. Draw the near plane first, so
+                // a missing depth test would let the far plane overwrite it.
+                triangles:[0,1,2,0,2,1,3,4,5,3,5,4],
+                edges:[0,1,1,2,2,0,3,4,4,5,5,3]};
+            let layer,reader;
+            const observations=[];
+            try {
+                layer=createBrainAnatomy(gl,{positions,normals,groups},topology);
+                if (!layer) throw new Error('Production anatomy rejected valid synthetic depth geometry or shaders');
+                reader=gl.createFramebuffer();
+                if (!reader) throw new Error('Pixel probe framebuffer unavailable');
+                // At z=.8 the focal distance 4 expands x/y by 1.25. The edge
+                // sample lies below the unprojected triangle, so an orthographic
+                // implementation cannot pass just by producing the right z.
+                const scenarios=[
+                    {name:'front',angle:[0,0],fit:[1,1],camera:[0,0,1],viewport:[0,0,256,256],
+                        samples:[{at:[0,0],z:.7},{at:[.15,-.23],z:.7},{at:[.75,.65],z:null}]},
+                    {name:'orbit-180',angle:[Math.PI,0],fit:[1,1],camera:[0,0,1],viewport:[0,0,256,256],
+                        samples:[{at:[0,0],z:.6},{at:[-.27,-.21],z:.6},{at:[.75,.65],z:null}]},
+                    {name:'pan-and-zoom',angle:[0,0],fit:[1,1],camera:[.58,-.2,1.4],viewport:[0,0,256,256],
+                        samples:[{at:[.58,-.2],z:.7},{at:[.58,.30],z:.7},{at:[.90,-.35],z:.7},{at:[0,0],z:null}]},
+                    {name:'wide-offset-viewport',angle:[0,0],fit:[.7,1],camera:[.58,-.2,1.4],viewport:[20,12,320,192],
+                        samples:[{at:[.58,-.2],z:.7},{at:[.90,-.35],z:null},{at:[0,0],z:null}]},
+                ];
+                for (const scenario of scenarios) {
+                    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+                    const target=layer.prepare({...scenario,compact:false,slow:false});
+                    if (!target) throw new Error('No production depth target for '+scenario.name);
+                    const restored={framebuffer:gl.getParameter(gl.FRAMEBUFFER_BINDING)===null,
+                        viewport:[...gl.getParameter(gl.VIEWPORT)],depthTest:gl.isEnabled(gl.DEPTH_TEST)};
+                    gl.bindFramebuffer(gl.FRAMEBUFFER,reader);
+                    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,target.texture,0);
+                    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) throw new Error('Depth texture is not readable');
+                    const samples=scenario.samples.map(sample=>{
+                        const pixel=new Uint8Array(4);
+                        gl.readPixels(Math.floor((sample.at[0]+1)*target.width/2),
+                            Math.floor((sample.at[1]+1)*target.height/2),1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+                        return {...sample,rgba:[...pixel],actualZ:pixel[0]/255+pixel[1]/(255*255)};
+                    });
+                    observations.push({name:scenario.name,width:target.width,height:target.height,
+                        viewport:scenario.viewport,restored,samples});
+                }
+                gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+                return {observations,error:gl.getError()};
+            } finally {
+                gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+                if (reader) gl.deleteFramebuffer(reader);
+                layer?.dispose();
+                gl.getExtension('WEBGL_lose_context')?.loseContext();
+            }
+        });
+        await testInfo.attach('production-depth-pixels',{body:JSON.stringify(result,null,2),contentType:'application/json'});
+        expect(result.error).toBe(0);
+        expect(result.observations).toHaveLength(4);
+        for (const observation of result.observations) {
+            expect(observation.restored).toEqual({framebuffer:true,viewport:observation.viewport,depthTest:false});
+            for (const sample of observation.samples) {
+                const label=observation.name+' at '+sample.at.join(',');
+                if (sample.z===null) expect(sample.rgba[3],label+': no surface may remain at the old/wrong position').toBe(0);
+                else {
+                    expect(sample.rgba[3],label+': the projected surface must cover this pixel').toBe(255);
+                    expect(sample.actualZ,label+': nearest actual surface depth').toBeCloseTo(sample.z,2);
+                }
+            }
+        }
+        await intact(original);
+    } finally { await original.dispose(); }
+});
+
+test.describe('live immersive rendering',()=>{
+    test.use({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:'no-preference'});
+
+    test('a restored context draws the depth pass and screen again on the original canvas',async ({page,app})=>{
+        const original=await open(page,app);
+        let restored;
+        const loss=await original.evaluateHandle(({gl})=>gl.getExtension('WEBGL_lose_context'));
+        try {
+            test.skip(!await loss.evaluate(extension=>!!extension),'This browser cannot simulate context loss; navigation and no-WebGL fallback are checked separately.');
+            await expect.poll(async()=>(await gpu(page)).depthDraws).toBeGreaterThan(0);
+            await expect.poll(async()=>(await gpu(page)).screenDraws).toBeGreaterThan(0);
+            await page.locator('[data-camera-zoom="in"]').click();
+            const before=await gpu(page);
+            await loss.evaluate(extension=>extension.loseContext());
+            await expect(root(page)).toHaveAttribute('data-renderer-state','lost');
+            await expect(page.locator('[data-renderer-status]')).toBeVisible();
+            await loss.evaluate(extension=>extension.restoreContext());
+            await expect(root(page)).toHaveAttribute('data-renderer-state','ready');
+            await expect(surface(page)).toHaveAttribute('data-anatomy-state','ready');
+            await expect.poll(async()=>(await gpu(page)).depthDraws).toBeGreaterThan(before.depthDraws);
+            await expect.poll(async()=>(await gpu(page)).screenDraws).toBeGreaterThan(before.screenDraws);
+            await frames(page);
+            restored=await monitor(page);
+            const beforeZoom=await camera(restored);
+            await page.locator('[data-camera-zoom="in"]').click();
+            await expect.poll(async()=>(await camera(restored)).camera[2]).toBeGreaterThan(beforeZoom.camera[2]+.01);
+            await expect(page.locator('[data-date]')).toContainText('December 6');
+            await intact(original);
+        } finally {
+            await loss.dispose();
+            await restored?.dispose();
+            await original.dispose();
+        }
+    });
+
+    test('opaque mobile drawers suspend GPU submissions and closing them resumes the same scene',async ({page,app},testInfo)=>{
+        const original=await open(page,app);
+        try {
+            await expect.poll(async()=>(await gpu(page)).depthDraws).toBeGreaterThan(0);
+            const observations=[];
+            for (const name of ['menu','activity']) {
+                await page.locator('[data-mobile-open="'+name+'"]').click();
+                const pane=page.locator('[data-mobile-drawer-pane="'+name+'"]');
+                await expect(pane).toBeVisible();
+                await frames(page,4);
+                const paused=await gpu(page);
+                // This bounded interval proves the steady-state absence of work;
+                // merely observing a readiness flag or one idle frame would not.
+                await page.waitForTimeout(300);
+                expect(await gpu(page),'The covered scene must not continue submitting GPU work').toEqual(paused);
+                await pane.locator('[data-mobile-dismiss]').click();
+                await expect(pane).toBeHidden();
+                await expect.poll(async()=>(await gpu(page)).screenDraws).toBeGreaterThan(paused.screenDraws);
+                observations.push({drawer:name,paused,resumed:await gpu(page)});
+                await expect(page.locator('[data-date]')).toContainText('December 6');
+                await intact(original);
+            }
+            await testInfo.attach('covered-scene-submissions',{body:JSON.stringify(observations,null,2),contentType:'application/json'});
+        } finally { await original.dispose(); }
+    });
+});
