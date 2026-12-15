@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <title>TokenCortex</title>
+  <defs>
+    <linearGradient id="arc" x1="7" y1="53" x2="53" y2="7" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8463ee"/><stop offset=".54" stop-color="#9987fa"/><stop offset="1" stop-color="#41c3b4"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#arc)" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M25 7a10 10 0 0 0-12 9C3 20 2 32 9 38c-2 8 4 14 11 14l5 5V38l-8-7"/>
+    <path d="M39 7a10 10 0 0 1 12 9c10 4 11 16 4 22 2 8-4 14-11 14l-5 5V38l8-7"/>
+    <path d="M17 18h30M32 18v12"/>
+  </g>
+  <circle cx="32" cy="31" r="4.6" fill="#f3a978"/>
+</svg>
