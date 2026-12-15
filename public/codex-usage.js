@@ -2,6 +2,7 @@ import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-
 import {createMobileLayout, MOBILE_QUERY} from './mobile-layout.mjs';
 import {loadBrainAnatomy} from './brain-anatomy.mjs';
 import {createNetworkFibres} from './brain-network-fibres.mjs';
+import {createBrainImpactField} from './brain-impact.mjs';
 import {brainProjectionGLSL,projectBrainPoint,frameBrain} from './brain-projection.mjs';
 import {createBrainCamera} from './brain-camera.mjs';
 
@@ -2137,6 +2138,7 @@ import {createBrainCamera} from './brain-camera.mjs';
             uniform float charge;
             uniform float traceShade;
             uniform vec4 lamp[4], radiance[4];
+            uniform vec4 impactPosition[4], impactColor[4];
             uniform vec2 assembly;
             attribute vec2 firing;
             varying mediump vec4 stream;
@@ -2232,9 +2234,9 @@ import {createBrainCamera} from './brain-camera.mjs';
                 core *= mix(.86,1.,depth);
                 alpha *= mix(1.,core*(1.+.50*(1.-depth)+.36*glow),activity);
                 // Keep the luminous centre small and let the coloured halo breathe.
-                energy = activity*(1.-yearMix)+1.2*impulse+.43*reservoir;
+                energy = activity*(1.-yearMix)+2.2*impulse+.43*reservoir;
                 alpha*=1.+reservoir*.29;
-                alpha = min(alpha+(shape>.5 ? .68 : .025)*impulse*(.35+.65*depth),1.);
+                alpha = min(alpha+(shape>.5 ? .95 : .025)*impulse*(.35+.65*depth),1.);
                 float shine = .23*morph*spark + activity*(1.-paper)*(.28*glow+jewel*.49);
                 if (samplePoint) {
                     alpha *= living*lit*smoothstep(0.,.16,cursor)*(1.-smoothstep(.75,1.,cursor));
@@ -2262,8 +2264,24 @@ import {createBrainCamera} from './brain-camera.mjs';
                         alpha*=1.-smoothstep(.08,shape<.5 ? .32 : .54,yearMix);
                     }
                 }
-                float flash=clamp(.21*reservoir+.92*impulse,0.,1.);
+                float flash=clamp(.21*reservoir+1.45*impulse,0.,1.);
                 vec3 tint=mix(tone.rgb,vec3(.99),min(1.,shine+flash*(1.-paper)));
+                // A short, spatially local strike at the original incoming
+                // landing. The caller supplies its phase; there is no second
+                // oscillator or synthetic event in this visual response.
+                float contactHeat=0.;
+                for (int i=0;i<4;i++) {
+                    float age=impactPosition[i].w;
+                    float alive=step(0.,age)*(1.-step(.22,age));
+                    vec3 delta=pos-impactPosition[i].xyz;
+                    float heat=(1.-exp(-12.*sqrt(max(0.,impactColor[i].a))))*alive*
+                        exp(-age*24.)*exp(-dot(delta,delta)*1250.);
+                    contactHeat+=heat;
+                }
+                contactHeat=min(1.,contactHeat)*lit*(1.-max(morph,yearMix))*(1.-assembly.x);
+                energy+=6.8*contactHeat;
+                alpha=min(1.,alpha+.82*contactHeat);
+                tint=mix(tint,vec3(1.),.88*contactHeat*(1.-paper));
                 // Diffuse spill is evaluated on the anatomy in object space.
                 // The grazing reflection follows the camera, so the back of a
                 // lobe can be in shadow even if it overlaps a lit one on screen.
@@ -2316,7 +2334,7 @@ import {createBrainCamera} from './brain-camera.mjs';
                     vec3 tangent=rotateBrain(chartBefore,angle);
                     vec2 along=(projectBrain(p+tangent,fit,camera)-projected)*fibreViewport;
                     vec2 across=vec2(-along.y,along.x)/max(.00001,length(along));
-                    float width=ratio*(.48+.10*min(1.,impulse))*(.88+.12*sqrt(camera.z));
+                    float width=ratio*(.48+.24*min(1.,impulse)+.18*contactHeat)*(.88+.12*sqrt(camera.z));
                     float extent=width*3.4+ratio*.7;
                     xy=projected+across*(extent*2.)/fibreViewport*chartAfter.x;
                     fibreCoverage=vec2(chartAfter.x*extent,width);
@@ -2328,7 +2346,7 @@ import {createBrainCamera} from './brain-camera.mjs';
                 gl_PointSize = ratio*(shape>1.5 ? mix(2.1,size,lit) : 1.4+depth);
                 gl_PointSize = mix(gl_PointSize,ratio*(shape>1.5 ? 7.5 : 1.4+depth)*(.52+.48*chartOnly),morph);
                 gl_PointSize = mix(gl_PointSize,ratio*10.,travel);
-                gl_PointSize = (gl_PointSize+ratio*(impulse*14.+reservoir*4.))*pointQuality*(1.-.40*dim);
+                gl_PointSize = (gl_PointSize+ratio*(impulse*19.+contactHeat*55.+reservoir*4.))*pointQuality*(1.-.40*dim);
                 gl_PointSize *= mix(clamp(sqrt(camera.z)/brainW(p.z),.60,1.8),1.,max(morph,yearMix));
 
                 // Build the same resting anatomy as the file cursor advances.
@@ -2700,6 +2718,8 @@ import {createBrainCamera} from './brain-camera.mjs';
             if (slots) for (const slot of slots) signals[slot*2]=Math.max(signals[slot*2],strength);
         }
         const lampUniform=uniform('lamp[0]'), radianceUniform=uniform('radiance[0]');
+        const impactPositionUniform=uniform('impactPosition[0]'),impactColorUniform=uniform('impactColor[0]');
+        const impactField=createBrainImpactField();
         const lamp=new Float32Array(16), radiance=new Float32Array(16);
         const startLamp=new Float32Array(16), startRadiance=new Float32Array(16);
         const pool=Array.from({length:4},()=>({key:null,light:null,peak:0,tip:null,response:0}));
@@ -2802,6 +2822,7 @@ import {createBrainCamera} from './brain-camera.mjs';
         }
         function drawCurrents(elapsed,active,drawSurface) {
             signals.fill(0,0,routeOffset*2);
+            impactField.clear();
             let written=0;
             const state=channelState?.();
             const flowing=state && !yearData && !chartMode && paintedMorph<.1;
@@ -2828,13 +2849,17 @@ import {createBrainCamera} from './brain-camera.mjs';
                     const lit=(!highlighting || tracedPulses.has(pulse)) &&
                         (!pulse.pairs || pulse.pairs.some(({source,sink})=>source.lit && sink.lit));
                     pulse.focus+=(Number(lit)-pulse.focus)*blend;
-                    let reflected=0;
+                    let reflected=0,impactGain=0;
                     const spread=.54, dim=waveDirection(pulse.clock,spread);
                     for (const wave of pulse.waves) {
                         const {pair,area}=wave;
                         const eligible=pair ? pair.source.lit && pair.sink.lit : wave.key.lit;
                         wave.energy+=((eligible ? wave.target : 0)-wave.energy)*blend;
                         const gain=wave.energy*pulse.focus*pulse.reveal*living*(1-paintedMorph*10);
+                        // A small positive arrival is still an arrival. Keep
+                        // its measured gain in the impact field even below
+                        // the original network propagation's rendering cutoff.
+                        if (active && gain>0 && (pair || wave.key.dim===0)) impactGain+=gain;
                         if (!active || gain<=.004) continue;
                         reflected+=gain*waveLevel(pulse.clock,.502);
                         if (dim<0 || !pair && wave.key.dim!==dim) continue;
@@ -2850,6 +2875,9 @@ import {createBrainCamera} from './brain-camera.mjs';
                             if (strength>.004) for (const id of fronts[i]) fire(id,strength);
                         }
                     }
+                    if (impactGain>0) impactField.add({id:pulse.id,point:points[pulse.id],
+                        color:(layout.tints?.get(pulse.id) ?? layout.colors.get(pulse.region))?.slice(0,3),
+                        clock:pulse.clock,arrival:waveArrival(0,0,1),strength:impactGain});
                     charge+=reflected;
                     if (reflected>0) for (const slot of pool) {
                         const matches=slot.light?.area ? slot.light.area.has(pulse.id) : slot.key===pulse.region;
@@ -3017,6 +3045,8 @@ import {createBrainCamera} from './brain-camera.mjs';
                 }
             }
             illuminate(elapsed,active);
+            gl.uniform4fv(impactPositionUniform,impactField.positions);
+            gl.uniform4fv(impactColorUniform,impactField.colors);
             drawSurface?.();
             gl.uniform1f(chargeUniform,envelope*charge);
             const start=routeOffset*stride*4;
@@ -3235,7 +3265,8 @@ import {createBrainCamera} from './brain-camera.mjs';
             gl.uniform2f(fibreViewportUniform,viewport[2],viewport[3]);
             // Compute each existing pulse once, then shade the surface using
             // those same emitters before drawing its measured fibres and nodes.
-            drawCurrents(elapsed,active,depth ? ()=>anatomy.draw({...anatomyView,lamp,radiance}) : null);
+            drawCurrents(elapsed,active,depth ? ()=>anatomy.draw({...anatomyView,lamp,radiance,
+                impactPosition:impactField.positions,impactColor:impactField.colors}) : null);
             gl.uniform1f(shape,1);
             if (yearMix<.54) gl.drawArrays(gl.LINES,triangles.length,outline.length+linesLength);
             if (Math.max(morph,yearMix)<.18) networkFibres?.draw({signals,time,flowAmount:luminance});

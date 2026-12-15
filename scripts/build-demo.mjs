@@ -11,7 +11,7 @@ if (!output || process.argv.length !== 3) throw new Error('Usage: node scripts/b
 const source = path => new URL('../' + path, import.meta.url);
 const assets = [
     'mark.svg', 'local.css', 'codex-usage.css', 'mobile.css', 'codex-pricing.js', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs',
-    'brain-anatomy.mjs', 'brain-projection.mjs', 'brain-camera.mjs', 'brain-fibres.mjs', 'brain-network-fibres.mjs', 'brain-view.css', 'brain-cortex.mjs', 'brain.cortex.json', 'brain.cortex.bin', 'progress.js', 'brain.points.json', 'brain.surface.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf', 'Inter-LICENSE.txt'
+    'brain-anatomy.mjs', 'brain-projection.mjs', 'brain-camera.mjs', 'brain-fibres.mjs', 'brain-network-fibres.mjs', 'brain-impact.mjs', 'brain-view.css', 'brain-cortex.mjs', 'brain.cortex.json', 'brain.cortex.bin', 'progress.js', 'brain.points.json', 'brain.surface.json', 'Inter-Regular.ttf', 'Inter-Bold.ttf', 'Inter-LICENSE.txt'
 ];
 const github = 'https://github.com/fdwind1991/TokenCortex';
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'";

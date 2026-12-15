@@ -48,12 +48,9 @@ function cuts(vertices,indices,at,normal,level,emit) {
     return 1;
 }
 
-/** Complete MRI plane contours, never triangle edges or activity paths.
- *  Compact mode and budget reduction retain whole cutting planes, so no curve
- *  becomes a dashed selection of every second segment. Packed stride stays 9:
- *  position.xyz, normal.xyz, 0, 0, cavity; consecutive pairs are GL.LINES.
- */
-export function prepareCortexContours(input,options={}) {
+// A planar fixture has no curvature field to trace. Preserve a simple explicit
+// fallback for that geometry, including the production framebuffer probes.
+function planarFixtureContours(input,options={}) {
     const {vertices,indices}=checkedLOD(input), compact=Boolean(options.compact);
     const maxSegments=bounded(options.maxSegments,compact?15000:24000,16,32768,'contour');
     const families=[{normal:[0,1,0],step:.035},{normal:[Math.SQRT1_2,0,Math.SQRT1_2],step:.065}];
@@ -93,6 +90,227 @@ export function prepareCortexContours(input,options={}) {
     for (const {normal,level} of selected)
         for (let at=0;at<indices.length;at+=3) cuts(vertices,indices,at,normal,level,output);
     return {vertices:new Float32Array(output),stride:9,segmentCount:output.length/18,planeCount:selected.length};
+}
+
+
+// A guide is immutable for a renderer's lifetime. Retaining one bounded set of
+// whole strands lets both density profiles share the expensive preparation;
+// the WeakMap releases it with the MRI guide after a renderer is disposed.
+const contourCache=new WeakMap();
+
+// Nearest-triangle projection alone preserves every low-LOD facet kink. A few
+// local fairing passes soften those kinks while keeping a strict distance from
+// the guide samples. The guide is invisible, so this small bounded freedom produces
+// smooth wires without inventing a filled surface or changing source endpoints.
+function fairCurve(points,{closed=false,maxOffset=.004,passes=3}={}) {
+    const count=points.length-(closed?1:0),reference=points.slice(0,count).map(p=>p.slice());
+    let result=reference.map(p=>p.slice());
+    for (let pass=0;pass<passes;pass++) {
+        const next=result.map((p,i)=>{
+            if (!closed && (i===0 || i===count-1)) return p;
+            const a=result[(i+count-1)%count],b=result[(i+1)%count];
+            const q=p.map((v,axis)=>.5*v+.25*(a[axis]+b[axis]));
+            const offset=q.map((v,axis)=>v-reference[i][axis]),length=Math.hypot(...offset);
+            if (length>maxOffset) return reference[i].map((v,axis)=>v+offset[axis]*maxOffset/length);
+            return q;
+        });
+        result=next;
+    }
+    if (closed) result.push(result[0].slice());
+    return result;
+}
+
+function foldedStrands(lod,vertices,indices,count) {
+    const adjacent=Array.from({length:count},()=>new Set()),used=new Set();
+    for (let at=0;at<indices.length;at+=3) {
+        const a=indices[at],b=indices[at+1],c=indices[at+2];
+        adjacent[a].add(b).add(c);adjacent[b].add(a).add(c);adjacent[c].add(a).add(b);
+        used.add(a).add(b).add(c);
+    }
+    let field=Float64Array.from({length:count},(_,i)=>vertices[i*9+8]);
+    const weights=adjacent.map((ids,i)=>[...ids].map(j=>[j,1/Math.max(.003,
+        Math.hypot(vertices[i*9]-vertices[j*9],vertices[i*9+1]-vertices[j*9+1],vertices[i*9+2]-vertices[j*9+2]))]));
+    // The signed local curvature is already registered to the MRI source.
+    // Remove only its mesh-scale variation: no global plane, coordinate noise
+    // or artificial wave is used to choose the direction of a visible fibre.
+    for (let pass=0;pass<4;pass++) {
+        const next=new Float64Array(count);
+        for (const i of used) {
+            let sum=0,total=0;
+            for (const [j,w] of weights[i]) {sum+=field[j]*w;total+=w;}
+            next[i]=total ? .55*field[i]+.45*sum/total : field[i];
+        }
+        field=next;
+    }
+    let low=Infinity,high=-Infinity;
+    for (const id of used) {low=Math.min(low,field[id]);high=Math.max(high,field[id]);}
+    if (high-low<.04) return null;
+    const xyz=id=>[vertices[id*9],vertices[id*9+1],vertices[id*9+2]];
+    const levels=[-.26,.08].filter(level=>level>low && level<high);
+    if (!levels.length) levels.push((low+high)*.5);
+    const strands=[];
+    let cachedSegments=0;
+    for (let family=0;family<levels.length;family++) {
+        const level=levels[family],byEdge=new Map(),nodes=[],segments=[];
+        function crossing(a,b) {
+            if (a>b) [a,b]=[b,a];
+            // Edge identity, rather than rounded positions, stitches the two
+            // adjacent triangles. Separate components never get connected.
+            const id=a*count+b;
+            let index=byEdge.get(id);
+            if (index===undefined) {
+                const t=(level-field[a])/(field[b]-field[a]),point=mix(xyz(a),xyz(b),t);
+                const normal=unit([0,1,2].map(axis=>vertices[a*9+3+axis]*(1-t)+vertices[b*9+3+axis]*t));
+                index=nodes.length;byEdge.set(id,index);
+                nodes.push({point,normal,cavity:vertices[a*9+8]*(1-t)+vertices[b*9+8]*t,segments:[]});
+            }
+            return index;
+        }
+        for (let face=0;face<indices.length;face+=3) {
+            const ids=[indices[face],indices[face+1],indices[face+2]],hits=[];
+            for (let edge=0;edge<3;edge++) {
+                const a=ids[edge],b=ids[(edge+1)%3];
+                if ((field[a]<level)!==(field[b]<level)) hits.push(crossing(a,b));
+            }
+            if (hits.length!==2 || hits[0]===hits[1] || distance(nodes[hits[0]].point,nodes[hits[1]].point)<1e-9) continue;
+            const index=segments.length;segments.push({ends:hits,face});
+            for (const id of hits) nodes[id].segments.push(index);
+        }
+        const visited=new Uint8Array(segments.length);
+        function trace(first,start) {
+            const ids=[start],faces=[];let edge=first,current=start,closed=false;
+            for (let step=0;step<segments.length;step++) {
+                if (visited[edge]) break;
+                visited[edge]=1;const segment=segments[edge];
+                const next=segment.ends[0]===current ? segment.ends[1] : segment.ends[0];
+                faces.push(segment.face);ids.push(next);
+                if (next===start) {closed=true;break;}
+                if (nodes[next].segments.length!==2) break;
+                const candidate=nodes[next].segments.find(id=>!visited[id]);
+                if (candidate===undefined) break;
+                current=next;edge=candidate;
+            }
+            if (ids.length<4) return;
+            const points=ids.map(id=>nodes[id]),lengths=[0];
+            for (let i=1;i<points.length;i++) lengths.push(lengths[i-1]+distance(points[i-1].point,points[i].point));
+            const length=lengths.at(-1);
+            // Tiny curvature islands add visual dust, not a readable fold.
+            // Keep the continuous sulcal/gyral strands that describe the form.
+            if (length<.14) return;
+            const samples=Math.max(closed?8:4,Math.ceil(length/.018));
+            if (samples>12000) return; // A pathological contour cannot monopolize a profile.
+            const guide=[],normals=[],cavities=[],segmentsCount=points.length-1;
+            let segment=0;
+            for (let i=0;i<samples+(closed?0:1);i++) {
+                const target=length*i/samples;
+                while (segment<segmentsCount-1 && lengths[segment+1]<target) segment++;
+                const a=points[segment],b=points[segment+1],span=lengths[segment+1]-lengths[segment];
+                const t=(target-lengths[segment])/Math.max(1e-12,span);
+                // Uniform samples of the stitched contour remain on its exact
+                // triangle. Remove the mesh's short/long-edge parameter bias
+                // before making the smooth curve, not after it.
+                guide.push(mix(a.point,b.point,t));
+                normals.push(unit(mix(a.normal,b.normal,t)));
+                cavities.push(a.cavity*(1-t)+b.cavity*t);
+            }
+            if (closed) {guide.push(guide[0].slice());normals.push(normals[0].slice());cavities.push(cavities[0]);}
+            const softened=fairCurve(guide,{closed,maxOffset:.006,passes:4}),unique=softened.length-(closed?1:0);
+            const tangent=at=>{
+                const before=closed?(at+unique-1)%unique:Math.max(0,at-1),after=closed?(at+1)%unique:Math.min(unique-1,at+1);
+                return softened[after].map((v,axis)=>(v-softened[before][axis])*.5);
+            };
+            const tangents=Array.from({length:unique},(_,i)=>tangent(i)),packed=[];
+            // Every knot shares its tangent with both adjacent cubic spans.
+            // Retaining that C1 curve (rather than projecting every new sample
+            // back to a polygon) avoids reintroducing the guide's facet kinks.
+            for (let at=0;at<softened.length-1;at++) {
+                const a=softened[at],b=softened[at+1],ta=tangents[at],tb=tangents[(at+1)%unique];
+                const span=distance(a,b),turn=Math.acos(Math.max(-1,Math.min(1,dot(unit(ta),unit(tb)))));
+                const subdivisions=Math.min(10,Math.max(2,Math.ceil(span/.011),Math.ceil(turn/.18)));
+                if (packed.length/9+subdivisions>32768) return;
+                for (let step=0;step<subdivisions;step++) {
+                    const t=step/subdivisions,t2=t*t,t3=t2*t;
+                    const p=a.map((value,axis)=>(2*t3-3*t2+1)*value+(t3-2*t2+t)*ta[axis]+
+                        (-2*t3+3*t2)*b[axis]+(t3-t2)*tb[axis]);
+                    const n=unit(mix(normals[at],normals[at+1],t)),cavity=cavities[at]*(1-t)+cavities[at+1]*t;
+                    packed.push(...p,...n,0,0,cavity);
+                }
+            }
+            if (closed) packed.push(...packed.slice(0,9));
+            else packed.push(...softened.at(-1),...normals.at(-1),0,0,cavities.at(-1));
+            const displaySegments=packed.length/9-1;
+            if (cachedSegments+displaySegments>180000) return;
+            cachedSegments+=displaySegments;
+            const centre=[0,0,0];
+            for (const {point} of points) for (let axis=0;axis<3;axis++) centre[axis]+=point[axis]/points.length;
+            const firstVertex=indices[faces[0]],group=lod.groups?.find(range=>{
+                const start=range.vertexStart??range.start;return firstVertex>=start && firstVertex<start+range.count;
+            })?.id??null;
+            strands.push({vertices:new Float32Array(packed),
+                closed,length,family,group,centre,segments:displaySegments});
+        }
+        // Open boundaries first, then closed loops. Known small-component
+        // nonmanifold edges end a strand instead of fabricating a continuation.
+        for (let node=0;node<nodes.length;node++) if (nodes[node].segments.length!==2)
+            for (const edge of nodes[node].segments) if (!visited[edge]) trace(edge,node);
+        for (let edge=0;edge<segments.length;edge++) if (!visited[edge]) trace(edge,segments[edge].ends[0]);
+    }
+    if (!strands.length) return null;
+    // Round-robin spatial buckets retain large folds across the entire brain,
+    // rather than spending the compact budget on one hemisphere first.
+    const buckets=new Map();
+    for (const strand of strands) {
+        const cell=strand.centre.map(v=>Math.floor((v+2)*3)).join(',')+':'+strand.family;
+        if (!buckets.has(cell)) buckets.set(cell,[]);buckets.get(cell).push(strand);
+    }
+    const cells=[...buckets].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,queue])=>{
+        queue.sort((a,b)=>b.length-a.length);
+        return {key,queue,centre:queue[0].centre,nearest:Infinity};
+    });
+    // Every prefix must cover both hemispheres and both depth layers. A simple
+    // lexical grid traversal would exhaust a mobile budget on the left first.
+    // Farthest-first ordering is wholly determined by the source geometry.
+    const queues=[];
+    let selected=cells.reduce((best,cell)=>!best || cell.queue[0].length>best.queue[0].length ? cell : best,null);
+    while (selected) {
+        queues.push(selected.queue);selected.used=true;
+        let next=null;
+        for (const cell of cells) if (!cell.used) {
+            cell.nearest=Math.min(cell.nearest,distance(cell.centre,selected.centre));
+            if (!next || cell.nearest>next.nearest) next=cell;
+        }
+        selected=next;
+    }
+    const ordered=[];
+    for (let pass=0;pass<strands.length;pass++) {
+        let added=0;for (const queue of queues) if (queue[pass]) {ordered.push(queue[pass]);added++;}
+        if (!added) break;
+    }
+    return ordered;
+}
+
+/** Continuous, rounded folds derived from the MRI guide's signed curvature.
+ *  These are display strands, not activity or reconstructed neural tracts.
+ *  Every density/budget profile retains complete strands. Packed stride stays
+ *  9: position.xyz, normal.xyz, 0, 0, cavity; consecutive pairs are GL.LINES.
+ */
+export function prepareCortexContours(input,options={}) {
+    const {lod,vertices,indices,count}=checkedLOD(input),compact=Boolean(options.compact);
+    const maxSegments=bounded(options.maxSegments,compact?15000:24000,16,32768,'contour');
+    let strands=contourCache.get(lod);
+    if (strands===undefined) {strands=foldedStrands(lod,vertices,indices,count);contourCache.set(lod,strands);}
+    if (!strands) return {...planarFixtureContours(lod,options),method:'planar-fixture',curveCount:0,curves:[]};
+    const output=[],curves=[];
+    const budget=Math.min(maxSegments,compact?15000:32768);
+    for (let id=0;id<strands.length;id++) {
+        const strand=strands[id];
+        if (output.length/18+strand.segments>budget) break;
+        const start=output.length/18;
+        for (let at=0;at<strand.vertices.length-9;at+=9) output.push(...strand.vertices.subarray(at,at+18));
+        curves.push({id,start,count:strand.segments,closed:strand.closed,family:strand.family,group:strand.group});
+    }
+    return {vertices:new Float32Array(output),stride:9,segmentCount:output.length/18,
+        planeCount:0,method:'curvature',curveCount:curves.length,curves};
 }
 
 function closestTriangle(p,a,b,c) {
@@ -141,7 +359,7 @@ export function createBrainFibres(mesh,dense,options={}) {
     for (const x of positions) if (!Number.isFinite(x) || Math.abs(x)>2) throw new RangeError('Invalid source position');
     for (const n of normals) if (!Number.isFinite(n)) throw new RangeError('Invalid source normal');
     for (const group of groups) if (!Number.isInteger(group) || group<0 || group>255) throw new RangeError('Invalid source group');
-    const maxSamples=bounded(options.maxSamples,24,4,MAX_SAMPLES,'sample');
+    const maxSamples=bounded(options.maxSamples,32,4,MAX_SAMPLES,'sample');
     const maxVisited=bounded(options.maxVisited,1024,16,4096,'search');
     const maxCache=bounded(options.maxCacheEntries,8192,0,16384,'cache');
     const sourceByPosition=new Map(),sourcePoints=[];
@@ -275,7 +493,7 @@ export function createBrainFibres(mesh,dense,options={}) {
         // The small local search cannot jump to the opposite hemisphere.
         const softened=raw.map((p,i)=>i===0 || i===raw.length-1 ? p : p.map((v,k)=>(raw[i-1][k]+2*v+raw[i+1][k])/4));
         const lengths=[0];for (let i=1;i<softened.length;i++) lengths.push(lengths[i-1]+distance(softened[i-1],softened[i]));
-        const total=lengths.at(-1),samples=Math.min(maxSamples,Math.max(4,Math.ceil(total/.022)+1));
+        const total=lengths.at(-1),samples=Math.min(maxSamples,Math.max(6,Math.ceil(total/.013)+1));
         if (!(total>0)) return chord();
         const output=[a.point];let segment=1;
         for (let i=1;i<samples-1;i++) {
@@ -286,7 +504,7 @@ export function createBrainFibres(mesh,dense,options={}) {
             const hit=nearest(p,groups[a.id],n,.08);if (!hit) return chord();
             output.push(hit.point);
         }
-        output.push(b.point);stats.surfaceRoutes++;return arc(output,'surface');
+        output.push(b.point);stats.surfaceRoutes++;return arc(fairCurve(output),'surface');
     }
     function reversed(path) {
         const n=path.t.length,points=new Float64Array(path.points.length),t=new Float32Array(n);

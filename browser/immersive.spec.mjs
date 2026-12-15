@@ -88,8 +88,8 @@ async function monitor(page) {
     });
 }
 
-async function open(page,app) {
-    await page.goto(app.url+'#codex-usage-2026-12-06');
+async function open(page,app,{whole=false}={}) {
+    await page.goto(app.url+(whole ? '' : '#codex-usage-2026-12-06'));
     await expect(page.locator('[data-status]')).toBeHidden();
     const graphics=await page.evaluate(()=>{
         const gl=document.createElement('canvas').getContext('webgl');
@@ -416,6 +416,196 @@ test('production contour pixels stay transparent between lines and show the far 
         }
         await intact(original);
     } finally { await original.dispose(); }
+});
+
+test('an incoming contact flashes locally, releases light along fibres and leaves the gaps transparent',async ({page,app},testInfo)=>{
+    const original=await open(page,app);
+    try {
+        const result=await page.evaluate(async()=>{
+            const {createBrainAnatomy}=await import(new URL('brain-anatomy.mjs',location.href).href);
+            const {prepareCortexContours}=await import(new URL('brain-fibres.mjs',location.href).href);
+            const positions=[-.60,-.50,.8, .60,-.50,.8, 0,.65,.8,
+                -.28,-.20,-.4, .28,-.20,-.4, 0,.32,-.4];
+            const normals=[0,0,1, 0,0,1, 0,0,1, 0,0,-1, 0,0,-1, 0,0,-1];
+            const groups=[0,0,0,1,1,1];
+            for (let i=6;i<9800;i++) {positions.push(0,0,0);normals.push(0,0,1);groups.push(i+2);}
+            const mesh={positions,normals,groups};
+            const topology={version:1,pointCount:9800,triangles:[0,1,2,3,4,5],
+                edges:[0,1,1,2,2,0,3,4,4,5,5,3]};
+            const source=JSON.stringify({mesh,topology});
+            const vertices=new Float32Array(9800*9);
+            for (let i=0;i<9800;i++) {
+                vertices.set(positions.slice(i*3,i*3+3),i*9);
+                vertices.set(normals.slice(i*3,i*3+3),i*9+3);
+            }
+            const contours=prepareCortexContours({vertices,indices:new Uint16Array(topology.triangles)});
+            const segments=[];
+            for (let at=0;at<contours.vertices.length;at+=18) segments.push({
+                a:[...contours.vertices.subarray(at,at+3)],b:[...contours.vertices.subarray(at+9,at+12)]});
+            const front=segments.filter(segment=>Math.abs(segment.a[2]-.8)<.001);
+            const contacts=front.map(({a,b})=>a.map((value,axis)=>(value+b[axis])/2));
+            contacts.sort((a,b)=>Math.hypot(a[0],a[1])-Math.hypot(b[0],b[1]));
+            const contact=contacts[0];
+            if (!contact || Math.hypot(contact[0],contact[1])>.1) throw new Error('Need a visible central contact for the pulse probe');
+            const width=768,height=640,canvas=document.createElement('canvas');
+            canvas.width=width;canvas.height=height;
+            const gl=canvas.getContext('webgl',{alpha:true,antialias:false,depth:false});
+            if (!gl) throw new Error('The production impact probe needs WebGL');
+            const state={angle:[0,0],fit:[1,1],camera:[0,0,1],viewport:[0,0,width,height],
+                compact:false,slow:false,opacity:1,paper:false,pixelRatio:1};
+            // Independent perspective projection onto this fixed view. Tests
+            // derive sampling positions from original geometry, not shaders.
+            const project=point=>[(1+point[0]/(1-point[2]/4))*width/2,
+                (1+point[1]/(1-point[2]/4))*height/2];
+            const projected=segments.map(({a,b})=>({a:project(a),b:project(b)}));
+            const lineDistance=(x,y,{a,b})=>{
+                const dx=b[0]-a[0],dy=b[1]-a[1];
+                const t=Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy || 1)));
+                return Math.hypot(x-a[0]-dx*t,y-a[1]-dy*t);
+            };
+            const gaps=[];
+            for (let y=16;y<height-16;y+=8) for (let x=16;x<width-16;x+=8) {
+                if (Math.min(...projected.map(segment=>lineDistance(x+.5,y+.5,segment)))>4)
+                    gaps.push((y*width+x)*4+3);
+            }
+            let layer;
+            try {
+                layer=createBrainAnatomy(gl,mesh,topology);
+                if (!layer) throw new Error('The production impact shaders must compile');
+                const draw=(age,gain=.72)=>{
+                    gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(...state.viewport);
+                    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+                    if (!layer.prepare(state)) throw new Error('No depth target for the impact pass');
+                    if (age===null) layer.draw(state);
+                    else {
+                        const impactPosition=new Float32Array(16),impactColor=new Float32Array(16);
+                        impactPosition.set([...contact,age]);impactColor.set([.65,.86,.27,gain]);
+                        layer.draw({...state,impactPosition,impactColor});
+                    }
+                    const pixels=new Uint8Array(width*height*4);
+                    gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                    return pixels;
+                };
+                const baseline=draw(null);
+                const samples=[['before',-.01,.72],['strike',.03,.72],['release',.10,.72],
+                    ['expired',.221,.72],['zero-gain',.03,0],['cleared',null,.72]];
+                const observations=[];
+                for (const [name,age,gain] of samples) {
+                    const pixels=draw(age,gain);
+                    let differentBytes=0,coreGain=0,ringGain=0,farGain=0,totalGain=0,weightedDistance=0,peakGain=0;
+                    for (let at=0;at<pixels.length;at++) if (pixels[at]!==baseline[at]) differentBytes++;
+                    for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+                        const at=(y*width+x)*4;
+                        const delta=Math.max(0,pixels[at]+pixels[at+1]+pixels[at+2]-baseline[at]-baseline[at+1]-baseline[at+2]);
+                        if (!delta) continue;
+                        // On the front source plane, invert the independent
+                        // camera to measure the actual lit footprint in 3D.
+                        const px=((x+.5)/width*2-1)*(1-contact[2]/4);
+                        const py=((y+.5)/height*2-1)*(1-contact[2]/4);
+                        const distance=Math.hypot(px-contact[0],py-contact[1]);
+                        totalGain+=delta;weightedDistance+=delta*distance;peakGain=Math.max(peakGain,delta);
+                        if (distance<.055) coreGain+=delta;
+                        if (distance>.14 && distance<.27) ringGain+=delta;
+                        if (distance>.40) farGain+=delta;
+                    }
+                    observations.push({name,age,gain,differentBytes,coreGain,ringGain,farGain,totalGain,
+                        meanRadius:weightedDistance/Math.max(1,totalGain),peakGain,
+                        filledGaps:gaps.filter(at=>pixels[at]!==0).length});
+                }
+                return {observations,gapCount:gaps.length,contact,
+                    inputUnchanged:source===JSON.stringify({mesh,topology}),error:gl.getError()};
+            } finally {layer?.dispose();gl.getExtension('WEBGL_lose_context')?.loseContext();}
+        });
+        await testInfo.attach('production-contact-impact-pixels',{body:JSON.stringify(result,null,2),contentType:'application/json'});
+        expect(result.error).toBe(0);expect(result.inputUnchanged).toBe(true);
+        expect(result.gapCount).toBeGreaterThan(100);
+        const byName=Object.fromEntries(result.observations.map(item=>[item.name,item]));
+        for (const name of ['before','expired','zero-gain','cleared'])
+            expect(byName[name].differentBytes,name+': no incoming event means exactly the resting renderer').toBe(0);
+        expect(byName.strike.peakGain,'The arriving packet must create a visible hot contact').toBeGreaterThan(60);
+        expect(byName.strike.coreGain,'The strike must illuminate existing fibres at the actual contact').toBeGreaterThan(1000);
+        expect(byName.release.coreGain,'The local contact must discharge after its initial strike').toBeLessThan(byName.strike.coreGain*.35);
+        expect(byName.release.ringGain,'The later energy must reach surrounding fibres').toBeGreaterThan(byName.strike.ringGain+500);
+        expect(byName.release.meanRadius,'The visible illumination must move outwards, not just flicker in place').toBeGreaterThan(byName.strike.meanRadius+.05);
+        for (const observation of result.observations) {
+            expect(observation.filledGaps,observation.name+': expanding light must not fill the space between fibres').toBe(0);
+            expect(observation.farGain/Math.max(1,observation.totalGain),observation.name+': impact must stay local').toBeLessThan(.10);
+        }
+        await intact(original);
+    } finally {await original.dispose();}
+});
+
+test.describe('live measured impacts',()=>{
+    test.use({viewport:{width:1440,height:900},reducedMotion:'no-preference'});
+
+    test('small real arrivals survive the graph propagation cutoff for the selected model',async ({page,app},testInfo)=>{
+        const original=await open(page,app,{whole:true});
+        try {
+            await page.locator('[data-panel="filters"]').click();
+            const model=page.locator('[data-options="1"] button').filter({hasText:'gpt-6-astra'});
+            await expect(model).toHaveCount(1);
+            await model.click();
+            await page.locator('[data-pane="filters"] [data-return]').click();
+            await page.mouse.move(0,0);
+            await expect(page.locator('[data-crumbs]')).toContainText('gpt-6-astra');
+            // Wait for the selected graph to finish its normal data handoff;
+            // earlier all-models activity cannot satisfy this regression.
+            await frames(page,4);
+            await expect.poll(()=>original.evaluate(({gl,program})=>
+                gl.getUniform(program,gl.getUniformLocation(program,'progress')))).toBe(1);
+            await frames(page,2);
+            const beforeReading=await reading(page),beforeSelection=await page.locator('[data-crumbs]').textContent();
+            const beforeDate=await page.locator('[data-date]').textContent(),beforeGpu=await gpu(page);
+            const observed=await original.evaluate(async ({gl,program})=>{
+                const slots=Array.from({length:4},(_,i)=>({
+                    position:gl.getUniformLocation(program,'impactPosition['+i+']'),
+                    color:gl.getUniformLocation(program,'impactColor['+i+']')}));
+                if (slots.some(slot=>!slot.position || !slot.color)) throw new Error('Production main shader must expose all actual impact slots');
+                const began=performance.now(),events=[],prior=new Map(),errors=[];
+                let frames=0,smallFrames=0,advancingSmall=false,minStrength=Infinity,maxStrength=0;
+                while (performance.now()-began<6000) {
+                    await new Promise(resolve=>requestAnimationFrame(resolve));frames++;
+                    let small=false;
+                    for (const slot of slots) {
+                        // Read the actual GPU values. No uniforms, clocks,
+                        // packet sources or animation functions are replaced.
+                        const position=Array.from(gl.getUniform(program,slot.position));
+                        const color=Array.from(gl.getUniform(program,slot.color));
+                        const strength=color[3];
+                        if (!(strength>0)) continue;
+                        if (![...position,...color].every(Number.isFinite) || position.length!==4 || color.length!==4 ||
+                            position[3]<0 || position[3]>.220001) throw new Error('Invalid real impact uniform');
+                        const event={point:position.slice(0,3),age:position[3],strength,color:color.slice(0,3)};
+                        minStrength=Math.min(minStrength,strength);maxStrength=Math.max(maxStrength,strength);
+                        if (events.length<40) events.push(event);
+                        if (strength<.004) {
+                            small=true;
+                            const key=event.point.join(','),last=prior.get(key);
+                            if (last!==undefined && event.age>last+.001) advancingSmall=true;
+                            prior.set(key,event.age);
+                        }
+                    }
+                    const error=gl.getError();if (error) errors.push(error);
+                    smallFrames+=Number(small);
+                    if (advancingSmall && smallFrames>=2) break;
+                }
+                return {frames,smallFrames,advancingSmall,minStrength:Number.isFinite(minStrength)?minStrength:null,
+                    maxStrength,events,errors,durationMs:performance.now()-began};
+            });
+            await testInfo.attach('real-small-model-arrivals',{body:JSON.stringify(observed,null,2),contentType:'application/json'});
+            expect(observed.errors).toEqual([]);
+            expect(observed.events.length,'The selected model must have real positive incoming arrivals').toBeGreaterThan(0);
+            expect(observed.minStrength).toBeGreaterThan(0);
+            expect(observed.minStrength,'The former .004 graph cutoff must not suppress a genuine smaller impact').toBeLessThan(.004);
+            expect(observed.smallFrames).toBeGreaterThanOrEqual(2);
+            expect(observed.advancingSmall,'The low-energy contact must advance with its real pulse clock').toBe(true);
+            expect((await gpu(page)).screenDraws).toBeGreaterThan(beforeGpu.screenDraws);
+            expect(await reading(page)).toEqual(beforeReading);
+            expect(await page.locator('[data-crumbs]').textContent()).toBe(beforeSelection);
+            await expect(page.locator('[data-date]')).toHaveText(beforeDate);
+            await intact(original);
+        } finally {await original.dispose();}
+    });
 });
 
 test.describe('live immersive rendering',()=>{

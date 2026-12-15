@@ -33,6 +33,28 @@ const depthSource = `${precision}
         gl_FragColor=vec4(encodedDepth,0.,1.);
     }`;
 
+// Age is the caller's existing incoming-pulse phase minus its landing phase.
+// This only shades the supplied contact: no timer or activity is created here.
+// Sharing the envelope keeps a strand's fine width and light core in step.
+const impactGLSL = `
+    uniform mediump vec4 impactPosition[4], impactColor[4];
+    vec3 impactBands(vec3 point, vec4 contact) {
+        float age=contact.w;
+        float alive=step(0.,age)*(1.-step(.22,age));
+        float t=clamp(age/.22,0.,1.);
+        float distance=length(point-contact.xyz);
+        float attack=smoothstep(.0,.012,age);
+        float core=(1.-smoothstep(.012,.085,distance))*attack*
+            (1.-smoothstep(.028,.085,age));
+        float radius=.018+.27*(1.-(1.-t)*(1.-t));
+        float width=.022+.018*t;
+        float front=(1.-smoothstep(width*.20,width,abs(distance-radius)))*
+            attack*pow(1.-t,1.3);
+        float wake=(1.-smoothstep(.0,.13+.12*t,distance))*attack*
+            (1.-smoothstep(.045,.22,age))*.22;
+        return vec3(core,front,wake)*alive;
+    }`;
+
 // Each contour segment becomes a narrow screen-space ribbon. That gives the
 // same subpixel feather on desktop, Retina and WebGL implementations whose
 // native lineWidth is restricted to one pixel. No cortical face is rendered.
@@ -45,6 +67,7 @@ const fibreVertex = `
     varying mediump vec3 objectPoint, viewPoint, viewNormal;
     varying mediump float edge, fold;
     ${brainProjectionGLSL}
+    ${impactGLSL}
     void main() {
         objectPoint=position;
         viewPoint=rotateBrain(position,angle);
@@ -61,7 +84,14 @@ const fibreVertex = `
         vec2 across=vec2(-tangent.y,tangent.x);
         float nearLayer=smoothstep(-1.,1.,viewPoint.z);
         float zoom=clamp(pow(max(.65,camera.z),.14),.92,1.30);
-        float radius=(.84+.18*nearLayer)*pixelRatio*zoom;
+        float energy=0.;
+        for (int i=0;i<4;i++) {
+            vec3 bands=impactBands(position,impactPosition[i]);
+            float exposure=1.-exp(-12.*sqrt(max(.0,impactColor[i].a)));
+            energy+=dot(bands,vec3(.85,.55,.25))*exposure;
+        }
+        float flare=min(1.3,energy*.8);
+        float radius=(.84+.18*nearLayer)*pixelRatio*zoom*(1.+.42*flare);
         vec2 offset=across*mark.x*radius;
         // A fraction of a pixel covers joints between the small curved pieces.
         offset+=tangent*(2.*mark.y-1.)*.22*pixelRatio;
@@ -72,9 +102,9 @@ const fibreSource = `${precision}
     uniform float paper, opacity;
     uniform sampler2D frontDepth;
     uniform vec4 viewport;
-    uniform vec4 lamp[4], radiance[4];
     varying mediump vec3 objectPoint, viewPoint, viewNormal;
     varying mediump float edge, fold;
+    ${impactGLSL}
     void main() {
         float edgeDistance=abs(edge);
         float core=1.-smoothstep(.17,.70,edgeDistance);
@@ -101,19 +131,24 @@ const fibreSource = `${precision}
         vec3 emitted=vec3(0.);
         float energy=0.;
         for (int i=0;i<4;i++) {
-            vec3 delta=lamp[i].xyz-objectPoint;
-            float reach=max(.0,1.-dot(delta,delta)*lamp[i].w);
-            float field=reach*reach*radiance[i].a;
-            emitted+=radiance[i].rgb*field;
-            energy+=field;
+            // A monotonic exposure response keeps small real arrivals visible
+            // without a synthetic minimum, or altering their measured gain.
+            float exposure=1.-exp(-12.*sqrt(max(.0,impactColor[i].a)));
+            vec3 bands=impactBands(objectPoint,impactPosition[i])*exposure;
+            vec3 colour=impactColor[i].rgb;
+            // The strike briefly approaches white, then releases the original
+            // route colour into a travelling front across nearby folded fibres.
+            emitted+=mix(colour,vec3(1.),.82)*bands.x*2.7+
+                colour*(bands.y*1.5+bands.z*.6);
+            energy+=dot(bands,vec3(1.4,.95,.20));
         }
-        // The same measured emitters illuminate nearby fibres. The contour
-        // layer introduces no oscillators, moving packets or activity events.
-        ink+=emitted*.54;
-        alpha+=min(.22,energy*.15)*layer;
+        // Light exists only where a contour ribbon already covers a pixel;
+        // the space inside the expanding front stays fully transparent.
+        ink+=emitted;
+        alpha+=min(.64,energy*.56)*layer;
         ink=mix(ink,vec3(.10,.19,.26)+emitted*.20,paper);
         alpha*=mix(1.,1.65,paper);
-        alpha=min(.64,alpha)*coverage*opacity;
+        alpha=min(.78,alpha)*coverage*opacity;
         gl_FragColor=vec4(ink*alpha,alpha);
     }`;
 
@@ -253,7 +288,7 @@ export function createBrainAnatomy(gl,mesh,topology,dense=null) {
         depthProgram=program(depthVertex,depthSource,['position']);
         fibreProgram=program(fibreVertex,fibreSource,['position','normal','other','mark']);
         depthUniforms=uniforms(depthProgram,['angle','fit','camera']);
-        fibreUniforms=uniforms(fibreProgram,['angle','fit','camera','viewport','pixelRatio','paper','opacity','frontDepth','lamp','radiance']);
+        fibreUniforms=uniforms(fibreProgram,['angle','fit','camera','viewport','pixelRatio','paper','opacity','frontDepth','impactPosition','impactColor']);
         depthMesh=depthGeometry(source);
         highFibres=ribbons(prepareCortexContours(source,{compact:false,maxSegments:24000}));
         lowFibres=ribbons(prepareCortexContours(source,{compact:true,maxSegments:15000}));
@@ -318,7 +353,8 @@ export function createBrainAnatomy(gl,mesh,topology,dense=null) {
                 gl.uniform1f(fibreUniforms.pixelRatio,Math.min(3,Math.max(.5,state.pixelRatio ?? 1)));
                 gl.uniform1f(fibreUniforms.paper,state.paper ? 1 : 0);gl.uniform1f(fibreUniforms.opacity,state.opacity);
                 gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,depthTexture);gl.uniform1i(fibreUniforms.frontDepth,1);
-                gl.uniform4fv(fibreUniforms.lamp,state.lamp ?? emptyLight);gl.uniform4fv(fibreUniforms.radiance,state.radiance ?? emptyLight);
+                gl.uniform4fv(fibreUniforms.impactPosition,state.impactPosition ?? emptyLight);
+                gl.uniform4fv(fibreUniforms.impactColor,state.impactColor ?? emptyLight);
                 for (const mesh of compactGeometry ? lowFibres : highFibres) {
                     arrays.bindVertexArrayOES(mesh.vao);gl.drawElements(gl.TRIANGLES,mesh.count,gl.UNSIGNED_SHORT,0);
                 }

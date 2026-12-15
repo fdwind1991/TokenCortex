@@ -50,9 +50,9 @@ test('existing endpoints bend around a curved surface instead of cutting through
     assert.equal(result.kind,'surface');
     assert.deepEqual(points[0],mesh.positions.slice(a*3,a*3+3));
     assert.deepEqual(points.at(-1),mesh.positions.slice(b*3,b*3+3));
-    assert.ok(points.length<=24 && points.length>=4);
+    assert.ok(points.length<=32 && points.length>=6);
     assert.ok(Math.max(...points.map(p=>p[0]))>.96,'path reaches the outer curved wall; a chord stays near x=.5');
-    for (const p of points) assert.ok(norm(p)>.998 && norm(p)<1.000001,'every sample stays on the triangulated cylinder');
+    for (const p of points) assert.ok(norm(p)>.9955 && norm(p)<1.000001,'local fairing stays within four thousandths of the triangulated cylinder');
     for (let i=1;i<points.length;i++) {
         const midpoint=points[i].map((v,k)=>(v+points[i-1][k])/2);
         assert.ok(norm(midpoint)>.99,'bounded sample spacing keeps line segments near the surface');
@@ -116,8 +116,9 @@ function contourPlanes(contours) {
     return result;
 }
 
-test('decorative contours lie on MRI triangles and compact/budget modes retain whole contours',()=>{
+test('constant-curvature fixtures preserve exact planar contours without inventing a fold field',()=>{
     const {lod}=cylinder(),full=prepareCortexContours(lod),compact=prepareCortexContours(lod,{compact:true}),small=prepareCortexContours(lod,{maxSegments:64});
+    assert.equal(full.method,'planar-fixture');
     assert.ok(full.segmentCount>compact.segmentCount && compact.segmentCount>0);
     assert.equal(full.vertices.length,full.segmentCount*18);assert.equal(full.stride,9);
     for (let at=0;at<full.vertices.length;at+=9) {
@@ -132,12 +133,19 @@ test('decorative contours lie on MRI triangles and compact/budget modes retain w
     assert.ok(small.segmentCount<=64);
 });
 
+let realAssets;
+async function realGeometry() {
+    return realAssets??=(async()=>{
+        const raw=await readFile(new URL('../public/brain.points.json',import.meta.url)),mesh=JSON.parse(raw);
+        const metadata=JSON.parse(await readFile(new URL('../public/brain.cortex.json',import.meta.url)));
+        const binary=await readFile(new URL('../public/brain.cortex.bin',import.meta.url));
+        const geometry=decodeCortexGeometry(metadata,binary.buffer.slice(binary.byteOffset,binary.byteOffset+binary.byteLength));
+        return {raw,mesh,geometry};
+    })();
+}
+
 test('real MRI data keeps immutable endpoints, bounded surface routes and independent decorative geometry',async()=>{
-    const raw=await readFile(new URL('../public/brain.points.json',import.meta.url)),mesh=JSON.parse(raw);
-    const metadata=JSON.parse(await readFile(new URL('../public/brain.cortex.json',import.meta.url)));
-    const binary=await readFile(new URL('../public/brain.cortex.bin',import.meta.url));
-    const geometry=decodeCortexGeometry(metadata,binary.buffer.slice(binary.byteOffset,binary.byteOffset+binary.byteLength));
-    geometry.low.groups??=metadata.lods.low.groups.map(g=>({id:g.id,vertexStart:(g.vertexOffset-metadata.lods.low.vertexOffset)/10,count:g.vertexCount}));
+    const {raw,mesh,geometry}=await realGeometry();
     const router=createBrainFibres(mesh,geometry),points=triples(mesh.positions);let surface=0;
     for (const a of [0,143,823,4192,5311,8450,9250,9660]) {
         let b=-1,best=Infinity;
@@ -149,10 +157,10 @@ test('real MRI data keeps immutable endpoints, bounded surface routes and indepe
         const route=router.route(a,b);surface+=route.kind==='surface';
         assert.deepEqual(Array.from(route.points.slice(0,3)),points[a]);
         assert.deepEqual(Array.from(route.points.slice(-3)),points[b]);
-        assert.ok(route.t.length<=24 && [...route.points].every(Number.isFinite));
+        assert.ok(route.t.length<=32 && [...route.points].every(Number.isFinite));
         if (route.kind==='surface') {
             const samples=triples(route.points),group=geometry.low.groups.find(g=>g.id===mesh.groups[a]);
-            for (const point of samples.slice(1,-1)) assert.ok(surfaceDistance(point,geometry.low,group)<1e-6,'internal samples lie on the actual same-group MRI triangles');
+            for (const point of samples.slice(1,-1)) assert.ok(surfaceDistance(point,geometry.low,group)<.004001,'fairing remains within its strict local bound around the actual same-group MRI triangles');
             for (let i=1;i<samples.length;i++) {
                 const midpoint=samples[i].map((v,k)=>(v+samples[i-1][k])/2);
                 assert.ok(surfaceDistance(midpoint,geometry.low,group)<.025,'rendered line segments stay near the cortex between samples');
@@ -164,4 +172,75 @@ test('real MRI data keeps immutable endpoints, bounded surface routes and indepe
     assert.ok(contours.segmentCount>1000 && contours.segmentCount<=15000);
     assert.equal(createHash('sha256').update(raw).digest('hex'),'a25b5599d59890b38cda38acf14e20cdb2ad9fbe917efbd1ad456749dfd6e214');
     assert.deepEqual(await readFile(new URL('../public/brain.points.json',import.meta.url)),raw);
+});
+
+
+test('MRI fold strands are smooth, nonplanar, continuous and retained whole under display budgets',async()=>{
+    const {geometry}=await realGeometry(),lod=geometry.low;
+    const original=Buffer.from(lod.vertices.buffer).toString('base64');
+    const full=prepareCortexContours(lod),compact=prepareCortexContours(lod,{compact:true}),small=prepareCortexContours(lod,{maxSegments:6000});
+    assert.equal(full.method,'curvature');assert.equal(full.planeCount,0,'real MRI geometry no longer contains plane-cut families');
+    assert.ok(full.segmentCount>15000 && full.segmentCount<=24000);
+    assert.ok(compact.segmentCount>6000 && compact.segmentCount<=15000);
+    assert.ok(small.segmentCount>0 && small.segmentCount<=6000);
+    assert.ok(full.curveCount>30 && full.curveCount<300);
+    assert.equal(full.vertices.length,full.segmentCount*18);
+    assert.equal(full.curveCount,full.curves.length);
+    assert.deepEqual(compact.vertices,full.vertices.slice(0,compact.vertices.length),'compact keeps complete source strands, with identical curve samples');
+    assert.deepEqual(small.vertices,full.vertices.slice(0,small.vertices.length),'a reduced budget does not create dashed or clipped pieces');
+    for (const profile of [full,compact]) {
+        assert.deepEqual([...new Set(profile.curves.map(curve=>curve.group))].sort(),lod.groups.map(group=>group.id).sort(),
+            'a reduced prefix still covers both hemispheres, the cerebellum and stem');
+    }
+    const angles=[],directions=[],nonplanar=[];
+    const sub=(a,b)=>a.map((value,axis)=>value-b[axis]);
+    const unit=a=>{const n=Math.hypot(...a);return a.map(value=>value/n);};
+    const dot=(a,b)=>a.reduce((sum,value,axis)=>sum+value*b[axis],0);
+    const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+    const v=full.vertices;
+    for (const curve of full.curves) {
+        const points=[];
+        for (let i=0;i<curve.count;i++) {
+            const at=(curve.start+i)*18,a=Array.from(v.slice(at,at+3)),b=Array.from(v.slice(at+9,at+12));
+            const delta=sub(b,a),length=Math.hypot(...delta);
+            assert.ok(length>1e-8 && length<.025,'smooth display segments have bounded spacing and never collapse');
+            assert.equal(v[at+6],0);assert.equal(v[at+7],0,'no decorative sample acquires a data identity');
+            if (i) assert.deepEqual(a,Array.from(v.slice(at-9,at-6)),'adjacent spans join without a gap');
+            points.push(a);directions.push(unit(delta));
+        }
+        const last=(curve.start+curve.count)*18-9;
+        if (curve.closed) assert.deepEqual(points[0],Array.from(v.slice(last,last+3)),'closed folds have a seamless join');
+        const spans=points.map((point,i)=>sub(i+1<points.length?points[i+1]:Array.from(v.slice(last,last+3)),point));
+        const count=curve.closed?spans.length:spans.length-1;
+        for (let i=0;i<count;i++) {
+            const a=unit(spans[i]),b=unit(spans[(i+1)%spans.length]);
+            angles.push(Math.acos(Math.max(-1,Math.min(1,dot(a,b)))));
+        }
+        if (points.length>50) {
+            const a=points[0],b=points[Math.floor(points.length/3)],c=points[Math.floor(points.length*2/3)];
+            const n=unit(cross(sub(b,a),sub(c,a)));
+            nonplanar.push(Math.max(...points.map(point=>Math.abs(dot(sub(point,a),n)))));
+        }
+    }
+    angles.sort((a,b)=>a-b);
+    assert.ok(angles[Math.floor(angles.length*.95)]<.45,'at least 95% of joins turn less than 26 degrees at the sampled resolution');
+    assert.ok(angles[Math.floor(angles.length*.99)]<.85,'tight folds also receive extra cubic samples');
+    assert.ok(directions.filter(v=>Math.abs(v[1])<.001).length/directions.length<.02,'horizontal scan bands are absent');
+    assert.ok(nonplanar.filter(value=>value>.006).length/nonplanar.length>.85,'whole folds bend out of a global plane');
+    // Independent closest-face checks on all five anatomy groups. The spline
+    // intentionally has a small amount of freedom from the coarse guide facets.
+    let checked=0,maxDistance=0;
+    for (const group of lod.groups) {
+        const curves=full.curves.filter(curve=>curve.group===group.id);
+        for (const curve of [curves[0],curves[Math.floor(curves.length/2)],curves.at(-1)]) {
+            for (const fraction of [.1,.45,.8]) {
+                const at=(curve.start+Math.floor(curve.count*fraction))*18;
+                const d=surfaceDistance(Array.from(v.slice(at,at+3)),lod,group);
+                maxDistance=Math.max(maxDistance,d);checked++;
+                assert.ok(d<.012,'a rounded strand stays close to its own MRI component, including between original contour knots');
+            }
+        }
+    }
+    assert.equal(checked,45);
+    assert.equal(Buffer.from(lod.vertices.buffer).toString('base64'),original,'contour preparation never mutates the guide');
 });
