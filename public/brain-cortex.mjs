@@ -40,7 +40,21 @@ export function decodeCortexGeometry(metadata,buffer) {
             if (value>=lod.vertexCount) throw new RangeError('Cortex triangle outside vertex buffer');
             indices[i]=value;
         }
-        detail[name]={vertices,indices};
+        const groups=[];
+        let nextVertex=0;
+        if (lod.groups!==undefined) {
+            if (!Array.isArray(lod.groups) || !lod.groups.length || lod.groups.length>256) throw new RangeError('Invalid cortex groups');
+            for (const group of lod.groups) {
+                const start=(group.vertexOffset-lod.vertexOffset)/10,count=group.vertexCount,id=group.id;
+                if (![start,count,id].every(Number.isSafeInteger) || start!==nextVertex || count<=0 ||
+                    start+count>lod.vertexCount || id<0 || id>255 || groups.some(other=>other.id===id)) {
+                    throw new RangeError('Invalid cortex group bounds');
+                }
+                groups.push({id,start,vertexStart:start,count});nextVertex+=count;
+            }
+            if (nextVertex!==lod.vertexCount) throw new RangeError('Incomplete cortex groups');
+        }
+        detail[name]={vertices,indices,groups};
     }
     return detail;
 }

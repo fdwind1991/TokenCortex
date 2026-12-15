@@ -32,8 +32,10 @@ try {
             if (probe.armed && this.canvas.matches('[data-cortex]')) {
                 probe.draws++;
                 const program=this.getParameter(this.CURRENT_PROGRAM),shape=this.getUniformLocation(program,'shape');
+                const fibre=this.getUniformLocation(program,'fibrePass');
                 // The original final network point pass marks one rendered frame.
-                if (name==='drawArrays' && args[0]===this.POINTS && shape && this.getUniform(program,shape)===2) {
+                if (name==='drawArrays' && args[0]===this.POINTS && shape && this.getUniform(program,shape)===2 &&
+                    (!fibre || this.getUniform(program,fibre)===0)) {
                     const now=performance.now();
                     if (probe.last && probe.frames.length<200) probe.frames.push(now-probe.last);
                     probe.last=now;
@@ -90,7 +92,8 @@ try {
     await capture('mobile-project',{measure:true});
     await page.locator('[data-mobile-home]').click();
     await capture('mobile-all');
-    report.ok=report.errors.length===0 && report.views.every(view=>!view.glError && !view.shaderErrors.length && view.anatomyState==='ready');
+    report.ok=report.errors.length===0 && report.views.every(view=>!view.glError && !view.shaderErrors.length &&
+        view.anatomyState==='ready' && view.fibreState==='ready' && Number(view.fibreCurvedEdges)>0);
     if (!report.ok) process.exitCode=1;
 } catch(error) {
     report.ok=false;report.errors.push(error.stack||String(error));process.exitCode=1;

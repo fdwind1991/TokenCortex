@@ -2,13 +2,21 @@
 
 ## Result and scope
 
-The sparse decorative triangle surface is replaced by a compact adaptation of the
-original MRI-derived brain meshes. Smooth folds, real nearest-surface depth,
-normal-based light, contact shading and a restrained rim reveal the form. The
-existing measured emitters illuminate nearby anatomy. The wider background glow
-is reduced so it no longer washes out the shape.
+The visible brain consists entirely of transparent fibres and points. The
+original MRI-derived meshes act as an invisible guide: neutral contour lines
+follow their folds, and existing graph connections receive curved display paths
+where a suitable path exists. No filled cortical face or translucent surface
+layer is shown. Perspective, fine foreground strands and softer rear strands
+provide depth while keeping the other side visible. The existing measured
+emitters illuminate nearby fibres. The wider background glow is reduced so the
+individual strands remain readable.
 
-![Actual WebKit captures: overview, selected project, camera close-up and mobile](immersive-camera-preview.jpg)
+![Brain camera preview: overview, selected project, camera close-up and mobile](immersive-camera-preview.jpg)
+
+**Validation status:** the wire-only candidate passed the complete local Node,
+packed-installation and scoped WebKit gate, followed by a final five-view capture
+of the same renderer code. The preview above comes from that final capture;
+earlier filled-surface captures are not evidence for this implementation.
 
 This changes the WebGL brain and its camera controls. Dashboard layout, data
 readers, metrics, filters and the calendar's data model are retained. The branch
@@ -31,6 +39,7 @@ CPU projection, marker placement, hit testing and the shaders share one pinhole
 projection. User zoom and pan are applied after the existing data-framing rig.
 Reduced motion removes momentum while keeping manual control. The original
 canvas is reused through charts, drawers, calendar navigation and context restore.
+The wire-only correction retains this camera behavior.
 
 ## Geometry and invariants
 
@@ -40,7 +49,7 @@ all 9,800 existing points to the original surfaces: maximum distance
 `8.8658e-7` in the viewer's normalized coordinates. No per-component fitting or
 movement of activity points is used.
 
-| Display LOD | Vertices | Triangles | Point-to-surface distance, p95 |
+| MRI guide LOD | Vertices | Triangles | Point-to-surface distance, p95 |
 | --- | ---: | ---: | ---: |
 | High | 47,898 | 95,989 | 0.001582 |
 | Low | 17,925 | 35,989 | 0.003622 |
@@ -48,21 +57,27 @@ movement of activity points is used.
 The binary is **1,450,098 bytes**, with quantized positions, transferred smooth
 normals, signed local curvature and Uint16 indices. Its SHA-256 is
 `a605fa3893d3508b6f166d52e44ff3b8a3beb739e5ab228681d4c564cadf9ccf`.
+These are reference-mesh counts from [the asset metadata](../public/brain.cortex.json),
+not counts of visible filled faces. The current fibre builder and invisible
+depth pass use the low guide LOD. Visible contour density is controlled separately.
 
-The original `brain.points.json` is byte-identical:
+The original [brain.points.json](../public/brain.points.json) is byte-identical:
 `a25b5599d59890b38cda38acf14e20cdb2ad9fbe917efbd1ad456749dfd6e214`.
-An independent source comparison also confirmed that the 14 core mesh, route,
-pulse and timing functions remain identical to the base commit. `drawCurrents`
-only adds the material callback; a pulse is still computed once per frame.
+The original point identities, graph relationships, measurements and pulse clocks
+are retained. Curve samples are display vertices only. The existing endpoint
+colours and firing values are interpolated along each displayed path, and moving
+highlights follow that same path using the existing time and phase. There is no
+second pulse clock or new activity source. The contour layer receives the existing
+emitters through the draw callback; a pulse is still computed once per frame.
 
-Both hemispheres are closed, manifold and consistently wound at both LODs. The
-smaller reduced cerebellum/stem components retain localized simplification
+Both hemispheres are closed, manifold and consistently wound at both guide LODs.
+The smaller reduced cerebellum/stem components retain localized simplification
 defects: 21 boundary and 30 nonmanifold edges in high, 20 and 45 in low, plus
 some locally inconsistent winding. These diagnostics are recorded rather than
 hidden or repaired by filling folds. No triangle is degenerate; all component
-volumes are positive. Rendering both sides through the nearest-depth pass avoids
-extra missing faces from culling. This is display geometry, not a medical model
-or a model of neural connectivity.
+volumes are positive. Both sides participate in the off-screen nearest-depth
+pass; the visible fibre layer stays transparent. The guide and derived lines are
+illustrative geometry, not a medical model or a reconstruction of neural connectivity.
 
 The preparation script verifies the source hashes and registration before
 packing. Full regeneration and a separate `--check` reproduced the same binary.
@@ -71,55 +86,86 @@ transformation, errors and CC BY-SA 3.0 attribution are in `brain.cortex.json`.
 
 ## Rendering and resource behavior
 
-The depth prepass resolves the nearest surface; the material pass shares its
-depth attachment and composites into the original canvas. Rear network geometry
-is attenuated while active pulses remain legible. Project/model ribbons keep
-their existing visible ports, including the vertical mobile routing.
+The depth prepass resolves the nearest guide surface into a private framebuffer.
+Its triangles never write colour or opacity into the visible canvas. The visible
+pass draws only narrow contour ribbons with soft pixel edges. It uses no depth
+test, so rear fibres remain visible. The depth map supplies a weak relative-depth
+cue to the measured network rather than an opaque occluder. There is no cortical
+material pass, surface-colour texture or whole-surface composite.
 
-Additional render targets are limited to approximately 7.2 MB on desktop or
-3.2 MB in compact layouts. Small screens use the lower surface LOD and reveal
-the high LOD on zoom; slow frames can retain the lower surface LOD. Neither
-choice removes measured activity. Hidden mobile Menu and Activity drawers stop
-actual GPU submissions; closing the drawer resumes the same renderer.
+[brain-fibres.mjs](../public/brain-fibres.mjs) generates complete plane contours
+from the MRI guide and caches paths between existing graph endpoints.
+[brain-network-fibres.mjs](../public/brain-network-fibres.mjs) turns those paths
+into display ribbons while keeping the original edges and pulse inputs. A route
+that cannot safely follow the guide retains its original connection. Project and
+model streams keep their existing ports, including the top/bottom mobile routing.
+
+The single off-screen colour-depth texture plus its depth attachment use
+approximately 4.3 MB at the desktop cap or 1.9 MB at the compact cap. Contour
+buffers are capped at 24,000 segments for the fuller profile and 15,000 for the
+compact profile. Compact mode removes complete cutting planes rather than
+alternating segments, preserving continuous curves. Zoom can select the fuller
+contour profile; slower frames can retain the compact profile. Neither choice
+changes recorded activity. Hidden mobile Menu and Activity views stop actual GPU
+submissions; closing them resumes the same renderer. The current gate checks
+this behavior directly.
 
 Invalid metadata, failed downloads or missing optional GPU support preserve the
-original network fallback. A failed parallel asset request aborts its siblings.
-Context recovery recreates the depth/material resources and camera on the
+original wire-network fallback. A failed parallel asset request aborts its
+siblings. Context recovery recreates the depth/fibre resources and camera on the
 existing canvas.
 
 ## Verification
 
-The complete local gate ran on **macOS arm64, Node 26.7.0, WebKit 27.2**:
+The complete local gate passed for this wire-only candidate on **macOS
+arm64, Node 26.7.0**, with WebKit explicitly selected. A prior gate for the
+superseded filled-surface implementation is not counted as current verification.
+The command is:
 
 ```sh
-npm run verify -- --browser webkit --report artifacts/immersive-verification.json
+npm run verify -- --browser webkit --report artifacts/wire-verification.json
 ```
 
-| Check | Result |
+The current report is
+`/tmp/tokencortex-immersive-candidate-adb8f35fd53d/artifacts/wire-verification.json`
+on the test host. It records:
+
+| Current candidate check | Recorded result |
 | --- | --- |
-| Node suite | 270 / 270 passed, no skips. |
+| Node suite | 279 / 279 passed; no failures, cancellations, skips or todo cases. |
 | Packed installation and startup | Passed. |
-| WebKit journeys | 33 / 33 passed, no skips, flakes or browser errors. |
-| Real depth pixels | Nearest-surface order, rotated and offset viewports passed. |
-| Camera | Actual GL uniforms, zoom limits, orbit, pan and unchanged data selection passed. |
-| Recovery and hidden views | Context loss/restore and real GPU pause/resume passed. |
-| Mobile routing | Real top/bottom ribbon geometry retained through camera movement and resize. |
+| Complete WebKit journeys | 33 / 33 passed; no skips, flakes or browser errors. |
+| Overall gate | Passed. |
 
-The seven binary asset/loader tests also passed independently on Linux Node
-24.24. Browser tests and captures use synthetic data and fresh browser profiles.
-No GitHub Actions workflow is required or added.
+The passing journeys cover camera/data invariants, GPU context recovery,
+drawer pause/resume and top/bottom mobile routing. The production-framebuffer
+test verifies visible contour strokes, rear strokes behind the front guide and
+transparent spaces between strokes, including camera changes. Tests use
+synthetic data and fresh browser profiles; no GitHub Actions workflow is required
+or added.
 
-The final visual review captured 1440 × 900 desktop and 390 × 844 touch-enabled
-mobile viewports. Anatomy and depth were ready in all five captures, with no
-shader errors or GL errors. Four-second samples of actual submitted frames gave:
+### Final native visual review
+
+The final wire-only review ran in **Mac WebKit 27.2** against the same renderer
+code as the passing gate. Its report is
+`/tmp/tokencortex-wire-review-final-adb8f35fd53d/report.json` on the test host;
+raw reports remain outside the repository. It captured 1440 × 900 desktop and
+390 × 844 touch-enabled mobile viewports. All five views reported the renderer,
+anatomy, curved fibres and depth as ready, with no JavaScript, shader or GL errors.
+The overview recorded 2,204 original edges, including 1,987 surface-following
+display paths; these are observations of the synthetic fixture, not fixed counts
+for every dataset.
+
+The same final report contains four-second samples of actual submitted
+frames:
 
 | View | Median frame interval | p95 frame interval |
 | --- | ---: | ---: |
-| Desktop, all projects | 17 ms | 19 ms |
-| Desktop, selected project at about 202% zoom | 17 ms | 19 ms |
+| Desktop, all projects | 17 ms | 18 ms |
+| Desktop, selected project at about 202% zoom | 17 ms | 18 ms |
 | Mobile viewport, selected project | 33 ms | 35 ms |
 
 These are short observations from the Mac test host, not physical iPhone or
-Windows performance claims. The compact view deliberately runs more slowly at
-rest. Run `node scripts/review-brain.mjs <new-output-directory> [demo-url]` to
-repeat the visual review with fresh contexts and real GPU diagnostics.
+Windows performance claims. The compact view deliberately runs more slowly at rest.
+Run `node scripts/review-brain.mjs <new-output-directory> [demo-url]` to repeat
+the visual review with fresh contexts and real GPU diagnostics.

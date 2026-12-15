@@ -75,6 +75,7 @@ const frames=(page,count=3)=>page.evaluate(async count=>{
     for (let i=0;i<count;i++) await new Promise(resolve=>requestAnimationFrame(resolve));
 },count);
 const gpu=page=>page.evaluate(()=>window.__immersiveGpu.read());
+const reading=page=>page.locator('[data-total], [data-metric="tokens"] strong, [data-mobile-value]').allTextContents();
 
 async function monitor(page) {
     return surface(page).evaluateHandle(canvas=>{
@@ -152,6 +153,8 @@ test('orbit, pan, bounded zoom and camera reset act only on the brain and preser
     try {
         const initial=await camera(original);
         const date=await page.locator('[data-date]').textContent();
+        const initialReading=await reading(page);
+        expect(initialReading.some(value=>/\d/.test(value)),'The camera test needs an actual measured reading').toBe(true);
         await expect(page.locator('.usage-space')).toHaveAttribute('data-depth','0');
 
         await pointerAtBrain(page);
@@ -209,6 +212,7 @@ test('orbit, pan, bounded zoom and camera reset act only on the brain and preser
         await page.keyboard.press('Home');
         await cameraEquals(original,initial);
         await expect(page.locator('[data-date]')).toHaveText(date);
+        expect(await reading(page),'Camera geometry must preserve the displayed token reading').toEqual(initialReading);
 
         // A camera Home must not secretly execute the dashboard's Home action.
         await page.locator('[data-panel="filters"]').click();
@@ -220,6 +224,7 @@ test('orbit, pan, bounded zoom and camera reset act only on the brain and preser
         await frames(page);
         const selectedCamera=await camera(original);
         const selectedDepth=await page.locator('.usage-space').getAttribute('data-depth');
+        const selectedReading=await reading(page);
         await drag(page);
         await hit(page).focus();
         await page.keyboard.press('Shift+Equal');
@@ -229,77 +234,161 @@ test('orbit, pan, bounded zoom and camera reset act only on the brain and preser
         await expect(page.locator('[data-date]')).toHaveText(date);
         await expect(page.locator('[data-selection-label]')).toHaveText(selection);
         await expect(page.locator('.usage-space')).toHaveAttribute('data-depth',selectedDepth);
+        expect(await reading(page),'Resetting the camera must preserve the selected reading').toEqual(selectedReading);
         await intact(original);
         await testInfo.attach('camera-range',{body:JSON.stringify({initial,maximum,minimum,selectedCamera},null,2),contentType:'application/json'});
     } finally { await original.dispose(); }
 });
 
-test('production depth pixels follow perspective, front-to-back order, orbit, pan and viewport fit',async ({page,app},testInfo)=>{
+test('production contour pixels stay transparent between lines and show the far layer through the near layer',async ({page,app},testInfo)=>{
     const original=await open(page,app);
     try {
         const result=await page.evaluate(async()=>{
             const {createBrainAnatomy}=await import(new URL('brain-anatomy.mjs',location.href).href);
+            const {prepareCortexContours}=await import(new URL('brain-fibres.mjs',location.href).href);
             const canvas=document.createElement('canvas');
-            canvas.width=512;canvas.height=384;
+            canvas.width=832;canvas.height=704;
             const gl=canvas.getContext('webgl',{alpha:true,antialias:false,depth:false});
             if (!gl) throw new Error('The isolated production-shader probe needs WebGL');
-            const positions=[-.28,-.2,.8, .28,-.2,.8, 0,.32,.8,
+            const positions=[-.60,-.50,.8, .60,-.50,.8, 0,.65,.8,
                 -.28,-.2,-.4, .28,-.2,-.4, 0,.32,-.4];
             const normals=[0,0,1, 0,0,1, 0,0,1, 0,0,-1, 0,0,-1, 0,0,-1];
             const groups=[0,0,0,1,1,1];
-            // The production format has 9,800 points. Fill the unused slots
-            // with a deterministic, unique grid that stays outside every view.
-            // Separate groups keep these filler points out of neighbour searches.
+            // Only the two indexed triangles contribute geometry. Unused slots
+            // meet the unchanged 9,800-point input contract without expanding
+            // the contour bounds or introducing any activity or extra edges.
             for (let i=6;i<9800;i++) {
-                const cell=i-6;
-                positions.push(1.7+(cell%50)*.005,1.8+(Math.floor(cell/50)%40)*.004,-.1+Math.floor(cell/2000)*.04);
+                positions.push(0,0,0);
                 normals.push(0,0,1);groups.push(i+2);
             }
             const topology={version:1,pointCount:9800,
-                // Both planes are double-sided. Draw the near plane first, so
-                // a missing depth test would let the far plane overwrite it.
-                triangles:[0,1,2,0,2,1,3,4,5,3,5,4],
+                triangles:[0,1,2,3,4,5],
                 edges:[0,1,1,2,2,0,3,4,4,5,5,3]};
+            const mesh={positions,normals,groups};
+            const originalInput=JSON.stringify({mesh,topology});
+            const vertices=new Float32Array(9800*9);
+            for (let i=0;i<9800;i++) {
+                vertices.set(positions.slice(i*3,i*3+3),i*9);
+                vertices.set(normals.slice(i*3,i*3+3),i*9+3);
+            }
+            // The helper locates existing contour segments, not the expected
+            // pixels or opacity. Rasterization, projection and transparency
+            // below are checked independently against the production shaders.
+            const contours=prepareCortexContours({vertices,indices:new Uint16Array(topology.triangles)});
+            if (contours.segmentCount<8) throw new Error('Synthetic layered geometry needs complete visible contours');
+            const sourceSegments=[];
+            for (let at=0;at<contours.vertices.length;at+=18) {
+                const a=[...contours.vertices.subarray(at,at+3)];
+                const b=[...contours.vertices.subarray(at+9,at+12)];
+                const layer=Math.abs(a[2]-.8)<.001 ? 0 : 1;
+                if (Math.abs(a[2]-b[2])>.0001 || Math.abs(a[2]-[.8,-.4][layer])>.001)
+                    throw new Error('A contour left its original source plane');
+                sourceSegments.push({a,b,layer});
+            }
+            // Independent pinhole projection: focal distance 4, then viewport
+            // fit, manual zoom and NDC pan. Do not import the shader's formula.
+            function project(point,state) {
+                const [yaw,pitch]=state.angle, [x,y,z]=point;
+                const rx=Math.cos(yaw)*x-Math.sin(yaw)*z;
+                const rz=Math.sin(yaw)*x+Math.cos(yaw)*z;
+                const ry=Math.cos(pitch)*y-Math.sin(pitch)*rz;
+                const depth=Math.sin(pitch)*y+Math.cos(pitch)*rz;
+                const [vx,vy,width,height]=state.viewport;
+                return [vx+(1+rx*state.fit[0]*state.camera[2]/(1-depth/4)+state.camera[0])*width/2,
+                    vy+(1+ry*state.fit[1]*state.camera[2]/(1-depth/4)+state.camera[1])*height/2,depth];
+            }
+            function lineDistance(point,{a,b}) {
+                const dx=b[0]-a[0],dy=b[1]-a[1];
+                const t=Math.max(0,Math.min(1,((point[0]-a[0])*dx+(point[1]-a[1])*dy)/(dx*dx+dy*dy || 1)));
+                return Math.hypot(point[0]-a[0]-dx*t,point[1]-a[1]-dy*t);
+            }
+            function inside(point,[a,b,c],margin=.04) {
+                const cross=(u,v)=>u[0]*v[1]-u[1]*v[0];
+                const ab=[b[0]-a[0],b[1]-a[1]],ac=[c[0]-a[0],c[1]-a[1]],ap=[point[0]-a[0],point[1]-a[1]];
+                const area=cross(ab,ac),u=cross(ap,ac)/area,v=cross(ab,ap)/area;
+                return u>margin && v>margin && u+v<1-margin;
+            }
+            function spread(candidates,count=3) {
+                const chosen=[];
+                for (const candidate of candidates.sort((a,b)=>b.clearance-a.clearance)) {
+                    if (chosen.every(other=>Math.hypot(candidate.at[0]-other.at[0],candidate.at[1]-other.at[1])>9)) chosen.push(candidate);
+                    if (chosen.length===count) break;
+                }
+                return chosen;
+            }
             let layer,reader;
             const observations=[];
             try {
-                layer=createBrainAnatomy(gl,{positions,normals,groups},topology);
-                if (!layer) throw new Error('Production anatomy rejected valid synthetic depth geometry or shaders');
+                layer=createBrainAnatomy(gl,mesh,topology);
+                if (!layer) throw new Error('Production anatomy rejected valid synthetic contour geometry or shaders');
                 reader=gl.createFramebuffer();
                 if (!reader) throw new Error('Pixel probe framebuffer unavailable');
-                // At z=.8 the focal distance 4 expands x/y by 1.25. The edge
-                // sample lies below the unprojected triangle, so an orthographic
-                // implementation cannot pass just by producing the right z.
                 const scenarios=[
-                    {name:'front',angle:[0,0],fit:[1,1],camera:[0,0,1],viewport:[0,0,256,256],
-                        samples:[{at:[0,0],z:.7},{at:[.15,-.23],z:.7},{at:[.75,.65],z:null}]},
-                    {name:'orbit-180',angle:[Math.PI,0],fit:[1,1],camera:[0,0,1],viewport:[0,0,256,256],
-                        samples:[{at:[0,0],z:.6},{at:[-.27,-.21],z:.6},{at:[.75,.65],z:null}]},
-                    {name:'pan-and-zoom',angle:[0,0],fit:[1,1],camera:[.58,-.2,1.4],viewport:[0,0,256,256],
-                        samples:[{at:[.58,-.2],z:.7},{at:[.58,.30],z:.7},{at:[.90,-.35],z:.7},{at:[0,0],z:null}]},
-                    {name:'wide-offset-viewport',angle:[0,0],fit:[.7,1],camera:[.58,-.2,1.4],viewport:[20,12,320,192],
-                        samples:[{at:[.58,-.2],z:.7},{at:[.90,-.35],z:null},{at:[0,0],z:null}]},
+                    {name:'front',angle:[0,0],fit:[1,1],camera:[0,0,1],viewport:[0,0,768,640]},
+                    {name:'orbit-180',angle:[Math.PI,0],fit:[1,1],camera:[0,0,1],viewport:[0,0,768,640]},
+                    {name:'pan-zoom-offset-fit',angle:[0,0],fit:[.78,1],camera:[.30,-.12,1.28],viewport:[28,20,768,640]},
                 ];
                 for (const scenario of scenarios) {
+                    const state={...scenario,compact:false,slow:false,opacity:1,paper:false,pixelRatio:1};
+                    const projected=sourceSegments.map(segment=>({...segment,a:project(segment.a,state),b:project(segment.b,state)}));
+                    const triangles=[0,1].map(id=>[0,1,2].map(point=>project(positions.slice(id*9+point*3,id*9+point*3+3),state)));
+                    const front=triangles[0][0][2]>triangles[1][0][2] ? 0 : 1;
+                    const [vx,vy,width,height]=scenario.viewport;
+                    const onScreen=at=>at[0]>vx+5 && at[0]<vx+width-5 && at[1]>vy+5 && at[1]<vy+height-5;
+                    const candidates={front:[],rear:[],gap:[]};
+                    projected.forEach((segment,index)=>{
+                        for (let step=2;step<=18;step++) {
+                            const t=step/20;
+                            const at=segment.a.map((value,axis)=>value+(segment.b[axis]-value)*t);
+                            if (!onScreen(at) || !inside(at,triangles[front])) continue;
+                            const clearance=Math.min(...projected.filter((_,other)=>other!==index).map(other=>lineDistance(at,other)));
+                            // A rear sample is isolated from every front strand,
+                            // so front-line antialiasing cannot fake visibility.
+                            if (clearance>4) candidates[segment.layer===front ? 'front' : 'rear'].push({at,clearance});
+                        }
+                    });
+                    for (let y=vy+8;y<vy+height-8;y+=3) for (let x=vx+8;x<vx+width-8;x+=3) {
+                        const at=[x+.5,y+.5];
+                        if (!triangles.every(triangle=>inside(at,triangle,.08))) continue;
+                        const clearance=Math.min(...projected.map(segment=>lineDistance(at,segment)));
+                        if (clearance>2.6) candidates.gap.push({at,clearance});
+                    }
+                    const selected=Object.fromEntries(Object.entries(candidates).map(([name,values])=>[name,spread(values)]));
+                    for (const name of ['front','rear','gap']) if (selected[name].length<3)
+                        throw new Error(scenario.name+' has insufficient isolated '+name+' samples: '+selected[name].length);
                     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-                    const target=layer.prepare({...scenario,compact:false,slow:false});
+                    gl.viewport(...scenario.viewport);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+                    const target=layer.prepare(state);
                     if (!target) throw new Error('No production depth target for '+scenario.name);
+                    layer.draw(state);
                     const restored={framebuffer:gl.getParameter(gl.FRAMEBUFFER_BINDING)===null,
                         viewport:[...gl.getParameter(gl.VIEWPORT)],depthTest:gl.isEnabled(gl.DEPTH_TEST)};
+                    const samples=[];
+                    for (const [kind,values] of Object.entries(selected)) for (const sample of values) {
+                        const radius=kind==='gap' ? 0 : 1,size=radius*2+1;
+                        const pixels=new Uint8Array(size*size*4);
+                        gl.readPixels(Math.floor(sample.at[0])-radius,Math.floor(sample.at[1])-radius,size,size,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                        const alpha=Math.max(...pixels.filter((_,index)=>index%4===3));
+                        samples.push({...sample,kind,alpha});
+                    }
+                    // This proves the rear samples really lie behind a nearer
+                    // surface. A clear depth map cannot accidentally make the
+                    // transparency requirement pass.
                     gl.bindFramebuffer(gl.FRAMEBUFFER,reader);
                     gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,target.texture,0);
                     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) throw new Error('Depth texture is not readable');
-                    const samples=scenario.samples.map(sample=>{
+                    for (const sample of samples) {
                         const pixel=new Uint8Array(4);
-                        gl.readPixels(Math.floor((sample.at[0]+1)*target.width/2),
-                            Math.floor((sample.at[1]+1)*target.height/2),1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
-                        return {...sample,rgba:[...pixel],actualZ:pixel[0]/255+pixel[1]/(255*255)};
-                    });
+                        gl.readPixels(Math.floor((sample.at[0]-vx)*target.width/width),
+                            Math.floor((sample.at[1]-vy)*target.height/height),1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+                        sample.depthAlpha=pixel[3];sample.frontDepth=pixel[0]/255+pixel[1]/(255*255);
+                    }
                     observations.push({name:scenario.name,width:target.width,height:target.height,
-                        viewport:scenario.viewport,restored,samples});
+                        viewport:scenario.viewport,expectedFrontDepth:.5+.25*triangles[front][0][2],restored,samples});
                 }
                 gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-                return {observations,error:gl.getError()};
+                return {observations,segmentCount:contours.segmentCount,
+                    inputUnchanged:JSON.stringify({mesh,topology})===originalInput,error:gl.getError()};
             } finally {
                 gl.bindFramebuffer(gl.FRAMEBUFFER,null);
                 if (reader) gl.deleteFramebuffer(reader);
@@ -307,17 +396,21 @@ test('production depth pixels follow perspective, front-to-back order, orbit, pa
                 gl.getExtension('WEBGL_lose_context')?.loseContext();
             }
         });
-        await testInfo.attach('production-depth-pixels',{body:JSON.stringify(result,null,2),contentType:'application/json'});
+        await testInfo.attach('production-transparent-contour-pixels',{body:JSON.stringify(result,null,2),contentType:'application/json'});
         expect(result.error).toBe(0);
-        expect(result.observations).toHaveLength(4);
+        expect(result.inputUnchanged,'Display geometry must not rewrite the original sample positions, normals, groups or edges').toBe(true);
+        expect(result.observations).toHaveLength(3);
         for (const observation of result.observations) {
             expect(observation.restored).toEqual({framebuffer:true,viewport:observation.viewport,depthTest:false});
             for (const sample of observation.samples) {
-                const label=observation.name+' at '+sample.at.join(',');
-                if (sample.z===null) expect(sample.rgba[3],label+': no surface may remain at the old/wrong position').toBe(0);
+                const label=observation.name+' '+sample.kind+' at '+sample.at.slice(0,2).map(Math.round).join(',');
+                expect(sample.depthAlpha,label+': sample lies inside the actual front surface').toBe(255);
+                expect(sample.frontDepth,label+': front depth agrees with independent camera projection').toBeCloseTo(observation.expectedFrontDepth,2);
+                if (sample.kind==='gap') expect(sample.alpha,label+': there must be no visible filled surface between contours').toBe(0);
                 else {
-                    expect(sample.rgba[3],label+': the projected surface must cover this pixel').toBe(255);
-                    expect(sample.actualZ,label+': nearest actual surface depth').toBeCloseTo(sample.z,2);
+                    expect(sample.alpha,label+': actual contour pixels must remain visible, including the rear layer').toBeGreaterThan(3);
+                    expect(sample.alpha,label+': a contour must remain translucent').toBeLessThan(200);
+                    if (sample.kind==='rear') expect(sample.frontDepth-(.5+.25*sample.at[2]),label+': rear line is behind the front surface').toBeGreaterThan(.1);
                 }
             }
         }

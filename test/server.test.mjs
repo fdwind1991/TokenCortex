@@ -69,7 +69,7 @@ test('busy port falls back, demo includes all assets and closes', async t => {
     assert.match(page, /github:fdwind1991\/TokenCortex --data/);
     const data = await (await fetch(second.url + 'usage.json')).json();
     assert.deepEqual(data, {...demoUsage(), schemaVersion:1, version});
-    for (const asset of ['mark.svg', 'local.css', 'progress.js', 'codex-usage.css', 'mobile.css', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs', 'brain-anatomy.mjs', 'brain-projection.mjs', 'brain-camera.mjs', 'brain-surface-detail.mjs', 'brain-view.css', 'brain-cortex.mjs', 'brain.cortex.json', 'brain.cortex.bin', 'codex-pricing.js',
+    for (const asset of ['mark.svg', 'local.css', 'progress.js', 'codex-usage.css', 'mobile.css', 'codex-usage.js', 'dashboard-core.mjs', 'mobile-layout.mjs', 'brain-anatomy.mjs', 'brain-projection.mjs', 'brain-camera.mjs', 'brain-fibres.mjs', 'brain-network-fibres.mjs', 'brain-view.css', 'brain-cortex.mjs', 'brain.cortex.json', 'brain.cortex.bin', 'codex-pricing.js',
         'Inter-Bold.ttf', 'Inter-Regular.ttf', 'brain.points.json', 'brain.surface.json']) {
         const response = await fetch(second.url + asset);
         assert.equal(response.status,200,asset);

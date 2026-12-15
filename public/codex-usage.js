@@ -1,6 +1,7 @@
 import {activityStatus, createRendererLifecycle, usageBounds} from './dashboard-core.mjs';
 import {createMobileLayout, MOBILE_QUERY} from './mobile-layout.mjs';
 import {loadBrainAnatomy} from './brain-anatomy.mjs';
+import {createNetworkFibres} from './brain-network-fibres.mjs';
 import {brainProjectionGLSL,projectBrainPoint,frameBrain} from './brain-projection.mjs';
 import {createBrainCamera} from './brain-camera.mjs';
 
@@ -2142,10 +2143,14 @@ import {createBrainCamera} from './brain-camera.mjs';
             varying mediump vec4 junction;
             varying mediump float sharedInk;
             uniform mediump float shape;
+            uniform mediump float fibrePass;
+            uniform float fibreReady;
+            uniform vec2 fibreViewport;
             varying vec4 pigment;
             varying float energy;
             uniform vec3 probe;
             varying mediump float cortexDepth;
+            varying mediump vec2 fibreCoverage;
             ${brainProjectionGLSL}
 
             void main() {
@@ -2153,6 +2158,7 @@ import {createBrainCamera} from './brain-camera.mjs';
                 junction=vec4(1.,0.,0.,0.);
                 sharedInk=0.;
                 cortexDepth=0.;
+                fibreCoverage=vec2(0.);
                 if (shape>2.5) {
                     gl_Position=vec4(pos.xy,0.,1.);
                     pigment=before;
@@ -2167,8 +2173,9 @@ import {createBrainCamera} from './brain-camera.mjs';
                 // A moving sample rides a measured edge. Its second endpoint uses
                 // the chart slot because these samples fade out before a chart morph.
                 bool samplePoint = phase < -2.5;
+                bool curvedLine = fibrePass>.5 && fibrePass<1.5;
                 float cursor = fract(chartAfter.x + ambientTime * (.33+.15*flowAmount));
-                vec3 p = samplePoint ? mix(pos,chartBefore,cursor) : pos;
+                vec3 p = samplePoint && fibrePass<1.5 ? mix(pos,chartBefore,cursor) : pos;
                 p.xz = mat2(cos(angle.x),sin(angle.x),-sin(angle.x),cos(angle.x))*p.xz;
                 p.yz = mat2(cos(angle.y),sin(angle.y),-sin(angle.y),cos(angle.y))*p.yz;
                 float depth = smoothstep(-.77,.8,p.z);
@@ -2194,7 +2201,7 @@ import {createBrainCamera} from './brain-camera.mjs';
                 float current = flowAmount*step(0.,flowPhase)*(1.-smoothstep(.01,.20,abs(ridge-.52)));
                 float ripple = sin(dot(pos,vec3(3.1,-1.8,1.3))-ambientTime*.73);
                 float drift = living*(.28*ripple+current*.72)*smoothstep(.42,.82,tone.a);
-                vec3 chartPoint = mix(chartBefore,chartAfter,easing);
+                vec3 chartPoint = curvedLine ? vec3(0.) : mix(chartBefore,chartAfter,easing);
                 float alpha = min(1.,(tone.a*(1.+.23*drift)+wave)*(.38+depth*.62));
                 float chartOnly = samplePoint ? 0. : step(phase,-1.5);
                 alpha *= mix(1.-chartOnly,chartPoint.z,morph);
@@ -2239,7 +2246,7 @@ import {createBrainCamera} from './brain-camera.mjs';
                 // The same mesh vertices, including both endpoints of every fibre, gather
                 // at the projected bases of the columns. Reversing uses the identical path.
                 float travel=0.;
-                if (yearMix>0.) {
+                if (yearMix>0. && !curvedLine) {
                     float day = (calendarGrid.w<53. ? flowAndDays.z : flowAndDays.y)+calendarGrid.z;
                     float week=floor(day/7.);
                     float x=mod(week,calendarGrid.w);
@@ -2299,6 +2306,21 @@ import {createBrainCamera} from './brain-camera.mjs';
                 alpha*=attention*(1.-traceFade*traceShade*(1.-max(morph,yearMix))*(1.-assembly.x));
                 energy*=attention;
                 pigment=vec4(tint*(1.-.3*flash*paper),alpha);
+                float unfolding=smoothstep(.0,.18,max(morph,yearMix));
+                if (fibrePass>.5) pigment.a*=fibreReady*(1.-unfolding);
+                else if (shape>.5 && shape<1.5) pigment.a*=mix(1.-fibreReady,1.,unfolding);
+                else if (samplePoint) pigment.a*=1.-fibreReady;
+                if (curvedLine) {
+                    // Expand the actual surface path in screen space. The
+                    // existing packet energy changes only its fine light core.
+                    vec3 tangent=rotateBrain(chartBefore,angle);
+                    vec2 along=(projectBrain(p+tangent,fit,camera)-projected)*fibreViewport;
+                    vec2 across=vec2(-along.y,along.x)/max(.00001,length(along));
+                    float width=ratio*(.48+.10*min(1.,impulse))*(.88+.12*sqrt(camera.z));
+                    float extent=width*3.4+ratio*.7;
+                    xy=projected+across*(extent*2.)/fibreViewport*chartAfter.x;
+                    fibreCoverage=vec2(chartAfter.x*extent,width);
+                }
                 float perspectiveW=mix(brainW(p.z),1.,max(morph,yearMix));
                 gl_Position = vec4(xy*perspectiveW,0.,perspectiveW);
                 float size = 6.+depth*4.+wave*8.+jewel*(7.+drift*2.)+glow*4.;
@@ -2342,8 +2364,10 @@ import {createBrainCamera} from './brain-camera.mjs';
         shader(gl.FRAGMENT_SHADER,`
             precision mediump float;
             uniform mediump float shape;
+            uniform mediump float fibrePass;
             varying vec4 pigment;
             varying float energy;
+            varying mediump vec2 fibreCoverage;
 
             varying mediump vec4 stream, junction;
             varying mediump float sharedInk;
@@ -2398,6 +2422,13 @@ import {createBrainCamera} from './brain-camera.mjs';
                     return;
                 }
                 float a=pigment.a;
+                if (fibrePass>.5 && fibrePass<1.5) {
+                    float distance=abs(fibreCoverage.x),width=max(.12,fibreCoverage.y);
+                    float feather=max(.5,width*.65);
+                    float core=1.-smoothstep(max(0.,width-feather),width+feather,distance);
+                    float halo=.09*min(1.7,energy)*exp(-distance*distance/(width*width*4.8));
+                    a*=min(1.,core+halo);
+                }
                 if (shape>1.5) {
                     float d=length(gl_PointCoord-.5);
                     float halo=(.105+.065*energy)*(1.-smoothstep(.05,.5,d));
@@ -2409,8 +2440,8 @@ import {createBrainCamera} from './brain-camera.mjs';
                     vec4 front=texture2D(depthMap,uv);
                     float depth=dot(front.rg,vec2(1.,1./255.));
                     float hidden=front.a*smoothstep(.004,.070,depth-cortexDepth);
-                    // A translucent cortex, never a hard mask: deep measured
-                    // pulses remain visible while nearby fibres carry contrast.
+                    // Only a soft depth cue: both sides of the wire brain
+                    // remain visible through its empty interior.
                     a*=mix(1.,.16+.20*min(1.,energy),hidden*depthStrength);
                 }
                 gl_FragColor=vec4(pigment.rgb*a,a);
@@ -2429,6 +2460,7 @@ import {createBrainCamera} from './brain-camera.mjs';
         const cameraUniform=uniform('camera'), flowUniform=uniform('flowAmount'), qualityUniform=uniform('pointQuality');
         const probeUniform=uniform('probe');
         const depthUniform=uniform('depthMap'), depthViewportUniform=uniform('depthViewport'), depthStrengthUniform=uniform('depthStrength');
+        const fibrePassUniform=uniform('fibrePass'),fibreReadyUniform=uniform('fibreReady'),fibreViewportUniform=uniform('fibreViewport');
         let probeX=0,probeY=0,probeWeight=0,hovering=false,coastX=0,coastY=0,routeKey;
         const yearUniform=uniform('yearMix');
         const calendarBasis=uniform('calendarBasis'), calendarGrid=uniform('calendarGrid');
@@ -2453,6 +2485,8 @@ import {createBrainCamera} from './brain-camera.mjs';
         }
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+        const networkFibres=createNetworkFibres(gl,program,buffer);
+        let curveEdges=[],curveCompact=false;
 
         const cameraMobile=matchMedia(MOBILE_QUERY);
         const defaultYaw=-.29, defaultPitch=-.18;
@@ -3087,8 +3121,8 @@ import {createBrainCamera} from './brain-camera.mjs';
             gl.uniform1f(livingUniform,active ? 1 : 0);
             gl.uniform2f(assemblyUniform,1,introduction.level);
             gl.uniform1f(depthStrengthUniform,0);
+            gl.uniform1f(fibreReadyUniform,0);gl.uniform1f(fibrePassUniform,0);
             gl.uniform1f(shape,0);
-            gl.drawArrays(gl.TRIANGLES,0,triangles.length);
             gl.uniform1f(shape,1);
             gl.drawArrays(gl.LINES,triangles.length,outline.length);
             gl.uniform1f(shape,2);
@@ -3132,6 +3166,7 @@ import {createBrainCamera} from './brain-camera.mjs';
                 if (!opening) handoff=null;
             }
             fitSurface(region,opening);
+            if (anatomy?.fibres && curveCompact!==cameraMobile.matches) rebuildNetworkFibres();
             dirty=false;
             if (yearData) {
                 const delta=Number(inYear)-yearMix;
@@ -3189,19 +3224,21 @@ import {createBrainCamera} from './brain-camera.mjs';
             paintedProgress=t;
             const anatomyFade=Math.max(0,1-morph/.32)*Math.max(0,1-yearMix/.23)*(1-opening)*(1-.42*traceAmount);
             const anatomyView={angle:[viewYaw,viewPitch],fit,camera:viewCamera,viewport,
-                paper:lastBase[0]<.5,opacity:anatomyFade,compact:region.clientWidth<640 || cameraMobile.matches,slow:averageFrame>38};
+                paper:lastBase[0]<.5,opacity:anatomyFade,compact:region.clientWidth<640 || cameraMobile.matches,slow:averageFrame>38,
+                pixelRatio:pixelWidth/fullWidth};
             const depth=anatomyFade>.001 ? anatomy?.prepare(anatomyView) : null;
             surface.dataset.depthState=depth ? 'ready' : anatomy ? 'inactive' : 'fallback';
             gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,depth?.texture ?? emptyDepth);gl.activeTexture(gl.TEXTURE0);
             gl.uniform4f(depthViewportUniform,...viewport);
-            gl.uniform1f(depthStrengthUniform,depth ? anatomyFade : 0);
+            gl.uniform1f(depthStrengthUniform,depth ? anatomyFade*(depth.strength ?? .20) : 0);
+            gl.uniform1f(fibreReadyUniform,networkFibres?.ready ? 1-opening : 0);
+            gl.uniform2f(fibreViewportUniform,viewport[2],viewport[3]);
             // Compute each existing pulse once, then shade the surface using
             // those same emitters before drawing its measured fibres and nodes.
             drawCurrents(elapsed,active,depth ? ()=>anatomy.draw({...anatomyView,lamp,radiance}) : null);
-            gl.uniform1f(shape,0);
-            if (!depth && yearMix<.32 && (!compact || paintedMorph<.15)) gl.drawArrays(gl.TRIANGLES,0,triangles.length);
             gl.uniform1f(shape,1);
             if (yearMix<.54) gl.drawArrays(gl.LINES,triangles.length,outline.length+linesLength);
+            if (Math.max(morph,yearMix)<.18) networkFibres?.draw({signals,time,flowAmount:luminance});
             gl.uniform1f(shape,2);
             if (yearMix<.82) gl.drawArrays(gl.POINTS,triangles.length+outline.length+linesLength,points.length+pointsLength);
             gl.disableVertexAttribArray(firing);
@@ -3601,6 +3638,7 @@ import {createBrainCamera} from './brain-camera.mjs';
             const pairs=lastLayout.fibres;
             vertexSlots.clear();
             movingSlots=[];
+            curveEdges=[];
             const dotSlots=[];
             const staticCount=staticVertices.length/stride;
             function direction(key,vertex) {
@@ -3652,6 +3690,7 @@ import {createBrainCamera} from './brain-camera.mjs';
                 const segment=.10+noise(id*37)*.25;
                 const start=noise(id*71)*(1-segment), notch=(noise(id*193)-.5)*.014;
                 const first=staticCount+activeVertices.length/stride;
+                curveEdges.push({a:edge.a,b:edge.b,first});
                 register(edge.a,first);
                 register(edge.b,first+1);
                 activeVertices.push(...points[edge.a],...before,...to,phase,
@@ -3662,7 +3701,7 @@ import {createBrainCamera} from './brain-camera.mjs';
                 if (!edge.bridge && noise(id*113)<.22) {
                     const reverse=direction(edge.key,edge.a)>direction(edge.key,edge.b);
                     const start=points[reverse?edge.b:edge.a], end=points[reverse?edge.a:edge.b];
-                    movingSlots.push([activeDots.length/stride,edge.a,edge.b]);
+                    movingSlots.push([activeDots.length/stride,edge.a,edge.b,reverse]);
                     activeDots.push(...start,...before,...to,-3,...end,noise(id*97),phase,0,-1,...slots(start));
                 }
                 nextRendered.set(id,endAfter===to && endBefore===before ? {before,after:to,edge,phase} :
@@ -3732,13 +3771,31 @@ import {createBrainCamera} from './brain-camera.mjs';
             changed=generation;
             target=next;
             rendered=nextRendered;
+            rebuildNetworkFibres();
             resize();
             return lastLayout.counts;
+        }
+        function rebuildNetworkFibres() {
+            if (!networkFibres || !anatomy?.fibres || !staticVertices) return;
+            curveCompact=cameraMobile.matches;
+            try {
+                networkFibres.build({points,edges:curveEdges,moving:movingSlots,source:transformVertices,
+                    sourceOffset:staticVertices.length/stride,router:anatomy.fibres,
+                    maxVertices:Math.max(curveCompact ? 90000 : 180000,curveEdges.length*6+movingSlots.length)});
+                surface.dataset.fibreState='ready';
+                const stats=networkFibres.statistics;
+                surface.dataset.fibreEdges=stats.sourceEdges;
+                surface.dataset.fibreCurvedEdges=stats.surfaceEdges;
+                surface.dataset.fibreVertices=stats.lineVertices;
+            } catch {
+                surface.dataset.fibreState='fallback';
+            }
         }
         surface.dataset.anatomyState='loading';
         loadBrainAnatomy(gl,mesh,rendererEvents.signal).then(layer=>{
             if (disposed || signal?.aborted || gl.isContextLost()) { layer?.dispose(); return; }
             anatomy=layer;
+            rebuildNetworkFibres();
             surface.dataset.anatomyState=layer ? 'ready' : 'fallback';
             dirty=true;
             schedule();
@@ -3857,6 +3914,7 @@ import {createBrainCamera} from './brain-camera.mjs';
                 frame=null;
                 renderYear?.dispose?.();
                 anatomy?.dispose();
+                networkFibres?.dispose();
                 anatomy=null;
                 gl.deleteTexture(emptyDepth);
                 gl.deleteBuffer(buffer);
